@@ -14,7 +14,7 @@
 
   [![Android](https://img.shields.io/badge/Android-7.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](https://android.com)
   [![Arch](https://img.shields.io/badge/ARM64-v8.0--A%2B-blue?style=flat-square)](https://arm.com)
-  [![Release](https://img.shields.io/badge/Version-2.41.1-blueviolet?style=flat-square)](https://github.com/YESUBLunlock/antigravity-android-new/releases)
+  [![Release](https://img.shields.io/badge/Version-2.41.1--fix1-blueviolet?style=flat-square)](https://github.com/YESUBLunlock/antigravity-android/releases)
   [![Core](https://img.shields.io/badge/Core-2.41.1-0ea5e9?style=flat-square)](https://antigravity.google)
   [![License](https://img.shields.io/badge/License-BY--NC%20%2F%20Apache_2.0-orange?style=flat-square)](LICENSE)
 
@@ -59,7 +59,7 @@ This repository integrates features from both [werdio325-png/antigravity-android
 
 ### Quick Start
 
-1. **Download APK** from [Releases](https://github.com/YESUBLunlock/antigravity-android-new/releases):
+1. **Download APK** from [Releases](https://github.com/YESUBLunlock/antigravity-android/releases):
    * `antigravity.apk` — standard build (keeps original Google account/region checks).
    * `antigravity-region-bypass.apk` — build with account eligibility and voice gate patches.
 2. **Grant Permissions:** Grant `All Files Access` for storage; grant microphone permission if using Live Voice Chat. *(Optional: enable Shizuku or Sui for ADB shell operations)*.
@@ -98,7 +98,7 @@ Builds sign with `tools/debug.keystore` by default (override via `~/.keys/signin
 ### Repository Structure
 
 ```text
-antigravity-android-new/
+antigravity-android/
 ├── app/                     # Android host app (WebView, OAuth, Backup, OTA, USB OTG, SAF, Sui/Shizuku, Power)
 ├── build/                   # Gradle-free build pipeline (phases 00–09b, gen_android_config.py)
 ├── bus/                     # Modular runtime environment bus & selftest

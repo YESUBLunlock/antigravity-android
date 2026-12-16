@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Release Tag (e.g. v2.41.1)'
+        description: 'Release Tag (e.g. v2.41.1-fix1)'
         required: false
-        default: 'v2.41.1'
+        default: 'v2.41.1-fix1'
       draft:
         description: 'Create Draft Release'
         type: boolean
@@ -31,18 +31,18 @@ jobs:
 
     steps:
       - name: Checkout Source Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Setup Java JDK (Java 17)
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
           java-version: '17'
 
       - name: Setup Python 3
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: '3.11'
 
@@ -70,7 +70,7 @@ jobs:
           cat SHA256SUMS.txt
 
       - name: Upload Build Artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: antigravity-binaries
           path: |
@@ -80,7 +80,7 @@ jobs:
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.event.inputs.tag_name || github.ref_name }}
           name: ${{ format('Antigravity for Android {0}', github.event.inputs.tag_name || github.ref_name) }}
@@ -92,25 +92,27 @@ jobs:
             dist/antigravity-region-bypass.apk
             dist/SHA256SUMS.txt
           body: |
-            ### Antigravity for Android
+            ### Antigravity for Android ${{ github.event.inputs.tag_name || github.ref_name }}
 
-            Standalone ARM64 Android APK wrapping official Google Antigravity (`2.41.1`, `go1.28-20261207-RC00`).
+            基于官方 Google Antigravity Linux ARM64 `2.41.1` 移植的 Android 安装包。
 
-            #### Packages
+            #### 下载文件说明
 
-            | Package | Description |
+            | 文件名 | 说明 |
             | :--- | :--- |
-            | `antigravity.apk` | Standard build without region/eligibility gate bypass (`com.agy`, port `45157`) |
-            | `antigravity-region-bypass.apk` | Region bypass build with CLI, `PersonalAuthValidator`, and Voice gate patches (`com.agy`, port `45157`) |
-            | `SHA256SUMS.txt` | SHA-256 checksums for both APKs |
+            | `antigravity.apk` | 标准版，保留官方账号与地区校验（包名 `com.agy`，端口 `45157`） |
+            | `antigravity-region-bypass.apk` | 地区限制绕过版，包含账号资格与语音开关补丁（包名 `com.agy`，端口 `45157`） |
+            | `SHA256SUMS.txt` | 两个安装包的 SHA-256 校验值 |
 
-            #### Included Changes
+            #### 更新内容
 
-            - Core `2.41.1` (`go1.28-20261207-RC00`) with Android 7–16 seccomp patches (`faccessat2`, `fchmodat2`, `pidfd_open`, `copy_file_range`), `CONFIG_USER_NS=n` + `RunCommandHandler.isSandboxEnabled` sandbox disable, ARMv8.0-A `SIGILL`/`SA_ONSTACK` + `liblse_compat.so`, and 2.41.1 `--region-bypass` support.
-            - Native Rust `agy-box` runtime (`pkg`, `agy-daemon`, `agy-notify`, `agy-fix-paths`, direct symlinks) and `libagy-go-dns.so`.
-            - Craft Anything (302 MCP tools) + native Android ARM64 Ghidra 12.1.4 (`decompile`/`sleigh` + `craft-ghidra-setup`) and Smart Android Marketplace shelf.
-            - Multi-language UI (16 official locales + 6 Android UI packs including Chinese and Arabic RTL), Live Voice Chat, Gemini API Key (BYOK), official plugin OAuth, PDF.js, Desktop Mode toggle, Backup & Restore, SAF `DocumentsProvider`, USB-C OTG Bridge, universal Sui/Shizuku/Shizuku-fork support, power/idle controls, and flavor-aware in-app OTA updates.
+            - **版本对齐与修复：** 与官方核心 `2.41.1` 对齐，修复该版本下的地区限制绕过补丁与桌面命令沙盒报错问题，兼容 Android 7–16 及 ARMv8.0-A 处理器。
+            - **运行环境：** 内置 Rust 版 `agy-box`（`pkg` 包管理、`agy-daemon` 后台任务、`agy-notify` 通知与 `agy-fix-paths`）及 Bionic DNS 桥接。
+            - **逆向与插件：** 内置 Craft Anything（302 个 MCP 工具）与原生 ARM64 Ghidra 12.1.4（含 `craft-ghidra-setup` 安装脚本），支持 Android 插件市场与官方插件 OAuth 登录。
+            - **界面与日常功能：** 支持中文、英文、俄语、西班牙语、阿拉伯语等多语言界面、实时语音对话、设置页填写自有 Gemini API Key、外观页桌面模式开关、PDF 预览、备份与还原、切后台对话流恢复。
+            - **系统集成：** 支持 Sui / Shizuku 提权、SAF 外部文件访问（`DocumentsProvider`）、免 Root USB-C OTG 桥接、唤醒锁与空闲自动停止控制，以及按版本区分的应用内更新。
+            - **覆盖安装：** 使用统一签名密钥，可直接覆盖旧版 `com.agy` 安装，保留登录状态与本地项目。
 
-            #### Attribution & Disclaimer
+            #### 来源与免责声明
 
-            Derived from [werdio325-png/antigravity-android](https://github.com/werdio325-png/antigravity-android) (Apache-2.0) and [Yhoanes/antigravity-android](https://github.com/Yhoanes/antigravity-android) (Non-Commercial & Mandatory Attribution / Apache-2.0), bundling official Google Antigravity Linux ARM64 core binaries (`antigravity.google`). Unofficial community build for personal, educational, and non-commercial use only; provided "AS IS" without warranty.
+            本仓库整合自 [werdio325-png/antigravity-android](https://github.com/werdio325-png/antigravity-android)（Apache 2.0）与 [Yhoanes/antigravity-android](https://github.com/Yhoanes/antigravity-android)（非商业与强制署名 / Apache 2.0），内嵌核心来自 Google 官方 Linux ARM64 版 [Google Antigravity](https://antigravity.google)（`2.41.1`）。仅供个人学习、研究与非商业使用，按原样提供，不作任何担保。

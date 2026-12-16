@@ -1,35 +1,24 @@
-# Release Notes
+# 更新记录
 
-## v2.41.1 (versionCode 61)
+## v2.41.1-fix1（versionCode 62）
 
-Integrated release combining upstream Google Antigravity `2.41.1` (`go1.28-20261207-RC00`) with features from both [werdio325-png/antigravity-android](https://github.com/werdio325-png/antigravity-android) and [Yhoanes/antigravity-android](https://github.com/Yhoanes/antigravity-android).
+与官方 Google Antigravity Linux ARM64 `2.41.1` 对齐，整合 [werdio325-png/antigravity-android](https://github.com/werdio325-png/antigravity-android) 与 [Yhoanes/antigravity-android](https://github.com/Yhoanes/antigravity-android) 的功能与修复。
 
-### What's Included
+### 更新内容
 
-- **Core `2.41.1` & Binary Patches (`patches/`):**
-  - Android 7–16 seccomp patches: `faccessat2` (`439 -> 48`), `fchmodat2` (`452 -> 53`), `pidfd_open` (`434 -> ENOSYS`), and `copy_file_range` (`285 -> ENOSYS`).
-  - Android terminal sandbox fixes in both editions: `exebox.userNamespacesBlocked` (`CONFIG_USER_NS=n`) + `RunCommandHandler.isSandboxEnabled -> false`.
-  - ARMv8.0-A compatibility: `SIGILL` preservation (`rt_sigaction`, `setsig`, `rtsigprocmask`), `.preinit_array` fail-fast/atomic patch, and pure ARMv8.0-A `liblse_compat.so` (`SA_ONSTACK`).
-  - Updated `--region-bypass` patch group for `2.41.1`: CLI gate (2 sites), register-agnostic `PersonalAuthValidator.Validate` (1 site), `isVoiceRelayEnabled` / `isVoiceAllowedIn`, and `ResolveRequestAgentConfig` Sites 1 & 2 with dynamic `pclntab` BL resolution.
-- **Native Rust `agy-box` & Toolchain (`env/`, `bus/`, `plugins/`):**
-  - Single-binary Rust `agy-box` (`pkg`, `agy-daemon`, `agy-notify`, `agy-fix-paths`, direct runtime symlinks), `libagy-go-dns.so`, and bundled Java TLS `cacerts`.
-  - Craft Anything (302 Rust MCP tools) + native Android ARM64 Ghidra 12.1.4 (`decompile`, `sleigh`, `craft-ghidra-setup`).
-  - Smart Android Marketplace V3 (`Built for Android` shelf + official plugin OAuth flow) and PDF.js viewer workers.
-- **Android Host & UI (`app/`, `web/`):**
-  - Multi-language UI (16 official `i18n` locales + 6 Android UI packs including Chinese and Arabic RTL composer fixes).
-  - Live Voice Chat (WebRTC/WebAudio bridge + native `webp_encoder`/`webm_encoder`).
-  - Gemini API Key (BYOK) in Settings -> Models with in-app core relaunch.
-  - Desktop Mode toggle in Appearance settings (`web/src/patches/desktop_mode/desktop_mode.js`).
-  - Backup & Restore, SAF `DocumentsProvider`, loopback USB-C OTG Bridge (`127.0.0.1:45159`), universal Sui/Shizuku/Shizuku-fork support (`rish_agy.dex`), Smart WakeLock & idle auto-stop controls, and ConnectRPC/WebSocket background stream resume (`ws-resume`).
-  - In-app OTA updater configured for `YESUBLunlock/antigravity-android-new` with flavor-aware selection (`antigravity.apk` vs `antigravity-region-bypass.apk`).
-  - Signed with consistent `tools/debug.keystore` for in-place upgrade over previous `com.agy` installs.
+- **版本对齐与修复：** 与官方核心 `2.41.1` 对齐，修复该版本下的地区限制绕过补丁与桌面命令沙盒报错问题，兼容 Android 7–16 及 ARMv8.0-A 处理器。
+- **运行环境：** 内置 Rust 版 `agy-box`（`pkg` 包管理、`agy-daemon` 后台任务、`agy-notify` 通知与 `agy-fix-paths`）及 Bionic DNS 桥接。
+- **逆向与插件：** 内置 Craft Anything（302 个 MCP 工具）与原生 ARM64 Ghidra 12.1.4（含 `craft-ghidra-setup` 安装脚本），支持 Android 插件市场与官方插件 OAuth 登录。
+- **界面与日常功能：** 支持中文、英文、俄语、西班牙语、阿拉伯语等多语言界面、实时语音对话、设置页填写自有 Gemini API Key、外观页桌面模式开关、PDF 预览、备份与还原、切后台对话流恢复。
+- **系统集成：** 支持 Sui / Shizuku 提权、SAF 外部文件访问（`DocumentsProvider`）、免 Root USB-C OTG 桥接、唤醒锁与空闲自动停止控制，以及按版本区分的应用内更新（指向 `YESUBLunlock/antigravity-android`）。
+- **构建与覆盖安装：** 升级 GitHub Actions 插件版本消除 Node.js 20 弃用警告；使用统一签名密钥，可直接覆盖旧版 `com.agy` 安装。
 
-### Artifacts
+### 发布文件
 
-- `antigravity.apk` — Standard build (`com.agy`, port `45157`, no region bypass).
-- `antigravity-region-bypass.apk` — Region bypass build (`com.agy`, port `45157`, includes eligibility & voice gate patches).
-- `SHA256SUMS.txt` — SHA-256 checksums for both APKs.
+- `antigravity.apk` — 标准版（包名 `com.agy`，端口 `45157`）
+- `antigravity-region-bypass.apk` — 地区限制绕过版（包名 `com.agy`，端口 `45157`）
+- `SHA256SUMS.txt` — 两个安装包的 SHA-256 校验值
 
-### Attribution & License
+### 来源与许可
 
-Derived from [werdio325-png/antigravity-android](https://github.com/werdio325-png/antigravity-android) (Apache-2.0) and [Yhoanes/antigravity-android](https://github.com/Yhoanes/antigravity-android) (Non-Commercial & Mandatory Attribution / Apache-2.0). See [LICENSE](LICENSE) and [NOTICE](NOTICE). Provided "AS IS" for personal, educational, and non-commercial use only.
+整合自 [werdio325-png/antigravity-android](https://github.com/werdio325-png/antigravity-android)（Apache 2.0）与 [Yhoanes/antigravity-android](https://github.com/Yhoanes/antigravity-android)（非商业与强制署名 / Apache 2.0）。详见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)。仅供个人学习、研究与非商业使用，按原样提供，不作任何担保。

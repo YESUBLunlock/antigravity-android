@@ -14,7 +14,7 @@
 
   [![Android](https://img.shields.io/badge/Android-7.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](https://android.com)
   [![Arch](https://img.shields.io/badge/ARM64-v8.0--A%2B-blue?style=flat-square)](https://arm.com)
-  [![Release](https://img.shields.io/badge/Version-2.41.1-blueviolet?style=flat-square)](https://github.com/YESUBLunlock/antigravity-android-new/releases)
+  [![Release](https://img.shields.io/badge/Version-2.41.1--fix1-blueviolet?style=flat-square)](https://github.com/YESUBLunlock/antigravity-android/releases)
   [![Core](https://img.shields.io/badge/Core-2.41.1-0ea5e9?style=flat-square)](https://antigravity.google)
   [![License](https://img.shields.io/badge/License-BY--NC%20%2F%20Apache_2.0-orange?style=flat-square)](LICENSE)
 
@@ -59,7 +59,7 @@
 
 ### 快速开始
 
-1. **下载 APK**（前往 [Releases](https://github.com/YESUBLunlock/antigravity-android-new/releases)）：
+1. **下载 APK**（前往 [Releases](https://github.com/YESUBLunlock/antigravity-android/releases)）：
    * `antigravity.apk` — 标准版（保留 Google 原始账号与地区校验）。
    * `antigravity-region-bypass.apk` — 地区限制绕过版（包含账号资格与语音开关补丁）。
 2. **授予权限：** 授予存储访问权限（`所有文件访问权限`）；如需使用语音对话，授予麦克风权限。*（可选：启动 Shizuku 或 Sui 以获得 ADB 权限）*。
@@ -98,7 +98,7 @@ bash bus/selftest
 ### 仓库结构
 
 ```text
-antigravity-android-new/
+antigravity-android/
 ├── app/                     # Android 宿主应用（WebView、OAuth、备份、OTA、USB OTG、SAF、Sui/Shizuku、电源控制）
 ├── build/                   # 无 Gradle APK 构建脚本（phases 00–09b、gen_android_config.py）
 ├── bus/                     # 模块化运行时环境总线与自检脚本

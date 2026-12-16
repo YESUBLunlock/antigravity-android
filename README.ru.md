@@ -14,7 +14,7 @@
 
   [![Android](https://img.shields.io/badge/Android-7.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](https://android.com)
   [![Arch](https://img.shields.io/badge/ARM64-v8.0--A%2B-blue?style=flat-square)](https://arm.com)
-  [![Release](https://img.shields.io/badge/Version-2.41.1-blueviolet?style=flat-square)](https://github.com/YESUBLunlock/antigravity-android-new/releases)
+  [![Release](https://img.shields.io/badge/Version-2.41.1--fix1-blueviolet?style=flat-square)](https://github.com/YESUBLunlock/antigravity-android/releases)
   [![Core](https://img.shields.io/badge/Core-2.41.1-0ea5e9?style=flat-square)](https://antigravity.google)
   [![License](https://img.shields.io/badge/License-BY--NC%20%2F%20Apache_2.0-orange?style=flat-square)](LICENSE)
 
@@ -59,7 +59,7 @@
 
 ### Быстрый старт
 
-1. **Скачайте APK** в разделе [Releases](https://github.com/YESUBLunlock/antigravity-android-new/releases):
+1. **Скачайте APK** в разделе [Releases](https://github.com/YESUBLunlock/antigravity-android/releases):
    * `antigravity.apk` — стандартная сборка (оригинальные проверки аккаунта и региона).
    * `antigravity-region-bypass.apk` — сборка с патчами проверки аккаунта и голосовых ограничений.
 2. **Выдайте разрешения:** доступ ко всем файлам (`All Files Access`) и микрофон при использовании голосового чата *(опционально: Shizuku/Sui для команд ADB)*.
