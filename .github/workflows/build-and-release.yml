@@ -86,7 +86,7 @@ jobs:
           name: ${{ format('Antigravity for Android {0}', github.event.inputs.tag_name || github.ref_name) }}
           draft: ${{ github.event.inputs.draft || false }}
           prerelease: ${{ github.event.inputs.prerelease || false }}
-          make_latest: true
+          make_latest: false
           files: |
             dist/antigravity.apk
             dist/antigravity-region-bypass.apk
