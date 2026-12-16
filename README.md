@@ -114,6 +114,13 @@ antigravity-android/
 
 ---
 
+### Contact
+
+* Gmail: `quadada819919@gmail.com`
+* QQ Mail: `2582794707@qq.com`
+
+---
+
 ### Origin & Attribution
 
 This repository is a community integration build that preserves all upstream licenses and attribution notices (see [LICENSE](LICENSE) and [NOTICE](NOTICE)):

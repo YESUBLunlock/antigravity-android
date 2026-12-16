@@ -990,8 +990,22 @@ function isNativeUpdateButtonVisible() {
   return true;
 }
 
+function ensureNoPulseStyle() {
+  if (typeof document === 'undefined' || !document.head) return;
+  if (document.getElementById('agy-updater-no-pulse')) return;
+  var style = document.createElement('style');
+  style.id = 'agy-updater-no-pulse';
+  style.textContent = [
+    '[data-testid="app-update-button"], [data-testid="app-update-button"] * { animation: none !important; }',
+    '[data-testid="app-update-button"].animate-bg-color-pulse { background-color: var(--primary, #3b82f6) !important; }',
+    '[data-testid="app-update-button"].animate-color-pulse { color: #3b82f6 !important; }'
+  ].join('\n');
+  document.head.appendChild(style);
+}
+
 function renderMobileUpdatePill() {
   if (typeof document === 'undefined' || !document.body) return;
+  ensureNoPulseStyle();
   var existing = document.getElementById('agy-mobile-update-pill');
   var st = lastUpdaterState || { type: 'idle' };
   var readyVer = st.type === 'ready' && st.update && st.update.version ? String(st.update.version) : '';
@@ -1007,8 +1021,8 @@ function renderMobileUpdatePill() {
     existing = document.createElement('div');
     existing.id = 'agy-mobile-update-pill';
     existing.setAttribute('role', 'region');
-    existing.setAttribute('aria-label', 'Application update ready');
-    existing.className = 'bg-popover text-popover-foreground border border-border rounded-xl shadow-lg';
+    existing.setAttribute('aria-label', 'Application update available');
+    existing.className = 'bg-popover text-popover-foreground border border-border rounded-xl shadow-sm';
     existing.style.cssText = [
       'position:fixed',
       'top:54px',
@@ -1022,16 +1036,11 @@ function renderMobileUpdatePill() {
       'align-items:center',
       'justify-content:space-between',
       'gap:10px',
-      'border-radius:12px',
-      'box-shadow:0 10px 28px rgba(0,0,0,0.38)',
-      'backdrop-filter:blur(10px)'
+      'border-radius:10px'
     ].join(';');
 
     var left = document.createElement('div');
-    left.style.cssText = 'display:flex;align-items:center;gap:9px;min-width:0;flex:1;';
-
-    var dot = document.createElement('span');
-    dot.style.cssText = 'width:8px;height:8px;border-radius:9999px;background:#3b82f6;flex-shrink:0;box-shadow:0 0 0 3px rgba(59,130,246,0.22);';
+    left.style.cssText = 'display:flex;align-items:center;min-width:0;flex:1;';
 
     var textCol = document.createElement('div');
     textCol.style.cssText = 'display:flex;flex-direction:column;min-width:0;';
@@ -1041,18 +1050,19 @@ function renderMobileUpdatePill() {
     titleEl.style.cssText = 'font-size:13px;font-weight:600;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
 
     var subEl = document.createElement('span');
+    subEl.id = 'agy-mobile-update-pill-sub';
     subEl.style.cssText = 'font-size:11px;opacity:0.75;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
-    subEl.textContent = 'Downloaded & verified · keeps all data';
+    setTextIfChanged(subEl, 'Ready to install');
 
     textCol.appendChild(titleEl);
     textCol.appendChild(subEl);
-    left.appendChild(dot);
     left.appendChild(textCol);
 
     var right = document.createElement('div');
     right.style.cssText = 'display:flex;align-items:center;gap:6px;flex-shrink:0;';
 
     var installBtn = document.createElement('button');
+    installBtn.id = 'agy-mobile-update-pill-btn';
     installBtn.type = 'button';
     installBtn.setAttribute('data-testid', 'agy-mobile-update-install');
     installBtn.style.cssText = [
@@ -1066,7 +1076,7 @@ function renderMobileUpdatePill() {
       'line-height:1.2',
       'cursor:pointer'
     ].join(';');
-    installBtn.textContent = 'Update';
+    setTextIfChanged(installBtn, 'Install');
     installBtn.addEventListener('click', function() {
       window.electronUpdater.applyUpdate();
     });
@@ -1103,7 +1113,11 @@ function renderMobileUpdatePill() {
 
   setAttrIfChanged(existing, 'data-version', readyVer);
   var tNode = document.getElementById('agy-mobile-update-pill-title');
-  setTextIfChanged(tNode, 'Update v' + readyVer + ' ready');
+  var sNode = document.getElementById('agy-mobile-update-pill-sub');
+  var bNode = document.getElementById('agy-mobile-update-pill-btn');
+  setTextIfChanged(tNode, 'New version v' + readyVer);
+  setTextIfChanged(sNode, 'Ready to install');
+  setTextIfChanged(bNode, 'Install');
 }
 
 function renderSettingsUpdatesSection() {
@@ -1202,28 +1216,28 @@ function renderSettingsUpdatesSection() {
 
   if (st.type === 'ready' && targetVer) {
     setTextIfChanged(badge, 'v' + installedVer + ' \u2192 v' + targetVer);
-    setTextIfChanged(desc, 'Update v' + targetVer + ' is downloaded and ready to install.');
+    setTextIfChanged(desc, 'v' + targetVer + ' is ready to install.');
     if (btn.disabled !== false) btn.disabled = false;
-    setTextIfChanged(btn, 'Restart to Update');
+    setTextIfChanged(btn, 'Install Update');
     setClassIfChanged(btn, 'px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer border-none');
     setCssIfChanged(btn, 'background:#3b82f6;color:#ffffff;border:none;border-radius:9999px;padding:6px 13px;font-size:12px;font-weight:600;cursor:pointer;');
   } else if (st.type === 'downloading' || st.type === 'available for download') {
     setTextIfChanged(badge, 'v' + installedVer);
-    setTextIfChanged(desc, 'Downloading update' + (targetVer ? ' v' + targetVer : '') + ' in background\u2026');
+    setTextIfChanged(desc, targetVer ? ('Downloading v' + targetVer + '\u2026') : 'Downloading update\u2026');
     if (btn.disabled !== true) btn.disabled = true;
     setTextIfChanged(btn, 'Downloading\u2026');
     setClassIfChanged(btn, 'px-3 py-1.5 rounded-full text-xs font-medium bg-secondary text-muted-foreground border border-border opacity-70');
     setCssIfChanged(btn, '');
   } else if (st.type === 'checking for updates') {
     setTextIfChanged(badge, 'v' + installedVer);
-    setTextIfChanged(desc, 'Checking GitHub Releases for updates\u2026');
+    setTextIfChanged(desc, 'Checking for updates\u2026');
     if (btn.disabled !== true) btn.disabled = true;
     setTextIfChanged(btn, 'Checking\u2026');
     setClassIfChanged(btn, 'px-3 py-1.5 rounded-full text-xs font-medium bg-secondary text-muted-foreground border border-border opacity-70');
     setCssIfChanged(btn, '');
   } else {
     setTextIfChanged(badge, 'v' + installedVer);
-    setTextIfChanged(desc, 'Automatic GitHub Releases OTA updates enabled.');
+    setTextIfChanged(desc, 'Checks for updates on startup.');
     if (btn.disabled !== false) btn.disabled = false;
     setTextIfChanged(btn, 'Check for Updates');
     setClassIfChanged(btn, 'px-3 py-1.5 rounded-full text-xs font-medium bg-secondary text-secondary-foreground hover:opacity-90 border border-border cursor-pointer');

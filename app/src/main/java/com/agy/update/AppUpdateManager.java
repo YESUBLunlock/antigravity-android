@@ -328,13 +328,27 @@ public final class AppUpdateManager {
         long now = System.currentTimeMillis();
         if (checkInFlight) {
             if (manual) {
-                showToast("Checking for updates…");
+                showToast(com.agy.i18n.AppLanguageManager.tr(
+                        appContext,
+                        "Checking for updates…",
+                        "Buscando actualizaciones…",
+                        "جارٍ البحث عن تحديثات…",
+                        "正在检查更新…",
+                        "正在檢查更新…",
+                        "Проверка обновлений…"));
             }
             return;
         }
         if (STATE_READY.equals(stateType) && targetVersion != null && getStagedApkFile(appContext).isFile()) {
             if (manual) {
-                showToast("Update v" + targetVersion + " is ready — tap Restart to Update");
+                showToast(com.agy.i18n.AppLanguageManager.tr(
+                        appContext,
+                        "v" + targetVersion + " downloaded, tap to install",
+                        "v" + targetVersion + " descargada, toca para instalar",
+                        "تم تنزيل v" + targetVersion + "، اضغط للتثبيت",
+                        "v" + targetVersion + " 已下载，点击安装",
+                        "v" + targetVersion + " 已下載，點擊安裝",
+                        "v" + targetVersion + " загружена, нажмите для установки"));
             }
             updateState(STATE_READY, targetVersion);
             return;
@@ -364,7 +378,14 @@ public final class AppUpdateManager {
             if (tagName.isEmpty()) {
                 updateState(STATE_IDLE, null);
                 if (manual) {
-                    showToast("Could not read release version");
+                    showToast(com.agy.i18n.AppLanguageManager.tr(
+                            appContext,
+                            "Could not read release version",
+                            "No se pudo leer la versión",
+                            "تعذّر قراءة رقم الإصدار",
+                            "无法获取版本号",
+                            "無法取得版本號",
+                            "Не удалось получить версию"));
                 }
                 return;
             }
@@ -373,7 +394,14 @@ public final class AppUpdateManager {
             if (!isRemoteNewer(installedVer, remoteVer)) {
                 updateState(STATE_IDLE, null);
                 if (manual) {
-                    showToast("Antigravity is up to date (v" + installedVer + ")");
+                    showToast(com.agy.i18n.AppLanguageManager.tr(
+                            appContext,
+                            "Already up to date (v" + installedVer + ")",
+                            "Ya tienes la última versión (v" + installedVer + ")",
+                            "لديك أحدث إصدار (v" + installedVer + ")",
+                            "已是最新版本 (v" + installedVer + ")",
+                            "已是最新版本 (v" + installedVer + ")",
+                            "Установлена последняя версия (v" + installedVer + ")"));
                 }
                 return;
             }
@@ -383,7 +411,14 @@ public final class AppUpdateManager {
             if (chosenAsset == null) {
                 updateState(STATE_IDLE, null);
                 if (manual) {
-                    showToast("Release v" + remoteVer + " has no APK asset yet");
+                    showToast(com.agy.i18n.AppLanguageManager.tr(
+                            appContext,
+                            "No APK found for v" + remoteVer,
+                            "No hay APK disponible para v" + remoteVer,
+                            "لا يوجد ملف APK للإصدار v" + remoteVer,
+                            "v" + remoteVer + " 暂无可用安装包",
+                            "v" + remoteVer + " 暫無可用安裝包",
+                            "APK для v" + remoteVer + " не найден"));
                 }
                 return;
             }
@@ -405,7 +440,14 @@ public final class AppUpdateManager {
                     writeStagedMeta(stagedMeta, remoteVer, stagedApk.length());
                     updateState(STATE_READY, remoteVer);
                     if (manual) {
-                        showToast("Update v" + remoteVer + " ready to install");
+                        showToast(com.agy.i18n.AppLanguageManager.tr(
+                                appContext,
+                                "v" + remoteVer + " downloaded, tap to install",
+                                "v" + remoteVer + " descargada, toca para instalar",
+                                "تم تنزيل v" + remoteVer + "، اضغط للتثبيت",
+                                "v" + remoteVer + " 已下载，点击安装",
+                                "v" + remoteVer + " 已下載，點擊安裝",
+                                "v" + remoteVer + " загружена, нажмите для установки"));
                     }
                     return;
                 }
@@ -438,13 +480,27 @@ public final class AppUpdateManager {
             Log.i(TAG, "Update v" + remoteVer + " downloaded (" + stagedApk.length() + " bytes)");
             updateState(STATE_READY, remoteVer);
             if (manual) {
-                showToast("Update v" + remoteVer + " downloaded — tap Restart to Update");
+                showToast(com.agy.i18n.AppLanguageManager.tr(
+                        appContext,
+                        "v" + remoteVer + " downloaded, tap to install",
+                        "v" + remoteVer + " descargada, toca para instalar",
+                        "تم تنزيل v" + remoteVer + "، اضغط للتثبيت",
+                        "v" + remoteVer + " 已下载，点击安装",
+                        "v" + remoteVer + " 已下載，點擊安裝",
+                        "v" + remoteVer + " загружена, нажмите для установки"));
             }
         } catch (Throwable t) {
             Log.w(TAG, "Update check failed: " + t.getMessage());
             updateState(STATE_IDLE, null);
             if (manual) {
-                showToast("Update check failed: " + t.getMessage());
+                showToast(com.agy.i18n.AppLanguageManager.tr(
+                        appContext,
+                        "Update check failed: " + t.getMessage(),
+                        "Error al buscar actualizaciones: " + t.getMessage(),
+                        "فشل التحقق من التحديثات: " + t.getMessage(),
+                        "检查更新失败：" + t.getMessage(),
+                        "檢查更新失敗：" + t.getMessage(),
+                        "Ошибка проверки обновлений: " + t.getMessage()));
             }
         }
     }
@@ -803,20 +859,20 @@ public final class AppUpdateManager {
 
             String title = com.agy.i18n.AppLanguageManager.tr(
                     appContext,
-                    "Antigravity v" + version + " ready to install",
-                    "Antigravity v" + version + " lista para instalar",
-                    "تحديث Antigravity v" + version + " جاهز للتثبيت",
-                    "Antigravity v" + version + " 已就绪，可安装",
-                    "Antigravity v" + version + " 已就緒，可安裝",
-                    "Antigravity v" + version + " готова к установке");
+                    "Antigravity v" + version + " available",
+                    "Antigravity v" + version + " disponible",
+                    "يتوفر الإصدار Antigravity v" + version,
+                    "有新版本 v" + version,
+                    "有新版本 v" + version,
+                    "Доступна версия v" + version);
             String body = com.agy.i18n.AppLanguageManager.tr(
                     appContext,
-                    "Update downloaded and verified. Tap to install without losing data.",
-                    "Actualización descargada y verificada. Toca para instalar sin perder datos.",
-                    "تم تنزيل التحديث والتحقق منه. اضغط للتثبيت دون فقدان البيانات.",
-                    "更新已下载并验证，点击即可无损安装。",
-                    "更新已下載並驗證，點擊即可無損安裝。",
-                    "Обновление загружено и проверено. Нажмите для установки без потери данных.");
+                    "Tap to install the update.",
+                    "Toca para instalar la actualización.",
+                    "اضغط لتثبيت التحديث.",
+                    "点击安装更新。",
+                    "點擊安裝更新。",
+                    "Нажмите, чтобы установить обновление.");
             Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                     ? new Notification.Builder(appContext, UPDATES_CHANNEL_ID)
                     : new Notification.Builder(appContext);

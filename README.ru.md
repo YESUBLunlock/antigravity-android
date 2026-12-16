@@ -84,6 +84,13 @@ bash bus/selftest
 
 ---
 
+### Контакты
+
+* Gmail: `quadada819919@gmail.com`
+* QQ Mail: `2582794707@qq.com`
+
+---
+
 ### Источники и благодарности
 
 Проект сохраняет все лицензии и уведомления об авторстве (см. [LICENSE](LICENSE) и [NOTICE](NOTICE)):

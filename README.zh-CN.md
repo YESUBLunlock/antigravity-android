@@ -114,6 +114,13 @@ antigravity-android/
 
 ---
 
+### 联系方式
+
+* Gmail：`quadada819919@gmail.com`
+* QQ 邮箱：`2582794707@qq.com`
+
+---
+
 ### 来源与致谢
 
 本项目为社区二次整合与维护版本，保留原有许可及完整署名声明（详见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)）：
