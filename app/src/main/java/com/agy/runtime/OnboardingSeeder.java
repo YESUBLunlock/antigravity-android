@@ -41,7 +41,7 @@ public final class OnboardingSeeder {
             // Seed default agent rules (AGENTS.md) and Android runtime settings into ~/.gemini/config/
             File configDir = projects.getParentFile();
             if (configDir != null && (configDir.isDirectory() || configDir.mkdirs())) {
-                seedStateFile(appContext, "AGENTS.md", new File(configDir, "AGENTS.md"));
+                seedAgentsGuide(appContext, new File(configDir, "AGENTS.md"));
                 new File(configDir, "plugins").mkdirs();
                 new File(configDir, "skills").mkdirs();
                 new File(configDir, "agents").mkdirs();
@@ -262,23 +262,6 @@ public final class OnboardingSeeder {
                     }
                 } catch (Exception ignored) {
                 }
-            } else if ("AGENTS.md".equals(assetName)) {
-                try (InputStream existingIn = new FileInputStream(target)) {
-                    String existing = IoUtil.readAll(existingIn, "UTF-8");
-                    String versionTag = "(v" + RuntimeConfig.CORE_VERSION + ")";
-                    boolean outdatedBundledGuide = existing.contains("Antigravity Android")
-                            && !existing.contains(versionTag);
-                    if (!existing.contains("mcp_browser_page_snapshot") || outdatedBundledGuide) {
-                        try (InputStream seedIn = appContext.getAssets().open(
-                                RuntimePaths.SEED_ASSET + "/" + assetName)) {
-                            String fresh = IoUtil.readAll(seedIn, "UTF-8");
-                            AtomicFileWriter.writeText(target, fresh);
-                            Log.i(TAG, "upgraded AGENTS.md to " + versionTag + ": " + target);
-                        }
-                        return;
-                    }
-                } catch (Exception ignored) {
-                }
             }
             Log.i(TAG, "state present; left untouched: " + target);
             return;
@@ -289,6 +272,98 @@ public final class OnboardingSeeder {
             AtomicFileWriter.writeText(target, content);
         }
         Log.i(TAG, "seeded onboarding state (was missing): " + target);
+    }
+
+    private static final String AGENTS_HASH_FILE = ".agents_seed.sha256";
+    private static final String[] LEGACY_BUNDLED_AGENTS_SHA256 = new String[]{
+            // v2.41.1 (Yhoanes / fix1-fix4)
+            "112c6cc851f61867548e1155534fe299073c8e710345dae2265ccae3422e1e9a",
+            // v2.5.0 (werdio325-png)
+            "3e6ac7d66c26559f30de8ba1766cc785ebc14599c3bb5904ec18cae5f852ff99",
+            // v2.41.1-fix5 (pre-rev marker)
+            "c4e600c5e7efb3f6a2966a3062a3128dd8ad5e9b908367698af297528aa19e60"
+    };
+
+    private static String sha256Normalized(String text) throws Exception {
+        String norm = text == null ? "" : text.replace("\r\n", "\n").trim();
+        byte[] bytes = norm.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        return com.agy.util.Sha256.of(new java.io.ByteArrayInputStream(bytes));
+    }
+
+    private static boolean isKnownLegacyBundledAgents(String sha256) {
+        if (sha256 == null) {
+            return false;
+        }
+        for (String legacy : LEGACY_BUNDLED_AGENTS_SHA256) {
+            if (legacy.equalsIgnoreCase(sha256)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Seeds or upgrades AGENTS.md using SHA-256 tracking:
+     * - Missing/empty -> write bundled template and record hash.
+     * - Unmodified bundled template (matches last seeded hash or known legacy hash) -> upgrade automatically.
+     * - User-customized -> preserve AGENTS.md and write the new template to AGENTS.md.new for reference.
+     */
+    private static void seedAgentsGuide(Context appContext, File target) throws Exception {
+        String fresh;
+        try (InputStream seedIn = appContext.getAssets().open(RuntimePaths.SEED_ASSET + "/AGENTS.md")) {
+            fresh = IoUtil.readAll(seedIn, "UTF-8");
+        }
+        String freshSha = sha256Normalized(fresh);
+        File hashFile = new File(target.getParentFile(), AGENTS_HASH_FILE);
+        File refFile = new File(target.getParentFile(), "AGENTS.md.new");
+
+        if (!target.isFile() || target.length() == 0) {
+            AtomicFileWriter.writeText(target, fresh);
+            AtomicFileWriter.writeText(hashFile, freshSha + "\n");
+            if (refFile.exists()) {
+                refFile.delete();
+            }
+            Log.i(TAG, "seeded AGENTS.md (was missing): " + target);
+            return;
+        }
+
+        String existing;
+        try (InputStream existingIn = new FileInputStream(target)) {
+            existing = IoUtil.readAll(existingIn, "UTF-8");
+        }
+        String existingSha = sha256Normalized(existing);
+
+        if (existingSha.equals(freshSha)) {
+            AtomicFileWriter.writeText(hashFile, freshSha + "\n");
+            if (refFile.exists()) {
+                refFile.delete();
+            }
+            Log.i(TAG, "AGENTS.md already up to date: " + target);
+            return;
+        }
+
+        String lastSeededSha = null;
+        if (hashFile.isFile()) {
+            try (InputStream hIn = new FileInputStream(hashFile)) {
+                lastSeededSha = IoUtil.readAll(hIn, "UTF-8").trim();
+            } catch (Exception ignored) {
+            }
+        }
+
+        boolean unmodifiedBundled = (lastSeededSha != null && existingSha.equalsIgnoreCase(lastSeededSha))
+                || isKnownLegacyBundledAgents(existingSha);
+        if (unmodifiedBundled) {
+            AtomicFileWriter.writeText(target, fresh);
+            AtomicFileWriter.writeText(hashFile, freshSha + "\n");
+            if (refFile.exists()) {
+                refFile.delete();
+            }
+            Log.i(TAG, "upgraded unmodified bundled AGENTS.md: " + target);
+            return;
+        }
+
+        AtomicFileWriter.writeText(refFile, fresh);
+        Log.i(TAG, "AGENTS.md customized by user; kept untouched and wrote reference to " + refFile);
     }
 
     private static boolean isKernelUserNsSupported() {

@@ -1,3 +1,4 @@
+<!-- agy-agents-rev: 2 -->
 # Antigravity Android Agent Rules & Environment Guidelines
 
 > [!NOTE]
