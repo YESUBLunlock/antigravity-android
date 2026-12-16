@@ -10,7 +10,7 @@
 
   # Antigravity for Android
 
-**原生运行于 Android & ARM64 的自主 AI 开发环境。**
+**运行在 Android & ARM64 上的本地 AI 开发工具。**
 
   [![Android](https://img.shields.io/badge/Android-7.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](https://android.com)
   [![Arch](https://img.shields.io/badge/ARM64-v8.0--A%2B-blue?style=flat-square)](https://arm.com)
@@ -32,31 +32,31 @@
 
 ### 项目简介
 
-**Antigravity for Android** 将自主 Agent 编码体验直接带到移动设备上。
+**Antigravity for Android** 把桌面端 Antigravity 的编码能力移植到了手机上。
 
-无需 PRoot、chroot 或虚拟化开销。Antigravity **直接运行在原生 Android 用户空间（Bionic）之上**，充分释放 UFS 闪存读写速度与物理 CPU 核心性能。依托 Gemini 模型，Agent 可完全在设备本地检索代码仓库、跨文件编写代码、编译二进制文件并运行测试。
-
----
-
-### v2.5 核心亮点
-
-* **同步上游 Core 2.41.1：** 移植官方 Antigravity ARM64 核心（`2.41.1-6030960702128128`），支持 `POST /auth/mint` 鉴权启动与核心内置 Hub UI 直出，自动注入 Android 桥接与移动端适配 shim，同时提供标准版与地区限制绕过版构建。
-* **Android 可靠性修复：** 通过 `RunCommandHandler.isSandboxEnabled` 二进制补丁禁用不兼容的桌面 Linux 沙盒（修复 Issues #40/#41 导致的 `libloader.so: invalid argument`），修复 Android 17 PTY 终端 `Connection lost`（PR #36），修复 SAF `Downloads` 目录路径解析（Issue #41），并新增切回前台时的 ConnectRPC 流恢复机制。
-* **模块化架构：** 拆分为 6 个独立子系统（`modules/*`），每个模块均配备独立测试集。
-* **原生启动页：** 基于 Canvas 绘制的加载动画，减少约 40 MB 内存占用并实现秒开。
-* **桌面模式：** 在 *Appearance* 设置中提供一键开关，适配平板、外接键盘与 Samsung DeX。
-* **全面兼容 ARMv8.0-A：** 内置透明原子指令与 SIMD 模拟层（`liblse_compat.so`），兼容无硬件 LSE 的旧款 ARM64 处理器。
-* **后台微守护进程：** 超轻量 `agy-daemon`（内存占用 <10 MB），支持定时 cron、文件监听与 AI 任务队列。
+无需 PRoot、chroot 或虚拟机，直接运行在原生 Android 用户空间（Bionic）中，直接读写本地存储并调用手机处理器。配合 Gemini 模型，可以在手机本地检索代码仓库、修改多文件代码、编译并运行测试。
 
 ---
 
-### 主要特性
+### v2.5 更新内容
 
-* **自主编码 Agent：** 规划任务、跨项目目录修改代码、调用终端工具并自动修复编译错误。
-* **Shizuku 提权控制：** 无需 Root 即可直连 ADB Shell（`uid=2000`），完成安装 APK 与系统诊断。
-* **内置 `pkg` 包管理器：** 快速从 Termux 仓库安装 `git`、`python`、`nodejs`、`clang` 等开发工具链。
-* **自适应视图：** 默认触控优先的移动端布局，可随时切换至桌面视口。
-* **无缝覆盖升级：** 使用一致的签名密钥库，更新 APK 时完整保留会话与本地项目数据。
+* **更新至 Core 2.41.1：** 移植官方 Antigravity ARM64 核心（`2.41.1-6030960702128128`），支持 `POST /auth/mint` 鉴权启动与核心内置界面直出，注入 Android 桥接和移动端适配脚本，提供标准版与地区限制绕过版。
+* **Android 常见问题修复：** 通过 `RunCommandHandler.isSandboxEnabled` 补丁关闭不支持的桌面 Linux 沙盒（修复 Issues #40/#41 导致的 `libloader.so: invalid argument`），修复 Android 17 PTY 终端 `Connection lost`（PR #36），修复 SAF `Downloads` 目录路径解析（Issue #41），以及切回前台后的 ConnectRPC 流重连恢复。
+* **模块化拆分：** 拆分为 6 个独立子模块（`modules/*`），各自附带测试脚本。
+* **原生启动页：** 用 Canvas 绘制加载动画，省去约 40 MB 内存并加快启动。
+* **桌面模式：** 在 *Appearance* 设置中增加开关，方便平板、外接键盘与 Samsung DeX 使用。
+* **兼容 ARMv8.0-A：** 内置原子指令与 SIMD 模拟层（`liblse_compat.so`），兼容无硬件 LSE 的旧款 ARM64 处理器。
+* **后台守护进程：** 内置 `agy-daemon`（内存占用 <10 MB），支持定时 cron、文件监听与任务队列。
+
+---
+
+### 主要功能
+
+* **编码助手：** 规划任务、跨目录修改代码、执行终端命令并修复编译错误。
+* **Shizuku 提权：** 无需 Root 即可通过 ADB Shell（`uid=2000`）安装 APK 和查看系统日志。
+* **内置 `pkg` 包管理：** 从 Termux 仓库安装 `git`、`python`、`nodejs`、`clang` 等常用工具。
+* **视图切换：** 默认手机触控布局，可随时切到桌面视图。
+* **覆盖安装保留数据：** 使用统一签名密钥，升级 APK 时保留登录状态与本地项目。
 
 ---
 

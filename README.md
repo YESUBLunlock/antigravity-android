@@ -38,7 +38,7 @@ No PRoot, chroot, or virtualization overhead. Antigravity runs **bare-metal insi
 
 ---
 
-### Highlights in v2.5
+### Changes in v2.5
 
 * **Upstream Core 2.41.1 Parity:** Ported the latest official Antigravity ARM64 core (`2.41.1-6030960702128128`) with authenticated UI bootstrap (`POST /auth/mint`), native core-served Hub UI, full Android bridge/mobile shim injection, and both standard & region-bypass builds.
 * **Android Reliability Fixes:** Disabled unsupported desktop Linux sandboxing in `RunCommandHandler.isSandboxEnabled` (Issues #40/#41), fixed Android 17 PTY shell bridge resolution (PR #36), fixed SAF Downloads directory resolution (Issue #41), and added ConnectRPC foreground stream recovery.

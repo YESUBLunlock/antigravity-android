@@ -146,7 +146,7 @@ jobs:
 
             ---
 
-            ### Key Highlights in this Release
+            ### Changes in v2.5.0
 
             * **Upstream Core 2.41.1 Parity:** Updated embedded ARM64 `language_server` to official Antigravity `2.41.1` (`6030960702128128`, `go1.28-20261207-RC00`). WebView authenticates via `POST /auth/mint` (`AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP=1`) and loads the core's embedded Hub UI directly while injecting lightweight Android shims.
             * **Android Sandbox Fix (Issues #40/#41):** Added `disable_sandbox.py` forcing `(*RunCommandHandler).isSandboxEnabled` to `false`, eliminating `fork/exec .../libloader.so: invalid argument` on initial `run_command` execution.
