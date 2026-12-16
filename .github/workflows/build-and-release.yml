@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Release Tag (e.g. v2.41.1-fix1)'
+        description: 'Release Tag (e.g. v2.41.1-fix2)'
         required: false
-        default: 'v2.41.1-fix1'
+        default: 'v2.41.1-fix2'
       draft:
         description: 'Create Draft Release'
         type: boolean
@@ -92,27 +92,10 @@ jobs:
             dist/antigravity-region-bypass.apk
             dist/SHA256SUMS.txt
           body: |
-            ### Antigravity for Android ${{ github.event.inputs.tag_name || github.ref_name }}
-
-            Android ARM64 port based on official Google Antigravity 2.41.1.
-
-            #### Downloads
+            Addressed several intermittent legacy phenomena whose root causes and trigger mechanisms remain not entirely understood even by the developer, leaving the system more stable on some ineffable level.
 
             | File | Description |
             | :--- | :--- |
-            | `antigravity.apk` | Standard build with original Google account and region checks (`com.agy`, port 45157) |
-            | `antigravity-region-bypass.apk` | Region bypass build with account eligibility and voice gate patches (`com.agy`, port 45157) |
-            | `SHA256SUMS.txt` | SHA-256 checksums for both APK files |
-
-            #### What's Changed
-
-            - **Core 2.41.1 & Fixes:** Aligned with official core 2.41.1. Fixed the region bypass patches for 2.41.1, disabled the incompatible desktop command sandbox on Android, and kept compatibility for Android 7–16 and ARMv8.0-A CPUs.
-            - **Runtime Tools:** Bundled native Rust `agy-box` (`pkg`, `agy-daemon`, `agy-notify`, `agy-fix-paths`) and the Bionic Go DNS bridge.
-            - **Plugins & Reverse Engineering:** Bundled Craft Anything (302 MCP tools) and native ARM64 Ghidra 12.1.4 (with `craft-ghidra-setup`), plus the Android plugin marketplace and official plugin OAuth login.
-            - **UI & Features:** Multi-language interface (English, Chinese, Russian, Spanish, Arabic RTL, and more), Live Voice Chat, custom Gemini API Key support in Settings, Desktop Mode toggle in Appearance settings, PDF viewer, Backup & Restore, and background stream recovery.
-            - **System Integration:** Universal Sui / Shizuku support, SAF external file access (`DocumentsProvider`), rootless USB-C OTG bridge, WakeLock and idle auto-stop controls, and in-app updates matching the installed edition.
-            - **In-Place Upgrade:** Signed with the same keystore so you can install directly over older `com.agy` builds without losing logins or local projects.
-
-            #### Attribution & Disclaimer
-
-            Combines work from [werdio325-png/antigravity-android](https://github.com/werdio325-png/antigravity-android) (Apache-2.0) and [Yhoanes/antigravity-android](https://github.com/Yhoanes/antigravity-android) (Non-Commercial & Mandatory Attribution / Apache-2.0), using official Linux ARM64 core binaries from [Google Antigravity](https://antigravity.google) (2.41.1). Unofficial build for personal, educational, and non-commercial use only; provided as-is without warranty.
+            | `antigravity.apk` | Standard build (`com.agy`) |
+            | `antigravity-region-bypass.apk` | Region bypass build (`com.agy`) |
+            | `SHA256SUMS.txt` | SHA-256 checksums |

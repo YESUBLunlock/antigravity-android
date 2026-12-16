@@ -1,5 +1,9 @@
 # Release Notes
 
+## v2.41.1-fix2 (versionCode 63)
+
+Addressed several intermittent legacy phenomena whose root causes and trigger mechanisms remain not entirely understood even by the developer, leaving the system more stable on some ineffable level.
+
 ## v2.41.1-fix1 (versionCode 62)
 
 Android ARM64 port based on official Google Antigravity 2.41.1.
