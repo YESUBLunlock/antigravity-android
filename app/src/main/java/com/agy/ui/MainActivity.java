@@ -34,7 +34,10 @@ import com.agy.theme.ThemeManager;
 import com.agy.ui.lifecycle.AppLifecycle;
 import com.agy.ui.lifecycle.BackNavigator;
 import com.agy.ui.lifecycle.ThemeRefresher;
+import com.agy.ui.permissions.AppPermissionManager;
+import com.agy.ui.permissions.PermissionSetupOverlay;
 import com.agy.ui.splash.SplashController;
+import com.agy.ui.splash.SplashExitInstaller;
 import com.agy.ui.webview.AgyWebChromeClient;
 import com.agy.ui.webview.DesktopModePrefs;
 import com.agy.ui.webview.WebViewHost;
@@ -50,7 +53,6 @@ public class MainActivity extends Activity
 
     private static final String TAG = "MainActivity";
     public static final String EXTRA_APPLY_OTA_UPDATE = "com.agy.extra.APPLY_OTA_UPDATE";
-    private static final int REQUEST_STORAGE = 100;
     private static final int REQUEST_FILE_CHOOSER = 1002;
     private static final int REQUEST_AUDIO_PERMISSION = 1003;
     private static final int REQUEST_BACKUP_EXPORT = 1004;
@@ -63,7 +65,6 @@ public class MainActivity extends Activity
     private ValueCallback<Uri[]> filePathCallback;
     private android.webkit.PermissionRequest pendingWebPermissionRequest;
     private String pendingMicJsCallbackId;
-    private boolean startupAudioPermissionRequested = false;
     private boolean notificationPermissionSynced = false;
 
     private ThemeManager themeManager;
@@ -73,6 +74,7 @@ public class MainActivity extends Activity
     private AndroidBridge androidBridge;
     private WebViewHost webViewHost;
     private SplashController splash;
+    private PermissionSetupOverlay permissionOverlay;
     private FrameLayout rootLayout;
 
     private boolean appLoaded = false;
@@ -102,6 +104,7 @@ public class MainActivity extends Activity
             } else {
                 splash.showFatalError(error);
             }
+            keepPermissionOverlayOnTop();
             return;
         }
         if (CoreRuntimeState.serverUrl != null && webViewHost != null) {
@@ -112,6 +115,7 @@ public class MainActivity extends Activity
                 splash.clearFatal();
                 if (generation > 1) {
                     splash.showLoading();
+                    keepPermissionOverlayOnTop();
                 }
                 webViewHost.loadApp();
                 handler.postDelayed(new Runnable() {
@@ -146,7 +150,10 @@ public class MainActivity extends Activity
         oauthManager = new OAuthManager();
         runtimeManager = new RuntimeManager(this);
         shizukuBridge = new ShizukuBridge(this);
-        shizukuBridge.bootstrapPrivilegesAsync();
+        boolean showStartupPermissions = AppPermissionManager.shouldShowStartupPage(this);
+        if (!showStartupPermissions) {
+            shizukuBridge.bootstrapPrivilegesAsync();
+        }
         androidBridge = new AndroidBridge(this, runtimeManager, shizukuBridge, oauthManager, themeManager);
         androidBridge.setActivity(this);
         webViewHost = new WebViewHost(this, themeManager, oauthManager, androidBridge, this);
@@ -166,18 +173,120 @@ public class MainActivity extends Activity
         rootLayout.addView(splash.view(), ViewParams.full());
         splash.loadInitial();
 
-        splash.installExitAnimation(this);
+        permissionOverlay = new PermissionSetupOverlay(
+                this, themeManager, shizukuBridge, rootLayout,
+                new PermissionSetupOverlay.Listener() {
+                    @Override
+                    public void onEnterOrDismiss(boolean isStartupFlow) {
+                        syncForegroundNotificationIfPermitted();
+                        notifyWebPermissionsChanged();
+                    }
+
+                    @Override
+                    public void onPermissionsChanged() {
+                        onPermissionsStateUpdated();
+                    }
+
+                    @Override
+                    public void onLanguageChanged(String newMode) {
+                        syncWebViewLanguage(newMode);
+                    }
+                });
+        rootLayout.addView(permissionOverlay.view(), ViewParams.full());
+
+        if (showStartupPermissions) {
+            permissionOverlay.show(true);
+            SplashExitInstaller.install(this, permissionOverlay.view());
+        } else {
+            splash.installExitAnimation(this);
+        }
 
         splashDeadline = System.currentTimeMillis() + SPLASH_TIMEOUT_MS;
         CoreRuntimeState.uiInForeground = true;
         notificationPermissionSynced = Build.VERSION.SDK_INT < 33
                 || checkSelfPermission("android.permission.POST_NOTIFICATIONS")
                 == PackageManager.PERMISSION_GRANTED;
-        requestStoragePermissions();
         startCoreService();
 
         handler.postDelayed(pollServer, 30);
         handleUpdateNotificationIntent(getIntent());
+    }
+
+    private void keepPermissionOverlayOnTop() {
+        if (rootLayout != null && permissionOverlay != null && permissionOverlay.isVisible()) {
+            rootLayout.bringChildToFront(permissionOverlay.view());
+        }
+    }
+
+    public void openPermissionSetupFromSettings() {
+        handler.post(() -> {
+            if (isFinishing() || isDestroyed() || permissionOverlay == null) {
+                return;
+            }
+            permissionOverlay.show(false);
+        });
+    }
+
+    public void requestPermissionFromSettings(final String permId) {
+        handler.post(() -> {
+            if (isFinishing() || isDestroyed()) {
+                return;
+            }
+            AppPermissionManager.requestPermission(
+                    MainActivity.this, shizukuBridge, permId, this::onPermissionsStateUpdated);
+        });
+    }
+
+    public void requestAllPermissionsFromSettings() {
+        handler.post(() -> {
+            if (isFinishing() || isDestroyed()) {
+                return;
+            }
+            AppPermissionManager.startGrantAllFlow(
+                    MainActivity.this, shizukuBridge, this::onPermissionsStateUpdated);
+        });
+    }
+
+    private void onPermissionsStateUpdated() {
+        handler.post(() -> {
+            if (isFinishing() || isDestroyed()) {
+                return;
+            }
+            syncForegroundNotificationIfPermitted();
+            if (permissionOverlay != null && permissionOverlay.isVisible()) {
+                permissionOverlay.refreshState();
+            }
+            notifyWebPermissionsChanged();
+        });
+    }
+
+    private void notifyWebPermissionsChanged() {
+        WebView wv = getWebView();
+        if (wv == null) {
+            return;
+        }
+        try {
+            String json = AppPermissionManager.getStatusJson(this, shizukuBridge);
+            wv.evaluateJavascript(
+                    "window.__agOnPermissionsStateChanged && window.__agOnPermissionsStateChanged("
+                            + org.json.JSONObject.quote(json) + ");",
+                    null);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void syncWebViewLanguage(final String mode) {
+        WebView wv = getWebView();
+        if (wv == null || mode == null) {
+            return;
+        }
+        try {
+            wv.evaluateJavascript(
+                    "window.__agUiI18n && window.__agUiI18n.setMode && window.__agUiI18n.setMode("
+                            + org.json.JSONObject.quote(mode) + ");",
+                    null);
+        } catch (Throwable ignored) {
+        }
     }
 
     private void startCoreService() {
@@ -192,6 +301,7 @@ public class MainActivity extends Activity
     /** Keep the splash visible and replace it with a readable failure message. */
     public void showFatalError(String message) {
         splash.showFatalError(message);
+        keepPermissionOverlayOnTop();
     }
 
     /** Retry re-runs install + start: stop the service, then start it again. */
@@ -349,6 +459,7 @@ public class MainActivity extends Activity
         WebView wv = getWebView();
         com.agy.update.AppUpdateManager.getInstance(this).detachWebView(wv);
         com.agy.backup.BackupManager.getInstance(this).detachWebView(wv);
+        AppPermissionManager.cancelGrantAllFlow();
         AppLifecycle.destroy(handler);
         destroyWebViewQuietly(wv);
         if (splash != null) {
@@ -438,14 +549,10 @@ public class MainActivity extends Activity
         }
         refreshTheme();
         syncForegroundNotificationIfPermitted();
-        handler.postDelayed(this::requestStartupRuntimePermissionsIfNeeded, 700);
-    }
-
-    @Override
-    public void onWindowFocusChanged(boolean hasFocus) {
-        super.onWindowFocusChanged(hasFocus);
-        if (hasFocus && !startupAudioPermissionRequested) {
-            handler.postDelayed(this::requestStartupRuntimePermissionsIfNeeded, 350);
+        AppPermissionManager.onHostActivityResumed(this, shizukuBridge, this::onPermissionsStateUpdated);
+        if (shizukuBridge != null && !shizukuBridge.isShizukuPermissionGranted()
+                && ((permissionOverlay != null && permissionOverlay.isVisible()) || appLoaded)) {
+            shizukuBridge.probeExistingPrivilegesQuietlyAsync(this::onPermissionsStateUpdated);
         }
     }
 
@@ -460,35 +567,12 @@ public class MainActivity extends Activity
         }
     }
 
-    private void requestStartupRuntimePermissionsIfNeeded() {
-        if (startupAudioPermissionRequested || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
-            return;
-        }
-        if (!hasWindowFocus()) {
-            return;
-        }
-        List<String> needed = new ArrayList<>();
-        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
-                != PackageManager.PERMISSION_GRANTED) {
-            needed.add(android.Manifest.permission.RECORD_AUDIO);
-        }
-        if (Build.VERSION.SDK_INT >= 33) {
-            if (checkSelfPermission("android.permission.POST_NOTIFICATIONS")
-                    != PackageManager.PERMISSION_GRANTED) {
-                needed.add("android.permission.POST_NOTIFICATIONS");
-            }
-        }
-        if (!needed.isEmpty()) {
-            startupAudioPermissionRequested = true;
-            try {
-                requestPermissions(needed.toArray(new String[0]), REQUEST_AUDIO_PERMISSION);
-            } catch (Throwable ignored) {
-            }
-        }
-    }
-
     private void refreshTheme() {
         ThemeRefresher.refresh(this, themeManager, rootLayout, splash, webViewHost);
+        if (permissionOverlay != null && permissionOverlay.isVisible()) {
+            permissionOverlay.refreshThemeAndLanguage();
+            keepPermissionOverlayOnTop();
+        }
         if (webViewHost != null && webViewHost.getWebView() != null) {
             String resolved = themeManager != null ? themeManager.getTheme() : "light";
             webViewHost.getWebView().evaluateJavascript(
@@ -498,56 +582,14 @@ public class MainActivity extends Activity
 
     @Override
     public void onBackPressed() {
+        if (permissionOverlay != null && permissionOverlay.isVisible()) {
+            if (!permissionOverlay.isStartupMode()) {
+                permissionOverlay.dismiss();
+            }
+            return;
+        }
         if (!BackNavigator.handle(webViewHost != null ? webViewHost.getWebView() : null)) {
             super.onBackPressed();
-        }
-    }
-
-    private void requestStoragePermissions() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            try {
-                if (!android.os.Environment.isExternalStorageManager()) {
-                    Intent intent = new Intent(
-                            android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
-                    intent.setData(Uri.parse("package:" + getPackageName()));
-                    startActivity(intent);
-                }
-            } catch (Exception e) {
-                try {
-                    startActivity(new Intent(
-                            android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
-                } catch (Exception ignored) {
-                }
-            }
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            if (checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE)
-                    != PackageManager.PERMISSION_GRANTED
-                    || checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                    != PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(new String[]{
-                        android.Manifest.permission.READ_EXTERNAL_STORAGE,
-                        android.Manifest.permission.WRITE_EXTERNAL_STORAGE
-                }, REQUEST_STORAGE);
-            }
-        }
-        requestBatteryOptimizationExemption();
-    }
-
-    private void requestBatteryOptimizationExemption() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            try {
-                android.os.PowerManager pm =
-                        (android.os.PowerManager) getSystemService(POWER_SERVICE);
-                String pkg = getPackageName();
-                if (pm != null && !pm.isIgnoringBatteryOptimizations(pkg)) {
-                    Intent intent = new Intent(
-                            android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
-                    intent.setData(Uri.parse("package:" + pkg));
-                    startActivity(intent);
-                }
-            } catch (Exception e) {
-                Log.w(TAG, "cannot request battery optimization exemption: " + e.getMessage());
-            }
         }
     }
 
@@ -726,6 +768,10 @@ public class MainActivity extends Activity
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (AppPermissionManager.handlePermissionsResult(
+                this, shizukuBridge, requestCode, this::onPermissionsStateUpdated)) {
+            return;
+        }
         if (requestCode == REQUEST_AUDIO_PERMISSION) {
             syncForegroundNotificationIfPermitted();
             boolean granted = false;

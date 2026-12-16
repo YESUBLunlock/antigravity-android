@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Release Tag (e.g. v2.41.1-fix5)'
+        description: 'Release Tag (e.g. v2.41.1-fix6)'
         required: false
-        default: 'v2.41.1-fix5'
+        default: 'v2.41.1-fix6'
       draft:
         description: 'Create Draft Release'
         type: boolean
@@ -92,7 +92,7 @@ jobs:
             dist/antigravity-region-bypass.apk
             dist/SHA256SUMS.txt
           body: |
-            Rewrote default `AGENTS.md`: removed hardcoded paths in favor of dynamic `$HOME`/`$PREFIX`/`$TMPDIR`, added dynamic `rish` privilege checks and cross-app UI automation via stdout redirection, added ownership/SELinux/anti-hang safety guardrails, and documented full `agy-daemon`/`agy-notify` commands.
+            Added a full-screen multi-language Permissions Setup page shown on first launch and once after updating (with live status checks, one-tap Grant All, individual grants for All Files Access, Notifications, Battery Optimization, Install Unknown Apps, Microphone, Camera, Root `su`, and Shizuku/Sui, plus an Enter Antigravity button at the bottom), and integrated the same live Permissions manager directly into Settings → Application so permissions can be granted or revisited anytime.
 
             | File | Description |
             | :--- | :--- |

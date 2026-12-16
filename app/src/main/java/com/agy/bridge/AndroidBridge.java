@@ -26,6 +26,7 @@ public final class AndroidBridge {
     private static final String TAG = "AndroidBridge";
 
     private final Context appContext;
+    private final ShizukuBridge shizukuBridge;
     private final UiBridge ui = new UiBridge();
     private final ThemeBridge themeBridge;
     private final EngineBridge engine;
@@ -42,6 +43,7 @@ public final class AndroidBridge {
                          ThemeManager theme) {
         Context appContext = context.getApplicationContext();
         this.appContext = appContext;
+        this.shizukuBridge = shizuku;
         this.themeBridge = new ThemeBridge(theme);
         this.engine = new EngineBridge(runtime);
         this.config = new EngineConfigJson(appContext, runtime, engine, shizuku, themeBridge);
@@ -264,6 +266,44 @@ public final class AndroidBridge {
         MainActivity act = MainActivity.activeActivity;
         if (act != null) {
             act.requestMicAccessFromJs(callbackId);
+        }
+    }
+
+    @JavascriptInterface
+    public String getPermissionsStateJson() {
+        try {
+            MainActivity act = MainActivity.activeActivity;
+            Context ctx = act != null ? act : appContext;
+            return com.agy.ui.permissions.AppPermissionManager.getStatusJson(ctx, shizukuBridge);
+        } catch (Throwable t) {
+            return "{\"grantedCount\":0,\"totalCount\":8,\"standardGrantedCount\":0,\"standardTotalCount\":6,\"privilegeMode\":\"standard\",\"items\":[]}";
+        }
+    }
+
+    @JavascriptInterface
+    public void requestPermissionAuth(String authToken, final String permId) {
+        if (!isAuthorized(authToken)) return;
+        MainActivity act = MainActivity.activeActivity;
+        if (act != null) {
+            act.requestPermissionFromSettings(permId);
+        }
+    }
+
+    @JavascriptInterface
+    public void requestAllPermissionsAuth(String authToken) {
+        if (!isAuthorized(authToken)) return;
+        MainActivity act = MainActivity.activeActivity;
+        if (act != null) {
+            act.requestAllPermissionsFromSettings();
+        }
+    }
+
+    @JavascriptInterface
+    public void openPermissionSetupAuth(String authToken) {
+        if (!isAuthorized(authToken)) return;
+        MainActivity act = MainActivity.activeActivity;
+        if (act != null) {
+            act.openPermissionSetupFromSettings();
         }
     }
 

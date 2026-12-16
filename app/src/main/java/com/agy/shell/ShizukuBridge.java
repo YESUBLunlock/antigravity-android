@@ -24,6 +24,7 @@ public final class ShizukuBridge {
     public static final String MODE_STANDARD = "standard";
 
     private static final AtomicBoolean BOOTSTRAP_STARTED = new AtomicBoolean(false);
+    private static final AtomicBoolean QUIET_PROBE_RUNNING = new AtomicBoolean(false);
     private static volatile String privilegeMode = MODE_STANDARD;
 
     private final Context appContext;
@@ -52,8 +53,137 @@ public final class ShizukuBridge {
         return rish.exists() && rish.canExecute();
     }
 
+    public boolean isShizukuBinderRunning() {
+        return ShizukuBinderClient.hasActiveBinderOrSui(appContext);
+    }
+
+    public boolean isShizukuPermissionGranted() {
+        return ShizukuBinderClient.isPermissionGrantedNow(appContext);
+    }
+
     public boolean isAvailable() {
         return isRootAvailable() || isShizukuAvailable();
+    }
+
+    /**
+     * Silent non-prompting privilege check for the Permissions UI: detects already-granted
+     * Shizuku/Sui binders and re-verifies previously persisted Root without popping new dialogs.
+     */
+    public void probeExistingPrivilegesQuietlyAsync(final Runnable onComplete) {
+        if (!QUIET_PROBE_RUNNING.compareAndSet(false, true)) {
+            return;
+        }
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    String pkg = appContext.getPackageName();
+                    android.os.IBinder binder = ShizukuBinderClient.acquireBinder(appContext, pkg, 1200L);
+                    boolean shizukuOk = binder != null && binder.pingBinder()
+                            && ShizukuBinderClient.ensurePermission(binder, pkg, 0L);
+
+                    boolean rootOk = RootShellClient.isRootAvailable();
+                    if (!rootOk && MODE_ROOT.equals(readPersistedPrivilegeMode())) {
+                        rootOk = RootShellClient.probeSync(appContext, 3000L, false);
+                    }
+
+                    if (rootOk) {
+                        privilegeMode = MODE_ROOT;
+                        persistPrivilegeMode(MODE_ROOT);
+                    } else if (shizukuOk) {
+                        privilegeMode = MODE_SHIZUKU;
+                        persistPrivilegeMode(MODE_SHIZUKU);
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    QUIET_PROBE_RUNNING.set(false);
+                    if (onComplete != null) {
+                        onComplete.run();
+                    }
+                }
+            }
+        }, "AgyPrivilegeQuietProbe");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** Interactive Root (su) request triggered directly by the user. */
+    public void requestRootInteractiveAsync(final Runnable onComplete) {
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (RootShellClient.probeSync(appContext, 15_000L, true)) {
+                        privilegeMode = MODE_ROOT;
+                        persistPrivilegeMode(MODE_ROOT);
+                        applyBackgroundSurvivabilityTweaksSync(MODE_ROOT);
+                    }
+                } catch (Throwable e) {
+                    Log.d(TAG, "Interactive root request failed: " + e.getMessage());
+                } finally {
+                    if (onComplete != null) {
+                        onComplete.run();
+                    }
+                }
+            }
+        }, "AgyRootInteractive");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /**
+     * Interactive Shizuku/Sui authorization triggered directly by the user.
+     * Falls back to launching the installed Shizuku manager app if not running or denied.
+     */
+    public void requestShizukuInteractiveAsync(final Runnable onComplete) {
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    String pkg = appContext.getPackageName();
+                    android.os.IBinder binder = ShizukuBinderClient.acquireBinder(appContext, pkg, 2500L);
+                    if (binder != null && binder.pingBinder()) {
+                        boolean granted = ShizukuBinderClient.ensurePermissionInteractive(binder, pkg, 15_000L);
+                        if (granted) {
+                            if (!MODE_ROOT.equals(privilegeMode)) {
+                                privilegeMode = MODE_SHIZUKU;
+                                persistPrivilegeMode(MODE_SHIZUKU);
+                            }
+                            applyBackgroundSurvivabilityTweaksSync(MODE_SHIZUKU);
+                        } else {
+                            ShizukuBinderClient.openShizukuManagerApp(appContext);
+                        }
+                    } else {
+                        ShizukuBinderClient.openShizukuManagerApp(appContext);
+                    }
+                } catch (Throwable e) {
+                    Log.d(TAG, "Interactive Shizuku request failed: " + e.getMessage());
+                } finally {
+                    if (onComplete != null) {
+                        onComplete.run();
+                    }
+                }
+            }
+        }, "AgyShizukuInteractive");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private String readPersistedPrivilegeMode() {
+        try {
+            File f = new File(new File(appContext.getFilesDir(), RuntimePaths.RUNTIME_ASSET), ".privilege_mode");
+            if (f.isFile() && f.canRead()) {
+                byte[] buf = new byte[64];
+                try (java.io.FileInputStream fis = new java.io.FileInputStream(f)) {
+                    int n = fis.read(buf);
+                    if (n > 0) {
+                        return new String(buf, 0, n, java.nio.charset.StandardCharsets.UTF_8).trim();
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return "";
     }
 
     /**

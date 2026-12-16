@@ -178,7 +178,9 @@ public final class CoreServerService extends Service {
         supervisor = new CoreProcessSupervisor(this, runtime, openUrlWatcher);
         supervisor.start();
 
-        new ShizukuBridge(this).applyBackgroundSurvivabilityTweaksAsync();
+        if (!com.agy.ui.permissions.AppPermissionManager.shouldShowStartupPage(this)) {
+            new ShizukuBridge(this).applyBackgroundSurvivabilityTweaksAsync();
+        }
 
         powerLoopActive = true;
         idleSinceMs = 0L;

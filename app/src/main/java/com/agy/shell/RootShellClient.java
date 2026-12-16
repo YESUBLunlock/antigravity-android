@@ -84,6 +84,10 @@ public final class RootShellClient {
         return probed;
     }
 
+    public static boolean hasSuBinary() {
+        return findSuBinary() != null;
+    }
+
     public static boolean isRootAvailable() {
         return rootGranted && resolvedSuPath != null;
     }
@@ -93,8 +97,19 @@ public final class RootShellClient {
      * Must only be called on a background thread.
      */
     public static synchronized boolean probeSync(Context context, long timeoutMs) {
-        if (probed) {
+        return probeSync(context, timeoutMs, false);
+    }
+
+    /**
+     * Synchronously probes {@code su -c id}, optionally bypassing the cached
+     * startup result when triggered explicitly by the user from Permissions UI.
+     */
+    public static synchronized boolean probeSync(Context context, long timeoutMs, boolean forceReprobe) {
+        if (!forceReprobe && probed) {
             return rootGranted;
+        }
+        if (forceReprobe) {
+            resolvedSuPath = null;
         }
         String suPath = findSuBinary();
         if (suPath == null) {

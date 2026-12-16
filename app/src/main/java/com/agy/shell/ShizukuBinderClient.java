@@ -341,6 +341,43 @@ public final class ShizukuBinderClient {
         return b != null && b.pingBinder();
     }
 
+    /** Fast non-blocking check returning true only when a live Shizuku/Sui binder is authorized. */
+    public static boolean isPermissionGrantedNow(Context context) {
+        String pkg = context != null ? context.getPackageName() : resolveCallingPackage(null);
+        IBinder b = getCachedOrSuiBinder(pkg);
+        if (b == null || !b.pingBinder()) {
+            return false;
+        }
+        synchronized (LOCK) {
+            if (!sAttached) {
+                attachApplicationLocked(b, pkg);
+            }
+        }
+        return checkSelfPermission(b);
+    }
+
+    /** Launches the installed Shizuku manager (official or fork) so the user can start or authorize it. */
+    public static boolean openShizukuManagerApp(Context context) {
+        if (context == null) {
+            return false;
+        }
+        try {
+            PackageManager pm = context.getPackageManager();
+            Set<String> pkgs = discoverShizukuManagerPackages(context, context.getPackageName());
+            for (String targetPkg : pkgs) {
+                if (targetPkg == null || targetPkg.isEmpty()) continue;
+                Intent launch = pm.getLaunchIntentForPackage(targetPkg);
+                if (launch != null) {
+                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    context.startActivity(launch);
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
     /**
      * Acquires a live {@code IShizukuService} binder from:
      * (1) in-memory cache, (2) Sui {@code _SUI} bridge, (3) {@code content://<pkg>.shizuku},
@@ -387,6 +424,16 @@ public final class ShizukuBinderClient {
 
     /** Ensures {@code attachApplication} succeeded and permission is granted (requesting it if needed). */
     public static boolean ensurePermission(IBinder binder, String packageName, long waitMs) {
+        return ensurePermissionInternal(binder, packageName, waitMs, false);
+    }
+
+    /** Interactive variant used when the user explicitly taps Grant Shizuku. */
+    public static boolean ensurePermissionInteractive(IBinder binder, String packageName, long waitMs) {
+        return ensurePermissionInternal(binder, packageName, waitMs, true);
+    }
+
+    private static boolean ensurePermissionInternal(IBinder binder, String packageName, long waitMs,
+                                                    boolean ignoreRationale) {
         if (binder == null || !binder.pingBinder()) {
             return false;
         }
@@ -400,7 +447,7 @@ public final class ShizukuBinderClient {
         if (checkSelfPermission(binder)) {
             return true;
         }
-        if (shouldShowRationale(binder)) {
+        if (!ignoreRationale && shouldShowRationale(binder)) {
             return false;
         }
         if (waitMs <= 0L) {
