@@ -651,6 +651,9 @@ public final class AppUpdateManager {
             return;
         }
         Thread installerThread = new Thread(() -> {
+            if (trySilentInstallViaRoot(apk)) {
+                return;
+            }
             if (trySilentInstallViaShizuku(apk)) {
                 return;
             }
@@ -660,10 +663,49 @@ public final class AppUpdateManager {
         installerThread.start();
     }
 
+    private boolean trySilentInstallViaRoot(File apkFile) {
+        try {
+            if (!com.agy.shell.RootShellClient.isRootAvailable()) {
+                return false;
+            }
+            String pkg = appContext.getPackageName();
+            String remoteTmp = "/data/local/tmp/agy_ota_" + pkg.replace('.', '_') + ".apk";
+            showToast(com.agy.i18n.AppLanguageManager.tr(
+                    appContext,
+                    "Installing update via Root…",
+                    "Instalando actualización vía Root…",
+                    "جارٍ تثبيت التحديث عبر Root…",
+                    "正在通过 Root 安装更新…",
+                    "正在透過 Root 安裝更新…",
+                    "Установка обновления через Root…"));
+            long remoteBytes = com.agy.shell.RootShellClient.streamFileAsRoot(appContext, apkFile, remoteTmp);
+            if (remoteBytes != apkFile.length()) {
+                com.agy.shell.RootShellClient.exec(appContext, "rm -f " + remoteTmp);
+                Log.w(TAG, "Root stream size mismatch: " + remoteBytes + " != " + apkFile.length());
+                return false;
+            }
+            String installCmd = "nohup sh -c 'sleep 0.6; pm install -r " + remoteTmp
+                    + " >/dev/null 2>&1; rm -f " + remoteTmp
+                    + "; monkey -p " + pkg + " -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1'"
+                    + " </dev/null >/dev/null 2>&1 &";
+            com.agy.shell.RootShellClient.ExecResult res =
+                    com.agy.shell.RootShellClient.exec(appContext, installCmd);
+            if (!res.transportAvailable || res.exitCode != 0) {
+                com.agy.shell.RootShellClient.exec(appContext, "rm -f " + remoteTmp);
+                return false;
+            }
+            Log.i(TAG, "Detached Root pm install scheduled for " + remoteTmp);
+            return true;
+        } catch (Throwable t) {
+            Log.w(TAG, "Root install fallback: " + t.getMessage());
+            return false;
+        }
+    }
+
     private boolean trySilentInstallViaShizuku(File apkFile) {
         try {
             ShizukuBridge shizuku = new ShizukuBridge(appContext);
-            if (!shizuku.isAvailable()) {
+            if (!shizuku.isShizukuAvailable()) {
                 return false;
             }
             String idCheck = shizuku.exec("id");
@@ -678,7 +720,14 @@ public final class AppUpdateManager {
                     + " && chmod 644 " + remoteTmp
                     + " && wc -c < " + remoteTmp;
 
-            showToast("Installing update via Shizuku…");
+            showToast(com.agy.i18n.AppLanguageManager.tr(
+                    appContext,
+                    "Installing update via Shizuku…",
+                    "Instalando actualización vía Shizuku…",
+                    "جارٍ تثبيت التحديث عبر Shizuku…",
+                    "正在通过 Shizuku 安装更新…",
+                    "正在透過 Shizuku 安裝更新…",
+                    "Установка обновления через Shizuku…"));
 
             StringBuilder out = new StringBuilder();
             int code = -1;

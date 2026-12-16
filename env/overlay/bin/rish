@@ -1,5 +1,33 @@
 #!/system/bin/sh
 BASEDIR=$(dirname "$0")
+FILES_ROOT="${HOME:-/data/user/0/com.agy/files}"
+
+# Tier 1: Root (su) when startup bootstrap confirmed root access
+PRIV_MODE=""
+for mf in "$FILES_ROOT/runtime/.privilege_mode" "$BASEDIR/../.privilege_mode"; do
+  if [ -r "$mf" ]; then
+    PRIV_MODE=$(cat "$mf" 2>/dev/null | tr -d ' \r\n')
+    break
+  fi
+done
+
+if [ "$PRIV_MODE" = "root" ]; then
+  SU_BIN=""
+  for cand in /system/bin/su /system/xbin/su /sbin/su /su/bin/su /debug_ramdisk/su /magisk/.core/bin/su; do
+    if [ -x "$cand" ]; then
+      SU_BIN="$cand"
+      break
+    fi
+  done
+  if [ -z "$SU_BIN" ] && command -v su >/dev/null 2>&1; then
+    SU_BIN="su"
+  fi
+  if [ -n "$SU_BIN" ]; then
+    exec env -u LD_PRELOAD -u LD_LIBRARY_PATH "$SU_BIN" "$@"
+  fi
+fi
+
+# Tier 2: Shizuku / Sui (rish_agy.dex / rish_shizuku.dex)
 AGY_DEX=""
 SHIZUKU_DEX=""
 for d in "$BASEDIR" "$BASEDIR/../share/rish" "$PREFIX/share/rish" "$PREFIX/../runtime/bin" "/data/user/0/com.agy/files/runtime/bin" "/data/data/com.agy/files/runtime/bin"; do
@@ -11,28 +39,28 @@ for d in "$BASEDIR" "$BASEDIR/../share/rish" "$PREFIX/share/rish" "$PREFIX/../ru
   fi
 done
 
-if [ -n "$AGY_DEX" ]; then
-  DEX="$AGY_DEX"
-  MAIN_CLASS="com.agy.shell.AgyRishMain"
-elif [ -n "$SHIZUKU_DEX" ]; then
-  DEX="$SHIZUKU_DEX"
-  MAIN_CLASS="rikka.shizuku.shell.ShizukuShellLoader"
-else
-  echo "rish: neither rish_agy.dex nor rish_shizuku.dex found" >&2
-  exit 1
+if [ "$PRIV_MODE" != "standard" ]; then
+  if [ -n "$AGY_DEX" ]; then
+    DEX="$AGY_DEX"
+    MAIN_CLASS="com.agy.shell.AgyRishMain"
+  elif [ -n "$SHIZUKU_DEX" ]; then
+    DEX="$SHIZUKU_DEX"
+    MAIN_CLASS="rikka.shizuku.shell.ShizukuShellLoader"
+  else
+    DEX=""
+  fi
+
+  if [ -n "$DEX" ]; then
+    SDK=$(/system/bin/getprop ro.build.version.sdk 2>/dev/null || echo 0)
+    if [ "$SDK" -ge 34 ] && [ -w "$DEX" ]; then
+      chmod 400 "$DEX" 2>/dev/null
+    fi
+    if [ "$SDK" -lt 34 ] || [ ! -w "$DEX" ]; then
+      [ -z "$RISH_APPLICATION_ID" ] && export RISH_APPLICATION_ID="com.agy"
+      exec env -u LD_PRELOAD -u LD_LIBRARY_PATH /system/bin/app_process -Djava.class.path="$DEX" /system/bin --nice-name=rish "$MAIN_CLASS" "$@"
+    fi
+  fi
 fi
 
-SDK=$(/system/bin/getprop ro.build.version.sdk 2>/dev/null || echo 0)
-if [ "$SDK" -ge 34 ]; then
-  if [ -w "$DEX" ]; then
-    chmod 400 "$DEX" 2>/dev/null
-  fi
-  if [ -w "$DEX" ]; then
-    echo "Cannot remove the write permission of $DEX." >&2
-    exit 1
-  fi
-fi
-
-# Bundled with the AGY app: default to its own package id.
-[ -z "$RISH_APPLICATION_ID" ] && export RISH_APPLICATION_ID="com.agy"
-exec env -u LD_PRELOAD -u LD_LIBRARY_PATH /system/bin/app_process -Djava.class.path="$DEX" /system/bin --nice-name=rish "$MAIN_CLASS" "$@"
+# Tier 3: Fallback to standard unprivileged shell
+exec env -u LD_PRELOAD -u LD_LIBRARY_PATH /system/bin/sh "$@"

@@ -146,6 +146,7 @@ public class MainActivity extends Activity
         oauthManager = new OAuthManager();
         runtimeManager = new RuntimeManager(this);
         shizukuBridge = new ShizukuBridge(this);
+        shizukuBridge.bootstrapPrivilegesAsync();
         androidBridge = new AndroidBridge(this, runtimeManager, shizukuBridge, oauthManager, themeManager);
         androidBridge.setActivity(this);
         webViewHost = new WebViewHost(this, themeManager, oauthManager, androidBridge, this);

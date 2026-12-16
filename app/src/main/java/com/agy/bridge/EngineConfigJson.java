@@ -42,6 +42,8 @@ public final class EngineConfigJson {
             o.put("tmpDir", appContext.getCacheDir().getAbsolutePath());
             o.put("appDataDir", runtime.getAppDataDir().getAbsolutePath());
             o.put("shizukuAvailable", shizuku.isAvailable());
+            o.put("rootAvailable", shizuku.isRootAvailable());
+            o.put("privilegeMode", ShizukuBridge.getPrivilegeMode());
             o.put("theme", theme.getTheme());
             String resolvedLang = com.agy.i18n.AppLanguageManager.resolveLanguage(appContext);
             String upstreamLocale = "zh-cn".equals(resolvedLang) ? "zh-CN"

@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Release Tag (e.g. v2.41.1-fix2)'
+        description: 'Release Tag (e.g. v2.41.1-fix3)'
         required: false
-        default: 'v2.41.1-fix2'
+        default: 'v2.41.1-fix3'
       draft:
         description: 'Create Draft Release'
         type: boolean
@@ -92,7 +92,7 @@ jobs:
             dist/antigravity-region-bypass.apk
             dist/SHA256SUMS.txt
           body: |
-            Addressed several intermittent legacy phenomena whose root causes and trigger mechanisms remain not entirely understood even by the developer, leaving the system more stable on some ineffable level.
+            I don't feel like explaining what was updated.
 
             | File | Description |
             | :--- | :--- |

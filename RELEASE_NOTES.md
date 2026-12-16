@@ -1,5 +1,9 @@
 # Release Notes
 
+## v2.41.1-fix3 (versionCode 64)
+
+I don't feel like explaining what was updated.
+
 ## v2.41.1-fix2 (versionCode 63)
 
 Addressed several intermittent legacy phenomena whose root causes and trigger mechanisms remain not entirely understood even by the developer, leaving the system more stable on some ineffable level.

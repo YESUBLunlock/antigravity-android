@@ -8,9 +8,10 @@ import java.io.InputStreamReader;
 import java.util.Map;
 
 /**
- * Executes privileged shell commands directly in-process via {@link ShizukuBinderClient}
- * (Sui, official Shizuku, and all Shizuku forks) with automatic fallback to CLI {@code rish}
- * (such as {@code agy-adb-bridge}'s local Wireless Debugging wrapper in {@code usr/bin/rish}).
+ * Executes shell commands with 3-tier fallback:
+ *   1. Root ({@code su}) if granted via {@link RootShellClient}
+ *   2. Shizuku / Sui ({@link ShizukuBinderClient} direct Binder IPC, then CLI {@code rish})
+ *   3. Standard unprivileged {@code /system/bin/sh} using the app's own permissions
  */
 public final class RishExecutor {
 
@@ -22,13 +23,24 @@ public final class RishExecutor {
         this.locator = new RishLocator(context);
     }
 
-    /** Runs {@code cmd} as shell/root. Returns combined stdout/stderr; errors start with {@code error:}. */
+    /** Runs {@code cmd} via SU -> Shizuku/Sui -> standard shell. Returns combined stdout/stderr. */
     public String exec(String cmd) {
         if (cmd == null || cmd.trim().isEmpty()) {
             return "error: empty command";
         }
 
-        // Fast path: direct Binder IPC to Sui, official Shizuku, or any Shizuku fork
+        // Tier 1: Root (su)
+        if (RootShellClient.isRootAvailable()) {
+            RootShellClient.ExecResult rootRes = RootShellClient.exec(appContext, cmd);
+            if (rootRes.transportAvailable) {
+                if (rootRes.exitCode != 0 && rootRes.output.isEmpty()) {
+                    return "error: su exited " + rootRes.exitCode;
+                }
+                return rootRes.output;
+            }
+        }
+
+        // Tier 2a: Direct Binder IPC to Sui, official Shizuku, or any Shizuku fork
         ShizukuBinderClient.ExecResult direct =
                 ShizukuBinderClient.execInProcess(appContext, cmd, 8000L);
         if (!direct.isTransportUnavailable()) {
@@ -38,24 +50,34 @@ public final class RishExecutor {
             return direct.output;
         }
 
-        // Fallback: CLI rish binary (e.g. usr/bin/rish from agy-adb-bridge or runtime/bin/rish)
+        // Tier 2b: CLI rish binary (e.g. usr/bin/rish from agy-adb-bridge or runtime/bin/rish)
         File rish = locator.rishBinary();
-        if (!rish.isFile()) {
-            return "error: " + (direct.error != null ? direct.error
-                    : ("bundled rish not found at " + rish.getAbsolutePath()));
+        if (rish.isFile() && rish.canExecute()) {
+            String rishOut = runProcess(
+                    new String[]{rish.getAbsolutePath(), "-c", "env -u LD_LIBRARY_PATH " + cmd},
+                    true);
+            if (rishOut != null) {
+                return rishOut;
+            }
         }
-        if (!rish.canExecute()) {
-            return "error: rish not executable: " + rish.getAbsolutePath()
-                    + " (Sui/Shizuku may be unavailable)";
+
+        // Tier 3: Standard unprivileged /system/bin/sh (app's own available permissions)
+        String stdOut = runProcess(new String[]{"/system/bin/sh", "-c", cmd}, false);
+        if (stdOut != null) {
+            return stdOut;
         }
-        ProcessBuilder pb = new ProcessBuilder(
-                rish.getAbsolutePath(),
-                "-c",
-                "env -u LD_LIBRARY_PATH " + cmd);
+        return "error: " + (direct.error != null ? direct.error : "shell execution failed");
+    }
+
+    private String runProcess(String[] argv, boolean setRishAppId) {
+        ProcessBuilder pb = new ProcessBuilder(argv);
         pb.redirectErrorStream(true);
         Map<String, String> env = pb.environment();
         env.remove("LD_LIBRARY_PATH");
-        env.put("RISH_APPLICATION_ID", appContext.getPackageName());
+        env.remove("LD_PRELOAD");
+        if (setRishAppId) {
+            env.put("RISH_APPLICATION_ID", appContext.getPackageName());
+        }
         pb.directory(appContext.getFilesDir());
         Process process = null;
         try {
@@ -68,12 +90,16 @@ public final class RishExecutor {
             }
             int code = process.waitFor();
             String text = out.toString().trim();
+            if (setRishAppId && code != 0
+                    && (text.contains("Shizuku") || text.contains("binder") || text.contains("not found"))) {
+                return null;
+            }
             if (code != 0 && text.isEmpty()) {
-                return "error: rish exited " + code;
+                return "error: shell exited " + code;
             }
             return text;
         } catch (Exception e) {
-            return "error: " + e.getMessage();
+            return null;
         } finally {
             if (process != null) {
                 process.destroy();
