@@ -1,77 +1,35 @@
-# Antigravity for Android v2.5.0
+# Release Notes
 
-## Upstream Core 2.41.1 Port & Android Reliability Fixes (v2.5.0)
+## v2.41.1 (versionCode 61)
 
-* **Core 2.41.1 (`6030960702128128`):** Updated pristine ARM64 `language_server` from `2.11.0` to official `2.41.1` (`go1.28-20261207-RC00`, CL `1044616450`).
-* **Native Core UI + Android Shims:** WebView authenticates via `POST /auth/mint` (`AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP=1`) and loads the core's embedded 2.41.1 UI directly, while `LocalAssetServer` injects lightweight Android shims (`startup_ready`, `web_optimizations`, `touch_model_menu`, `theme_sync`, `resume_stream_recovery`, `desktop_mode`, and `window.dialog.showOpenDialog`).
-* **Binary Patch Engine Upgrades:** Fixed Go `runtime.text` alignment in `pclntab_scanner.py`, generalized `enterprise_auth.py` (register-agnostic `PersonalAuthValidator.Validate` region bypass), generalized `crash_suppressor.py` (position-independent ARMv8.0-A CPU check & `google_find_phdr` atomic replacement), and added `disable_sandbox.py` (`RunCommandHandler.isSandboxEnabled` -> `false`, fixing `fork/exec .../libloader.so: invalid argument`).
-* **Android Host Fixes:** Routed PTY `SHELL` through `runtime/bin/bash` (fixes Android 17 `Connection lost`), fixed SAF Downloads path resolution in `DocumentsContractHelper`, and allowed loopback HTTP sidecar iframes.
+Integrated release combining upstream Google Antigravity `2.41.1` (`go1.28-20261207-RC00`) with features from both [werdio325-png/antigravity-android](https://github.com/werdio325-png/antigravity-android) and [Yhoanes/antigravity-android](https://github.com/Yhoanes/antigravity-android).
 
----
+### What's Included
 
-## Previous Release (v2.4.1)
+- **Core `2.41.1` & Binary Patches (`patches/`):**
+  - Android 7–16 seccomp patches: `faccessat2` (`439 -> 48`), `fchmodat2` (`452 -> 53`), `pidfd_open` (`434 -> ENOSYS`), and `copy_file_range` (`285 -> ENOSYS`).
+  - Android terminal sandbox fixes in both editions: `exebox.userNamespacesBlocked` (`CONFIG_USER_NS=n`) + `RunCommandHandler.isSandboxEnabled -> false`.
+  - ARMv8.0-A compatibility: `SIGILL` preservation (`rt_sigaction`, `setsig`, `rtsigprocmask`), `.preinit_array` fail-fast/atomic patch, and pure ARMv8.0-A `liblse_compat.so` (`SA_ONSTACK`).
+  - Updated `--region-bypass` patch group for `2.41.1`: CLI gate (2 sites), register-agnostic `PersonalAuthValidator.Validate` (1 site), `isVoiceRelayEnabled` / `isVoiceAllowedIn`, and `ResolveRequestAgentConfig` Sites 1 & 2 with dynamic `pclntab` BL resolution.
+- **Native Rust `agy-box` & Toolchain (`env/`, `bus/`, `plugins/`):**
+  - Single-binary Rust `agy-box` (`pkg`, `agy-daemon`, `agy-notify`, `agy-fix-paths`, direct runtime symlinks), `libagy-go-dns.so`, and bundled Java TLS `cacerts`.
+  - Craft Anything (302 Rust MCP tools) + native Android ARM64 Ghidra 12.1.4 (`decompile`, `sleigh`, `craft-ghidra-setup`).
+  - Smart Android Marketplace V3 (`Built for Android` shelf + official plugin OAuth flow) and PDF.js viewer workers.
+- **Android Host & UI (`app/`, `web/`):**
+  - Multi-language UI (16 official `i18n` locales + 6 Android UI packs including Chinese and Arabic RTL composer fixes).
+  - Live Voice Chat (WebRTC/WebAudio bridge + native `webp_encoder`/`webm_encoder`).
+  - Gemini API Key (BYOK) in Settings -> Models with in-app core relaunch.
+  - Desktop Mode toggle in Appearance settings (`web/src/patches/desktop_mode/desktop_mode.js`).
+  - Backup & Restore, SAF `DocumentsProvider`, loopback USB-C OTG Bridge (`127.0.0.1:45159`), universal Sui/Shizuku/Shizuku-fork support (`rish_agy.dex`), Smart WakeLock & idle auto-stop controls, and ConnectRPC/WebSocket background stream resume (`ws-resume`).
+  - In-app OTA updater configured for `YESUBLunlock/antigravity-android-new` with flavor-aware selection (`antigravity.apk` vs `antigravity-region-bypass.apk`).
+  - Signed with consistent `tools/debug.keystore` for in-place upgrade over previous `com.agy` installs.
 
-## Спецификация пакетов релиза
+### Artifacts
 
-| Файл пакета | Идентификатор приложения | Порт рантайма | Описание |
-| :--- | :--- | :--- | :--- |
-| **`antigravity.apk`** | `com.agy` | 45157 | Стандартная редакция с оригинальными проверками Google (чистая версия без модификаций кода аутентификации). |
-| **`antigravity-region-bypass.apk`** | `com.agy` | 45157 | Редакция с обходом проверки учетных записей (позволяет авторизоваться под аккаунтами, блокируемыми со стороны Google; требует наличия сетевого туннеля/VPN). |
-| **`SHA256SUMS.txt`** | — | — | Криптографические контрольные суммы бинарных файлов. |
+- `antigravity.apk` — Standard build (`com.agy`, port `45157`, no region bypass).
+- `antigravity-region-bypass.apk` — Region bypass build (`com.agy`, port `45157`, includes eligibility & voice gate patches).
+- `SHA256SUMS.txt` — SHA-256 checksums for both APKs.
 
----
+### Attribution & License
 
-## Изменения и исправления (v2.4.1)
-
-### 1. Поддержка встроенного веб-терминала и спавнера PTY (PR #19)
-* **Низкоуровневый бинарный патч PTY-шеллы:** Устранено аварийное завершение терминала из-за отсутствия `/bin/bash` на Android. Реализован модульный бинарный патч с сохранением длины строки (`/bin/bash` ➔ `/bin///sh`, ровно 9 байт), безопасно перенаправляющий запросы спавнера ядра в системный шелл Android без сдвига смещений ELF-секций.
-* **Приоритетная иерархия `$SHELL` в супервизоре процесса (`CoreEnvironment`):** Вместо жестко заданного `runtime/bin/bash` выстроена отказоустойчивая цепочка разрешения шелла:
-  1. `$PREFIX/bin/bash` (полноценный bash окружения пользователя со всей поддержкой `.bashrc`, автодополнения и истории);
-  2. `runtime/bin/bash` (встроенный bridge-рантайм);
-  3. `/system/bin/sh` (гарантированный системный шелл Android).
-* **Эмуляция терминала и база `terminfo`:** В окружение процесса добавлен экспорт `TERM=xterm-256color` и автоматическое подключение каталога `TERMINFO` из `$PREFIX/share/terminfo`, что предотвращает артефакты и искажения цветов и управляющих последовательностей ANSI в интерактивных консольных программах (`nano`, `htop`, mc).
-
-### 2. Повышение стабильности локальной сборки пакетов (AAPT)
-* В этапы сборки ресурсов `modules/builder/02_r_java.sh` и `modules/builder/06_package.sh` добавлен экспорт `export ANDROID_DATA="${ANDROID_DATA:-/data}"`. Это устраняет сбои компилятора `aapt` с кодом `SIGABRT (134)` при сборке APK непосредственно внутри ARM64 Android userspace.
-
----
-
-## Ранее реализованные ключевые возможности (v2.4.0)
-
-### 1. Безопасность и изоляция данных (Issue #6)
-* Из релизных сборок полностью удален атрибут `android:debuggable="true"`.
-* Устранена уязвимость, позволявшая локальному пользователю или стороннему приложению через `run-as com.agy` считывать OAuth-токены сессий и внутренние файлы конфигурации.
-* Флаг отладки изолирован исключительно в dev-сборке (`com.agy.dev`).
-
-### 2. Системный диалог выбора файлов (Issue #8)
-* Устаревший ограниченный интерфейс Storage Access Framework (SAF) заменен на нативный системный Intent-селектор Android.
-* Обеспечен прямой доступ к файлам, изображениям, видео и архивам из Галереи, Google Фото и любых сторонних файловых менеджеров.
-* Реализовано автоматическое сохранение постоянных разрешений на чтение (`Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION`).
-
-### 3. Совместимость с процессорами архитектуры ARMv8.0-A
-* Добавлена библиотека динамической эмуляции атомарных инструкций `liblse_compat.so` и низкоуровневый перехватчик `sigill_handler`.
-* Устранены аварийные завершения с кодом `SIGILL: illegal instruction` на устройствах с чипсетами Qualcomm Snapdragon 680/685 (Cortex-A53 / Redmi Note 12).
-
-### 4. Оптимизация авторизации OAuth
-* Полностью устранен дисковый опрос (polling с интервалом 80 мс) и создание промежуточных файлов при входе в учетную запись.
-* Захват URL авторизации переведен на прямой перехват стандартного потока вывода ядра (stdout) с мгновенной отправкой Intent в системный браузер.
-
-### 5. Аппаратный интерфейс фонарика
-* Добавлена консольная утилита управления вспышкой камеры: `torch on` / `torch off`.
-
-### 6. Фоновый планировщик задач (`agy-daemon`)
-* Реализован системный микро-демон (<10 МБ RAM, 0% CPU в режиме ожидания) для выполнения отложенных и периодических задач по расписанию (cron, интервалы).
-* Добавлена поддержка отслеживания изменений файлов и отправка нативных уведомлений в панель Android через `agy-notify`.
-
-### 7. Диагностика запуска ядра
-* В интерфейс ошибки инициализации сервера добавлены действия «Copy Logs» и «Save Logs» для быстрого экспорта журнала сбоя в буфер обмена или файл.
-
-### 8. Модульная структура конвейера сборки
-* Исходный код разнесен по изолированным модулям: `modules/patches`, `modules/runner`, `modules/builder`.
-* Внедрена аргументная передача параметров компиляторам `@java_sources.txt` и `@class_files.txt`, исключающая ошибку переполнения буфера командной строки ядра Linux (`ARG_MAX` / `E2BIG`).
-
----
-
-## Обновление и совместимость
-
-Все сборки подписаны постоянным ключом проекта. Обновление устанавливается поверх предыдущих версий 2.x без удаления приложения. Пользовательские проекты в каталоге `Documents`, рабочее окружение и сессии полностью сохраняются.
+Derived from [werdio325-png/antigravity-android](https://github.com/werdio325-png/antigravity-android) (Apache-2.0) and [Yhoanes/antigravity-android](https://github.com/Yhoanes/antigravity-android) (Non-Commercial & Mandatory Attribution / Apache-2.0). See [LICENSE](LICENSE) and [NOTICE](NOTICE). Provided "AS IS" for personal, educational, and non-commercial use only.

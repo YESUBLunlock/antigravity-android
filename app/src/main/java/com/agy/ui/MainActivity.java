@@ -38,7 +38,6 @@ import com.agy.ui.splash.SplashController;
 import com.agy.ui.webview.AgyWebChromeClient;
 import com.agy.ui.webview.DesktopModePrefs;
 import com.agy.ui.webview.WebViewHost;
-import com.agy.util.SensitiveDataRedactor;
 import com.agy.util.ViewParams;
 
 /**
@@ -50,15 +49,22 @@ public class MainActivity extends Activity
         implements WebViewHost.Listener, AgyWebChromeClient.FileChooserCallback {
 
     private static final String TAG = "MainActivity";
+    public static final String EXTRA_APPLY_OTA_UPDATE = "com.agy.extra.APPLY_OTA_UPDATE";
     private static final int REQUEST_STORAGE = 100;
     private static final int REQUEST_FILE_CHOOSER = 1002;
-    private static final long SPLASH_TIMEOUT_MS = 60000;
-    private static final long POLL_STARTUP_INTERVAL_MS = 50;
-    private static final long POLL_READY_INTERVAL_MS = 1000;
+    private static final int REQUEST_AUDIO_PERMISSION = 1003;
+    private static final int REQUEST_BACKUP_EXPORT = 1004;
+    private static final int REQUEST_BACKUP_RESTORE = 1005;
+    private static final long SPLASH_TIMEOUT_MS = 45000;
+    private static final long POLL_INTERVAL_MS = 50;
 
     public static volatile MainActivity activeActivity;
 
     private ValueCallback<Uri[]> filePathCallback;
+    private android.webkit.PermissionRequest pendingWebPermissionRequest;
+    private String pendingMicJsCallbackId;
+    private boolean startupAudioPermissionRequested = false;
+    private boolean notificationPermissionSynced = false;
 
     private ThemeManager themeManager;
     private OAuthManager oauthManager;
@@ -70,7 +76,6 @@ public class MainActivity extends Activity
     private FrameLayout rootLayout;
 
     private boolean appLoaded = false;
-    private boolean activityResumed = false;
     private int loadedGeneration = -1;
     private long splashDeadline;
 
@@ -84,10 +89,8 @@ public class MainActivity extends Activity
         @Override
         public void run() {
             watchCore();
-            if (activityResumed) {
-                handler.postDelayed(this, appLoaded
-                        ? POLL_READY_INTERVAL_MS : POLL_STARTUP_INTERVAL_MS);
-            }
+            long delay = (appLoaded && CoreRuntimeState.lastError == null) ? 1000L : POLL_INTERVAL_MS;
+            handler.postDelayed(this, delay);
         }
     };
 
@@ -123,7 +126,7 @@ public class MainActivity extends Activity
             }
             return;
         }
-        if (!appLoaded && CoreRuntimeState.serverUrl == null && !splash.isFatalShown()
+        if (CoreRuntimeState.serverUrl == null && !splash.isFatalShown()
                 && System.currentTimeMillis() > splashDeadline) {
             splash.showFatalError("core did not start within " + (SPLASH_TIMEOUT_MS / 1000) + "s");
         }
@@ -143,10 +146,13 @@ public class MainActivity extends Activity
         oauthManager = new OAuthManager();
         runtimeManager = new RuntimeManager(this);
         shizukuBridge = new ShizukuBridge(this);
-        androidBridge = new AndroidBridge(this, runtimeManager, shizukuBridge, themeManager);
+        androidBridge = new AndroidBridge(this, runtimeManager, shizukuBridge, oauthManager, themeManager);
         androidBridge.setActivity(this);
         webViewHost = new WebViewHost(this, themeManager, oauthManager, androidBridge, this);
         webViewHost.setListener(this);
+        com.agy.ui.webview.WebViewLifecycle.resumeTimers(webViewHost.getWebView());
+        com.agy.update.AppUpdateManager.getInstance(this).attachWebView(webViewHost.getWebView());
+        com.agy.backup.BackupManager.getInstance(this).attachWebView(webViewHost.getWebView());
 
         rootLayout = new FrameLayout(this);
         rootLayout.setBackgroundColor(themeManager.getBackgroundColor());
@@ -162,9 +168,15 @@ public class MainActivity extends Activity
         splash.installExitAnimation(this);
 
         splashDeadline = System.currentTimeMillis() + SPLASH_TIMEOUT_MS;
+        CoreRuntimeState.uiInForeground = true;
+        notificationPermissionSynced = Build.VERSION.SDK_INT < 33
+                || checkSelfPermission("android.permission.POST_NOTIFICATIONS")
+                == PackageManager.PERMISSION_GRANTED;
         requestStoragePermissions();
-
         startCoreService();
+
+        handler.postDelayed(pollServer, 30);
+        handleUpdateNotificationIntent(getIntent());
     }
 
     private void startCoreService() {
@@ -206,7 +218,23 @@ public class MainActivity extends Activity
      */
     @Override
     public void onPageFinished(String url) {
-        Log.i(TAG, "onPageFinished " + SensitiveDataRedactor.safeUrl(url));
+        Log.i(TAG, "onPageFinished " + url);
+        com.agy.update.AppUpdateManager.getInstance(this).onWebViewPageFinished(getWebView());
+    }
+
+    public WebView getWebView() {
+        return webViewHost != null ? webViewHost.getWebView() : null;
+    }
+
+    private void handleUpdateNotificationIntent(Intent intent) {
+        if (intent != null && intent.getBooleanExtra(EXTRA_APPLY_OTA_UPDATE, false)) {
+            String nonce = intent.getStringExtra(com.agy.update.AppUpdateManager.EXTRA_OTA_NONCE);
+            intent.removeExtra(EXTRA_APPLY_OTA_UPDATE);
+            intent.removeExtra(com.agy.update.AppUpdateManager.EXTRA_OTA_NONCE);
+            if (com.agy.update.AppUpdateManager.OTA_INTENT_NONCE.equals(nonce)) {
+                handler.postDelayed(() -> com.agy.update.AppUpdateManager.getInstance(this).applyUpdate(), 250);
+            }
+        }
     }
 
     /** Idempotent; called by AndroidBridge.onUiReady() on the main thread. */
@@ -227,34 +255,122 @@ public class MainActivity extends Activity
         }
     }
 
-    @Override
-    protected void onDestroy() {
-        activityResumed = false;
-        if (activeActivity == this) {
-            activeActivity = null;
+    /** Prepares the splash and deadline before BackupManager stops and restarts CoreServerService. */
+    public void prepareForCoreRestart() {
+        splash.clearFatal();
+        splash.showLoading();
+        splashDeadline = System.currentTimeMillis() + 120_000L;
+        handler.removeCallbacks(pollServer);
+        handler.post(pollServer);
+    }
+
+    public boolean launchBackupExportPicker(String suggestedFilename) {
+        try {
+            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("application/zip");
+            intent.putExtra(Intent.EXTRA_TITLE, suggestedFilename);
+            startActivityForResult(intent, REQUEST_BACKUP_EXPORT);
+            return true;
+        } catch (Throwable t) {
+            Log.w(TAG, "ACTION_CREATE_DOCUMENT unavailable: " + t.getMessage());
+            return false;
         }
-        AppLifecycle.destroy(handler);
-        if (androidBridge != null) {
-            androidBridge.setActivity(null);
+    }
+
+    public void launchBackupRestorePicker() {
+        try {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("*/*");
+            intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                    "application/zip",
+                    "application/x-zip-compressed",
+                    "application/octet-stream"
+            });
+            startActivityForResult(intent, REQUEST_BACKUP_RESTORE);
+        } catch (Throwable t) {
+            Log.w(TAG, "ACTION_OPEN_DOCUMENT failed, falling back to GET_CONTENT: " + t.getMessage());
+            try {
+                Intent fallback = new Intent(Intent.ACTION_GET_CONTENT);
+                fallback.addCategory(Intent.CATEGORY_OPENABLE);
+                fallback.setType("*/*");
+                startActivityForResult(Intent.createChooser(fallback, "Select Backup Archive (.zip)"), REQUEST_BACKUP_RESTORE);
+            } catch (Throwable ex) {
+                Log.e(TAG, "Cannot open backup restore picker: " + ex.getMessage());
+            }
         }
-        if (rootLayout != null) {
-            rootLayout.removeAllViews();
-        }
-        if (webViewHost != null) {
-            WebView wv = webViewHost.getWebView();
+    }
+
+    /**
+     * Called when CoreServerService stops cleanly while the activity remains
+     * alive in the background (e.g. idle auto-stop). Parks the WebView on
+     * about:blank so main.js stops WebSocket reconnect polling until resumed.
+     */
+    public void onCoreStoppedCleanly() {
+        handler.post(() -> {
+            if (isFinishing() || isDestroyed()) {
+                return;
+            }
+            appLoaded = false;
+            loadedGeneration = -1;
+            WebView wv = getWebView();
             if (wv != null) {
                 try {
                     wv.stopLoading();
-                    wv.setWebChromeClient(null);
-                    wv.setWebViewClient(null);
-                    wv.setDownloadListener(null);
-                    wv.destroy();
-                } catch (Exception e) {
-                    Log.w(TAG, "error destroying webView", e);
+                    wv.loadUrl("about:blank");
+                    wv.onPause();
+                    wv.pauseTimers();
+                } catch (Throwable ignored) {
                 }
             }
+        });
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (activeActivity == this) {
+            activeActivity = null;
+            CoreRuntimeState.uiInForeground = false;
+            com.agy.core.CoreServerService.notifyPowerStateChanged();
+        }
+        if (pendingWebPermissionRequest != null) {
+            try {
+                pendingWebPermissionRequest.deny();
+            } catch (Throwable ignored) {
+            }
+            pendingWebPermissionRequest = null;
+        }
+        pendingMicJsCallbackId = null;
+        if (androidBridge != null) {
+            androidBridge.setActivity(null);
+        }
+        WebView wv = getWebView();
+        com.agy.update.AppUpdateManager.getInstance(this).detachWebView(wv);
+        com.agy.backup.BackupManager.getInstance(this).detachWebView(wv);
+        AppLifecycle.destroy(handler);
+        destroyWebViewQuietly(wv);
+        if (splash != null) {
+            destroyWebViewQuietly(splash.view());
         }
         super.onDestroy();
+    }
+
+    private void destroyWebViewQuietly(WebView wv) {
+        if (wv == null) {
+            return;
+        }
+        try {
+            wv.stopLoading();
+            wv.loadUrl("about:blank");
+            wv.onPause();
+            if (rootLayout != null) {
+                rootLayout.removeView(wv);
+            }
+            wv.removeAllViews();
+            wv.destroy();
+        } catch (Throwable ignored) {
+        }
     }
 
     @Override
@@ -267,6 +383,7 @@ public class MainActivity extends Activity
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        handleUpdateNotificationIntent(intent);
     }
 
     @Override
@@ -277,38 +394,100 @@ public class MainActivity extends Activity
 
     @Override
     protected void onPause() {
-        activityResumed = false;
-        handler.removeCallbacks(pollServer);
-        if (webViewHost != null) {
-            AppLifecycle.pause(webViewHost.getWebView());
-        }
         super.onPause();
+        if (webViewHost != null) {
+            AppLifecycle.pauseTimers(webViewHost.getWebView());
+        }
     }
 
     @Override
     protected void onStop() {
         super.onStop();
+        CoreRuntimeState.uiInForeground = false;
+        com.agy.core.CoreServerService.notifyPowerStateChanged();
+        handler.removeCallbacks(pollServer);
         com.agy.theme.LauncherIconSwitcher.onAppBackgrounded(this);
+        if (webViewHost != null) {
+            AppLifecycle.pauseTimers(webViewHost.getWebView());
+        }
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        activityResumed = true;
         activeActivity = this;
-        if (webViewHost != null) {
-            AppLifecycle.resume(webViewHost.getWebView());
+        CoreRuntimeState.uiInForeground = true;
+        if (!CoreRuntimeState.serviceRunning) {
+            Log.i(TAG, "onResume: CoreServerService is stopped; restarting core cleanly");
+            appLoaded = false;
+            loadedGeneration = -1;
+            splash.clearFatal();
+            splash.showLoading();
+            splashDeadline = System.currentTimeMillis() + SPLASH_TIMEOUT_MS;
+            startCoreService();
+        } else {
+            com.agy.core.CoreServerService.notifyPowerStateChanged();
         }
-        refreshTheme();
         handler.removeCallbacks(pollServer);
         handler.post(pollServer);
+        if (webViewHost != null) {
+            AppLifecycle.resume(webViewHost.getWebView());
+            com.agy.update.AppUpdateManager.getInstance(this)
+                    .onActivityResumed(this, webViewHost.getWebView());
+        }
+        refreshTheme();
+        syncForegroundNotificationIfPermitted();
+        handler.postDelayed(this::requestStartupRuntimePermissionsIfNeeded, 700);
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && !startupAudioPermissionRequested) {
+            handler.postDelayed(this::requestStartupRuntimePermissionsIfNeeded, 350);
+        }
+    }
+
+    private void syncForegroundNotificationIfPermitted() {
+        if (notificationPermissionSynced || Build.VERSION.SDK_INT < 33) {
+            return;
+        }
+        if (checkSelfPermission("android.permission.POST_NOTIFICATIONS")
+                == PackageManager.PERMISSION_GRANTED) {
+            notificationPermissionSynced = true;
+            startCoreService();
+        }
+    }
+
+    private void requestStartupRuntimePermissionsIfNeeded() {
+        if (startupAudioPermissionRequested || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            return;
+        }
+        if (!hasWindowFocus()) {
+            return;
+        }
+        List<String> needed = new ArrayList<>();
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            needed.add(android.Manifest.permission.RECORD_AUDIO);
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            if (checkSelfPermission("android.permission.POST_NOTIFICATIONS")
+                    != PackageManager.PERMISSION_GRANTED) {
+                needed.add("android.permission.POST_NOTIFICATIONS");
+            }
+        }
+        if (!needed.isEmpty()) {
+            startupAudioPermissionRequested = true;
+            try {
+                requestPermissions(needed.toArray(new String[0]), REQUEST_AUDIO_PERMISSION);
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     private void refreshTheme() {
         ThemeRefresher.refresh(this, themeManager, rootLayout, splash, webViewHost);
-        if (themeManager != null) {
-            com.agy.theme.LauncherIconSwitcher.scheduleSwitch(themeManager.isDark());
-        }
         if (webViewHost != null && webViewHost.getWebView() != null) {
             String resolved = themeManager != null ? themeManager.getTheme() : "light";
             webViewHost.getWebView().evaluateJavascript(
@@ -348,6 +527,25 @@ public class MainActivity extends Activity
                         android.Manifest.permission.READ_EXTERNAL_STORAGE,
                         android.Manifest.permission.WRITE_EXTERNAL_STORAGE
                 }, REQUEST_STORAGE);
+            }
+        }
+        requestBatteryOptimizationExemption();
+    }
+
+    private void requestBatteryOptimizationExemption() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                android.os.PowerManager pm =
+                        (android.os.PowerManager) getSystemService(POWER_SERVICE);
+                String pkg = getPackageName();
+                if (pm != null && !pm.isIgnoringBatteryOptimizations(pkg)) {
+                    Intent intent = new Intent(
+                            android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+                    intent.setData(Uri.parse("package:" + pkg));
+                    startActivity(intent);
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "cannot request battery optimization exemption: " + e.getMessage());
             }
         }
     }
@@ -426,50 +624,9 @@ public class MainActivity extends Activity
         }
     }
 
-    public static final int REQUEST_DIR_CHOOSER = 2002;
-
-    public void launchDirectoryPicker() {
-        try {
-            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
-            startActivityForResult(intent, REQUEST_DIR_CHOOSER);
-        } catch (Throwable t) {
-            Log.w(TAG, "Cannot launch directory picker: " + t.getMessage());
-            if (webViewHost != null && webViewHost.getWebView() != null) {
-                webViewHost.getWebView().evaluateJavascript("window.__onDirectoryPicked && window.__onDirectoryPicked(null);", null);
-            }
-        }
-    }
-
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == REQUEST_DIR_CHOOSER) {
-            String realPath = null;
-            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
-                Uri treeUri = data.getData();
-                try {
-                    grantUriPermission(getPackageName(), treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                } catch (Throwable ignored) {}
-                try {
-                    getContentResolver().takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                } catch (Throwable ignored) {}
-                realPath = com.agy.util.DocumentsContractHelper.resolveTreeUriToPath(this, treeUri);
-            }
-            if (webViewHost != null && webViewHost.getWebView() != null) {
-                final String path = realPath;
-                webViewHost.getWebView().post(new Runnable() {
-                    @Override
-                    public void run() {
-                        String jsArg = path != null ? org.json.JSONObject.quote(path) : "null";
-                        webViewHost.getWebView().evaluateJavascript(
-                                "window.__onDirectoryPicked && window.__onDirectoryPicked(" + jsArg + ");", null);
-                    }
-                });
-            }
-            return;
-        }
         if (requestCode == REQUEST_FILE_CHOOSER) {
             if (filePathCallback != null) {
                 Uri[] results = null;
@@ -506,12 +663,96 @@ public class MainActivity extends Activity
                 filePathCallback.onReceiveValue(results);
                 filePathCallback = null;
             }
+            return;
         }
+        if (requestCode == REQUEST_BACKUP_EXPORT) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                com.agy.backup.BackupManager.getInstance(this).startExportToUri(data.getData());
+            }
+            return;
+        }
+        if (requestCode == REQUEST_BACKUP_RESTORE) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                Uri uri = data.getData();
+                try {
+                    getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                } catch (Throwable ignored) {
+                }
+                com.agy.backup.BackupManager.getInstance(this).promptRestoreConfirmation(this, uri);
+            }
+        }
+    }
+
+    public void requestWebViewAudioPermission(android.webkit.PermissionRequest request) {
+        this.pendingWebPermissionRequest = request;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO}, REQUEST_AUDIO_PERMISSION);
+        } else if (request != null) {
+            request.grant(request.getResources());
+            this.pendingWebPermissionRequest = null;
+        }
+    }
+
+    public void requestMicAccessFromJs(final String callbackId) {
+        handler.post(() -> {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+                    && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                    != PackageManager.PERMISSION_GRANTED) {
+                this.pendingMicJsCallbackId = callbackId;
+                requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO}, REQUEST_AUDIO_PERMISSION);
+            } else {
+                resolveMicJsCallback(callbackId, "granted");
+            }
+        });
+    }
+
+    private void resolveMicJsCallback(final String callbackId, final String status) {
+        if (callbackId == null || webViewHost == null || webViewHost.getWebView() == null) {
+            return;
+        }
+        handler.post(() -> {
+            try {
+                webViewHost.getWebView().evaluateJavascript(
+                        "window.__agResolveMicAccess&&window.__agResolveMicAccess("
+                                + org.json.JSONObject.quote(callbackId) + ","
+                                + org.json.JSONObject.quote(status) + ");",
+                        null);
+            } catch (Throwable ignored) {
+            }
+        });
     }
 
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQUEST_AUDIO_PERMISSION) {
+            syncForegroundNotificationIfPermitted();
+            boolean granted = false;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                granted = checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                        == PackageManager.PERMISSION_GRANTED;
+            } else if (grantResults != null && grantResults.length > 0) {
+                granted = grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            }
+            android.webkit.PermissionRequest req = this.pendingWebPermissionRequest;
+            this.pendingWebPermissionRequest = null;
+            if (req != null) {
+                try {
+                    if (granted) {
+                        req.grant(new String[]{android.webkit.PermissionRequest.RESOURCE_AUDIO_CAPTURE});
+                    } else {
+                        req.deny();
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            String cbId = this.pendingMicJsCallbackId;
+            this.pendingMicJsCallbackId = null;
+            if (cbId != null) {
+                resolveMicJsCallback(cbId, granted ? "granted" : "denied");
+            }
+            return;
+        }
         if (requestCode == com.agy.ui.download.FileDownloader.REQUEST_STORAGE_DOWNLOAD) {
             WebView wv = (webViewHost != null) ? webViewHost.getWebView() : null;
             com.agy.ui.download.FileDownloader.onPermissionResult(this, wv, requestCode, grantResults);

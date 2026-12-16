@@ -1,125 +1,80 @@
 package com.agy.ui.webview;
 
 import android.content.Context;
-import android.net.Uri;
+import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
 import android.util.Log;
 import android.webkit.WebView;
 
 import com.agy.bridge.AndroidBridge;
-import com.agy.theme.ThemeColors;
 import com.agy.theme.ThemeManager;
-import com.agy.util.CoreUrl;
-
-import org.json.JSONObject;
-
-import java.io.ByteArrayOutputStream;
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.net.URL;
-
-import javax.net.ssl.HttpsURLConnection;
+import com.agy.util.AssetReader;
 
 /**
- * Loads the Hub UI bundled by the active language server (core 2.41.1+) using
- * a short-lived authenticated bootstrap token minted via POST /auth/mint.
- * LocalAssetServer intercepts the main HTML document to inject the lightweight
- * Android host bridge and mobile UI shims without shadowing core assets.
+ * Loads our asset UI (assets/web/index.html) with the app config injected ahead
+ * of every app script, based at the core's https origin so relative assets and
+ * ConnectRPC are same-origin.
  */
 public final class AppLoader {
 
     private static final String TAG = "WebViewHost";
+    private static final String APP_ASSET = "web/index.html";
+    private static final String CACHE_PREFS = "agy_webview_cache";
+    private static final String KEY_LAST_CLEAR_STAMP = "last_clear_stamp";
 
     private AppLoader() {
     }
 
     public static void load(Context context, WebView webView, ThemeManager theme,
                             AndroidBridge bridge) {
-        final int port = bridge.getEnginePort();
+        String html = AssetReader.readString(context, APP_ASSET);
+        if (html == null) {
+            Log.e(TAG, "cannot read " + APP_ASSET + "; UI not loaded");
+            return;
+        }
+        int port = bridge.getEnginePort();
         // Paint the WebView in the persisted theme BEFORE loading so any frame
-        // shown under the fading splash matches the in-app background.
+        // shown under the fading splash matches the in-app background (no
+        // white/dark mismatch flash).
         if (theme != null) {
             theme.applyToWebView(webView);
         }
-        final String hostTheme;
-        if (theme != null && theme.mode() == ThemeColors.MODE_DARK) {
+        String hostTheme;
+        if (theme != null && theme.mode() == com.agy.theme.ThemeColors.MODE_DARK) {
             hostTheme = "dark";
-        } else if (theme != null && theme.mode() == ThemeColors.MODE_LIGHT) {
+        } else if (theme != null && theme.mode() == com.agy.theme.ThemeColors.MODE_LIGHT) {
             hostTheme = "light";
         } else {
             hostTheme = "system";
         }
-        final String csrfToken = bridge.getCsrfToken();
-
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                String origin = CoreUrl.startUrl(port);
-                String bootstrap = mintBootstrapToken(origin, csrfToken);
-                StringBuilder url = new StringBuilder(origin)
-                        .append("?hostTheme=")
-                        .append(hostTheme);
-                if (bootstrap != null) {
-                    url.append("#t=").append(bootstrap);
-                }
-                final String target = url.toString();
-                webView.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        webView.loadUrl(target);
-                    }
-                });
-            }
-        }, "CoreUiBootstrap").start();
+        String origin = "https://127.0.0.1:" + port + "/";
+        String historyUrl = origin + "?hostTheme=" + hostTheme + "&wsTransport=3";
+        clearCacheOncePerInstall(context, webView);
+        webView.loadDataWithBaseURL(origin, AppHtmlInjector.inject(html, bridge, theme),
+                "text/html", "UTF-8", historyUrl);
     }
 
-    /** Mints the short-lived UI bootstrap token required by core 2.41.1+. */
-    private static String mintBootstrapToken(String origin, String csrfToken) {
-        for (int attempt = 0; attempt < 3; attempt++) {
-            HttpsURLConnection connection = null;
-            try {
-                connection = (HttpsURLConnection) new URL(origin + "auth/mint").openConnection();
-                connection.setConnectTimeout(5000);
-                connection.setReadTimeout(5000);
-                connection.setUseCaches(false);
-                connection.setRequestMethod("POST");
-                connection.setDoOutput(true);
-                connection.setRequestProperty("Content-Type", "application/json");
-                connection.setRequestProperty("x-codeium-csrf-token", csrfToken);
-                try (OutputStream output = connection.getOutputStream()) {
-                    output.write("{}".getBytes("UTF-8"));
-                }
-                int code = connection.getResponseCode();
-                if (code != 200) {
-                    Log.w(TAG, "UI bootstrap endpoint returned HTTP " + code);
-                    return null;
-                }
-                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-                try (InputStream input = connection.getInputStream()) {
-                    byte[] buffer = new byte[1024];
-                    int read;
-                    while ((read = input.read(buffer)) != -1 && bytes.size() < 16 * 1024) {
-                        bytes.write(buffer, 0, read);
-                    }
-                }
-                String token = new JSONObject(bytes.toString("UTF-8"))
-                        .optString("bootstrapToken", "");
-                return token.isEmpty() ? null : Uri.encode(token);
-            } catch (Exception e) {
-                Log.w(TAG, "cannot mint UI bootstrap token (attempt " + (attempt + 1) + ")", e);
-                if (attempt < 2) {
-                    try {
-                        Thread.sleep(150);
-                    } catch (InterruptedException ignored) {
-                        Thread.currentThread().interrupt();
-                        break;
-                    }
-                }
-            } finally {
-                if (connection != null) {
-                    connection.disconnect();
-                }
+    /**
+     * Clears WebView disk HTTP cache once per APK install/update rather than on
+     * every cold start so long-lived remote static assets (Google Fonts, CDN
+     * icons) remain cached across launches. Local web/ assets already send
+     * Cache-Control: no-cache in LocalAssetServer.
+     */
+    @SuppressWarnings("deprecation")
+    private static void clearCacheOncePerInstall(Context context, WebView webView) {
+        try {
+            PackageInfo pi = context.getPackageManager()
+                    .getPackageInfo(context.getPackageName(), 0);
+            String stamp = pi.versionCode + ":" + pi.lastUpdateTime;
+            SharedPreferences prefs = context.getSharedPreferences(
+                    CACHE_PREFS, Context.MODE_PRIVATE);
+            if (!stamp.equals(prefs.getString(KEY_LAST_CLEAR_STAMP, ""))) {
+                webView.clearCache(true);
+                prefs.edit().putString(KEY_LAST_CLEAR_STAMP, stamp).apply();
+                Log.i(TAG, "cleared WebView disk cache for install stamp " + stamp);
             }
+        } catch (Exception e) {
+            Log.w(TAG, "could not verify WebView cache stamp; skipping disk clear", e);
         }
-        return null;
     }
 }

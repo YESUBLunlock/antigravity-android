@@ -49,12 +49,19 @@ function createToggleRow() {
   var textWrap = doc.createElement('div');
   textWrap.style.cssText = 'display:flex;flex-direction:column;gap:2px;min-width:0;';
 
+  var lang = '';
+  try { lang = String(window.__AG_RESOLVED_LANG__ || '').toLowerCase(); } catch (e) {}
+  var isZhCn = lang.indexOf('zh-cn') === 0 || lang === 'zh';
+  var isZhTw = lang.indexOf('zh-tw') === 0 || lang.indexOf('zh-hk') === 0;
+
   var title = doc.createElement('div');
-  title.textContent = 'Desktop Mode';
+  title.textContent = isZhCn ? '桌面模式' : (isZhTw ? '桌面模式' : 'Desktop Mode');
   title.style.cssText = 'font-size:14px;font-weight:500;color:var(--foreground, inherit);';
 
   var desc = doc.createElement('div');
-  desc.textContent = 'Use desktop viewport and user agent for the workspace';
+  desc.textContent = isZhCn
+    ? '使用桌面端视口与 User-Agent 显示工作区'
+    : (isZhTw ? '使用桌面端檢視區與 User-Agent 顯示工作區' : 'Use desktop viewport and user agent for the workspace');
   desc.style.cssText = 'font-size:12px;color:var(--muted-foreground, #888);';
 
   textWrap.appendChild(title);
@@ -107,7 +114,7 @@ function tryInject() {
   var headings = doc.querySelectorAll('h1, h2');
   for (var i = 0; i < headings.length; i++) {
     var txt = (headings[i].textContent || '').trim();
-    if (txt === 'Appearance' || txt === '外观' || txt === 'Внешний вид') {
+    if (txt === 'Appearance' || txt === '外观' || txt === '外觀' || txt === 'Внешний вид' || txt === 'Apariencia' || txt === 'المظهر') {
       var container = headings[i].closest('section, main, [role="tabpanel"], div.space-y-6');
       if (container && container.parentNode) {
         var host = container.querySelector('.space-y-6') || container;

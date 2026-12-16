@@ -3,75 +3,120 @@ package com.agy.ui.webview;
 import android.util.Log;
 
 import com.agy.bridge.AndroidBridge;
-import com.agy.theme.ThemeColors;
 import com.agy.theme.ThemeManager;
 
 import org.json.JSONObject;
 
 /**
- * Injects the Android host bridge globals, native SAF directory picker, and
- * lightweight mobile/lifecycle shims into the live HTML served by core 2.41.1+
- * without overwriting the core's own __APP_CONFIG__ or CSP policy.
+ * Injects the boot config, capability-wrapped {@code window.Android} facade,
+ * and the {@code startup_ready} script ahead of the top-level app UI.
  */
 public final class AppHtmlInjector {
 
     private static final String TAG = "WebViewHost";
-    private static final String SHIM_PREFIX = "/__agy_android__/";
+
+    /** Web layer generates the ready signal under generated/patches. */
+    private static final String READY_SCRIPT = "./generated/patches/startup_ready.js";
 
     private AppHtmlInjector() {
     }
 
     public static String inject(String html, AndroidBridge bridge, ThemeManager theme) {
-        if (html == null || bridge == null) {
-            return html;
-        }
         String boot;
         try {
-            JSONObject androidCfg = new JSONObject(bridge.getConfig());
+            JSONObject config = new JSONObject(bridge.getConfigInternal());
             JSONObject endpoints = new JSONObject();
             String base = bridge.getEngineBaseUrl();
             endpoints.put("core", base);
             endpoints.put("core_http", base);
             endpoints.put("enginePort", bridge.getEnginePort());
-
-            String hostTheme = theme != null && theme.mode() == ThemeColors.MODE_DARK ? "dark"
-                    : (theme != null && theme.mode() == ThemeColors.MODE_LIGHT ? "light" : "system");
-            String resolvedTheme = theme != null ? theme.getTheme() : "light";
-
+            String nbKey = JSONObject.quote(bridge.getNativeBindingName());
+            String bTok = JSONObject.quote(bridge.getBridgeAuthToken());
             boot = "<script>(function(){"
-                    + "var _ac=" + androidCfg.toString() + ";"
-                    + "window.__APP_CONFIG__=window.__APP_CONFIG__||{};"
-                    + "for(var _k in _ac){if(Object.prototype.hasOwnProperty.call(_ac,_k)&&window.__APP_CONFIG__[_k]===undefined){window.__APP_CONFIG__[_k]=_ac[_k];}}"
-                    + "window.__AG_ENDPOINTS__=" + endpoints.toString() + ";"
-                    + "window.__AG_HOST_THEME__=" + JSONObject.quote(hostTheme) + ";"
-                    + "window.__AG_RESOLVED_THEME__=" + JSONObject.quote(resolvedTheme) + ";"
-                    + "window.__AG_NATIVE_BRIDGE_TOKEN__=" + JSONObject.quote(bridge.getBlobBridgeToken()) + ";"
+                    + "var _nb=window[" + nbKey + "];"
+                    + "var _bt=" + bTok + ";"
+                    + "try{delete window[" + nbKey + "];}catch(_e){}"
+                    + "if(_nb){"
+                    + "var _api=Object.freeze({"
+                    + "onUiReady:function(){return _nb.onUiReady(_bt);},"
+                    + "onUiError:function(m){return _nb.onUiError(_bt,String(m||''));},"
+                    + "setTheme:function(m){return _nb.setTheme(_bt,String(m||''));},"
+                    + "setThemeByUser:function(m){return _nb.setThemeByUser(_bt,String(m||''));},"
+                    + "onVisualThemeChanged:function(v){return _nb.onVisualThemeChanged(_bt,String(v||''));},"
+                    + "getTheme:function(){return _nb.getTheme();},"
+                    + "isDesktopMode:function(){return _nb.isDesktopMode();},"
+                    + "setDesktopMode:function(e){return _nb.setDesktopMode(_bt,!!e);},"
+                    + "isEngineReady:function(){return _nb.isEngineReady();},"
+                    + "getEnginePort:function(){return _nb.getEnginePort();},"
+                    + "getEngineBaseUrl:function(){return _nb.getEngineBaseUrl();},"
+                    + "getCsrfToken:function(){return _nb.getCsrfTokenAuth(_bt);},"
+                    + "getConfig:function(){return _nb.getConfigAuth(_bt);},"
+                    + "openUrl:function(u){return _nb.openUrlAuth(_bt,String(u||''));},"
+                    + "exec:function(c){return _nb.execAuth(_bt,String(c||''));},"
+                    + "shizuku:function(c){return _nb.execAuth(_bt,String(c||''));},"
+                    + "shizukuAvailable:function(){return _nb.shizukuAvailableAuth(_bt);},"
+                    + "postNotification:function(t,m,g){return _nb.postNotificationAuth(_bt,String(t||''),String(m||''),String(g||''));},"
+                    + "listNotifications:function(){return _nb.listNotificationsAuth(_bt);},"
+                    + "saveBlob:function(d,f,m){return _nb.saveBlobAuth(_bt,String(d||''),String(f||''),String(m||''));},"
+                    + "installMarketplacePlugin:function(n,u,c,m,v){return _nb.installMarketplacePluginAuth(_bt,n||'',u||'',c||'',m||'',v||'');},"
+                    + "postProcessInstalledPlugin:function(n){return _nb.postProcessInstalledPluginAuth(_bt,n||'');},"
+                    + "uninstallMarketplacePlugin:function(n){return _nb.uninstallMarketplacePluginAuth(_bt,n||'');},"
+                    + "getMicAccessStatus:function(){return _nb.getMicAccessStatus();},"
+                    + "requestMicAccess:function(id){return _nb.requestMicAccessAuth(_bt,String(id||''));},"
+                    + "openAppSettings:function(){return _nb.openAppSettingsAuth(_bt);},"
+                    + "getAppVersion:function(){return _nb.getAppVersion();},"
+                    + "getUpdateStateJson:function(){return _nb.getUpdateStateJson();},"
+                    + "checkForAppUpdates:function(m){return _nb.checkForAppUpdatesAuth(_bt,!!m);},"
+                    + "applyAppUpdate:function(){return _nb.applyAppUpdateAuth(_bt);},"
+                    + "getBackupStateJson:function(){return _nb.getBackupStateJson();},"
+                    + "setBackupOptions:function(c,s,p){return _nb.setBackupOptionsAuth(_bt,!!c,!!s,!!p);},"
+                    + "exportBackup:function(c,s,p){return _nb.exportBackupAuth(_bt,!!c,!!s,!!p);},"
+                    + "restoreBackup:function(){return _nb.restoreBackupAuth(_bt);},"
+                    + "refreshBackupStats:function(f){return _nb.refreshBackupStatsAuth(_bt,!!f);},"
+                    + "getAppLanguage:function(){return _nb.getAppLanguage();},"
+                    + "getResolvedAppLanguage:function(){return _nb.getResolvedAppLanguage();},"
+                    + "setAppLanguage:function(m){return _nb.setAppLanguageAuth(_bt,String(m||'auto'));},"
+                    + "getPowerSettingsJson:function(){return _nb.getPowerSettingsJson();},"
+                    + "setPowerSettings:function(k,s,m){return _nb.setPowerSettingsAuth(_bt,!!k,!!s,Number(m)||0);},"
+                    + "stopCoreAndExit:function(){return _nb.stopCoreAndExitAuth(_bt);},"
+                    + "relaunchApp:function(){return _nb.relaunchAppAuth(_bt);},"
+                    + "reportAgentActivity:function(){return _nb.reportAgentActivityAuth(_bt);}"
+                    + "});"
+                    + "try{Object.defineProperty(window,'Android',{value:_api,writable:false,configurable:false});}catch(_e2){window.Android=_api;}"
                     + "window.AndroidBridge=window.Android;"
-                    + "window.dialog={showOpenDialog:function(){return new Promise(function(resolve){"
-                    + "window.__onDirectoryPicked=function(path){resolve(path);};"
-                    + "if(window.Android&&typeof window.Android.openDirectoryPicker==='function'){"
-                    + "window.Android.openDirectoryPicker();}else{resolve(null);}});}};"
-                    + "})();</script>\n"
-                    + "<script src=\"" + SHIM_PREFIX + "patches/startup_ready.js\"></script>\n"
-                    + "<script src=\"" + SHIM_PREFIX + "patches/web_optimizations.js\"></script>\n"
-                    + "<script src=\"" + SHIM_PREFIX + "patches/touch_model_menu.js\"></script>\n"
-                    + "<script src=\"" + SHIM_PREFIX + "patches/theme_sync.js\"></script>\n"
-                    + "<script src=\"" + SHIM_PREFIX + "patches/resume_stream_recovery.js\"></script>\n"
-                    + "<script src=\"" + SHIM_PREFIX + "patches/desktop_mode.js\"></script>\n";
+                    + "}"
+                    + "window.__APP_CONFIG__=" + config.toString() + ";"
+                    + "window.__AG_ENDPOINTS__=" + endpoints.toString() + ";"
+                    + "window.__AG_CSRF__=" + JSONObject.quote(bridge.getCsrfTokenInternal()) + ";"
+                    + "window.__AG_LANG__=" + JSONObject.quote(bridge.getAppLanguage()) + ";"
+                    + "window.__AG_RESOLVED_LANG__=" + JSONObject.quote(bridge.getResolvedAppLanguage()) + ";"
+                    + "window.__AG_HOST_THEME__="
+                    + JSONObject.quote(theme != null && theme.mode() == com.agy.theme.ThemeColors.MODE_DARK ? "dark"
+                            : (theme != null && theme.mode() == com.agy.theme.ThemeColors.MODE_LIGHT ? "light" : "system")) + ";"
+                    + "window.__AG_RESOLVED_THEME__="
+                    + JSONObject.quote(theme != null ? theme.getTheme() : "light") + ";"
+                    + "window.__agMicCallbacks={};"
+                    + "window.__agResolveMicAccess=function(id,st){var fn=window.__agMicCallbacks[id];if(fn){delete window.__agMicCallbacks[id];fn(st);}};"
+                    + "window.desktopMic={"
+                    + "getAccessStatus:function(){try{if(window.Android&&typeof window.Android.getMicAccessStatus==='function')return Promise.resolve(window.Android.getMicAccessStatus());}catch(e){}return Promise.resolve('granted');},"
+                    + "requestAccess:function(){return new Promise(function(resolve){try{if(window.Android&&typeof window.Android.getMicAccessStatus==='function'){if(window.Android.getMicAccessStatus()==='granted'){resolve('granted');return;}var id='mic_'+Date.now()+'_'+Math.random().toString(36).slice(2);window.__agMicCallbacks[id]=resolve;window.Android.requestMicAccess(id);return;}}catch(e){}resolve('granted');});},"
+                    + "openSystemPreferences:function(){try{if(window.Android&&typeof window.Android.openAppSettings==='function')window.Android.openAppSettings();}catch(e){}return Promise.resolve();}"
+                    + "};"
+                    + "if(navigator.permissions&&typeof navigator.permissions.query==='function'){"
+                    + "var _agOrigPermQuery=navigator.permissions.query.bind(navigator.permissions);"
+                    + "navigator.permissions.query=function(d){try{if(d&&d.name==='microphone'&&window.Android&&typeof window.Android.getMicAccessStatus==='function'&&window.Android.getMicAccessStatus()==='granted'){return Promise.resolve({state:'granted',onchange:null,addEventListener:function(){},removeEventListener:function(){}});}}catch(e){}return _agOrigPermQuery(d);};"
+                    + "}"
+                    + "})();</script>"
+                    // Signals first paint back to native (AndroidBridge.onUiReady)
+                    // so the splash is dismissed on real content, not a timer.
+                    + "<script src=\"" + READY_SCRIPT + "\"></script>";
         } catch (Exception e) {
             Log.w(TAG, "config injection failed", e);
             return html;
         }
-
-        // Insert right before </head> so core's own <script>window.__APP_CONFIG__=...
-        // has already run and we merge into it cleanly without clobbering core fields.
-        int headClose = html.indexOf("</head>");
-        if (headClose >= 0) {
-            return html.substring(0, headClose) + "\n" + boot + html.substring(headClose);
-        }
-        int headOpen = html.indexOf("<head>");
-        if (headOpen >= 0) {
-            int at = headOpen + "<head>".length();
+        int head = html.indexOf("<head>");
+        if (head >= 0) {
+            int at = head + "<head>".length();
             return html.substring(0, at) + "\n" + boot + html.substring(at);
         }
         return boot + html;

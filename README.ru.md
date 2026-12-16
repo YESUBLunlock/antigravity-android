@@ -8,127 +8,99 @@
 
   <img src="docs/assets/logo.png" alt="Antigravity" width="88" height="88" style="border-radius: 20px;" />
 
-  # Antigravity для Android
+  # Antigravity for Android
 
-**Автономная среда разработки на базе ИИ, работающая нативно на Android и ARM64.**
+  **Локальная среда разработки с ИИ на Android (ARM64).**
 
   [![Android](https://img.shields.io/badge/Android-7.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](https://android.com)
   [![Arch](https://img.shields.io/badge/ARM64-v8.0--A%2B-blue?style=flat-square)](https://arm.com)
-  [![Release](https://img.shields.io/badge/Версия-2.5.0-blueviolet?style=flat-square)](https://github.com/YESUBLunlock/antigravity-android/releases)
+  [![Release](https://img.shields.io/badge/Version-2.41.1-blueviolet?style=flat-square)](https://github.com/YESUBLunlock/antigravity-android-new/releases)
   [![Core](https://img.shields.io/badge/Core-2.41.1-0ea5e9?style=flat-square)](https://antigravity.google)
-  [![License](https://img.shields.io/badge/Лицензия-Apache_2.0-orange?style=flat-square)](LICENSE)
+  [![License](https://img.shields.io/badge/License-BY--NC%20%2F%20Apache_2.0-orange?style=flat-square)](LICENSE)
 
   <br/>
 
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero_dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero_light.png">
-    <img alt="Интерфейс Antigravity" src="docs/assets/hero_dark.png" width="100%" style="border-radius: 12px; border: 1px solid rgba(128,128,128,0.2);" />
-  </picture>
+  <img alt="Интерфейс Antigravity for Android" src="docs/assets/hero_home.jpg" width="100%" style="border-radius: 12px; border: 1px solid rgba(128,128,128,0.2);" />
 
 </div>
 
 ---
 
-### Обзор
+### Описание
 
-**Antigravity для Android** переносит автономное агентное программирование прямо на мобильное устройство.
+**Antigravity for Android** упаковывает официальный Google Antigravity (Linux ARM64 `2.41.1`) в автономный APK для Android. Среда работает напрямую в пользовательском пространстве Android (Bionic + встроенный загрузчик glibc) без PRoot, chroot и виртуализации.
 
-Никаких PRoot, chroot или накладных расходов виртуализации. Antigravity исполняется **нативно в пространстве пользователя Android (Bionic)**, раскрывая полную скорость физических ядер CPU и накопителей UFS. Агент на базе моделей Gemini автономно анализирует кодовую базу, редактирует файлы проекта, компилирует бинарники и запускает тесты полностью локально.
-
----
-
-### Что нового в v2.5
-
-* **Паритет с Core 2.41.1:** Портировано официальное ядро Antigravity ARM64 (`2.41.1-6030960702128128`) с аутентифицированным запуском UI (`POST /auth/mint`), нативной раздачей Hub UI из ядра, инъекцией Android-шимов и сборками (стандартная и с обходом ограничений).
-* **Исправления стабильности Android:** Отключена неподдерживаемая Linux-песочница в `RunCommandHandler.isSandboxEnabled` (Issues #40/#41), исправлен мост PTY-оболочки для Android 17 (PR #36), исправлено разрешение путей SAF в `Downloads` (Issue #41) и добавлено восстановление потоков ConnectRPC после фона.
-* **Модульная архитектура:** Разделение ядра на 6 изолированных подсистем (`modules/*`) с отдельными тестами.
-* **Нативный сплэш:** Отрисовка анимации точек на Canvas экономит ~40 МБ RAM и ускоряет запуск.
-* **Desktop Mode:** Мгновенный переключатель в настройках *Appearance* для планшетов, клавиатур и Samsung DeX.
-* **Поддержка ARMv8.0-A:** Встроенная эмуляция атомиков и SIMD (`liblse_compat.so`) для старых чипсетов.
-* **Фоновый микро-демон:** Легковесный `agy-daemon` (<10 МБ RAM) с планировщиком cron, слежением за файлами и очередью AI-задач.
+Репозиторий объединяет наработки [werdio325-png/antigravity-android](https://github.com/werdio325-png/antigravity-android) и [Yhoanes/antigravity-android](https://github.com/Yhoanes/antigravity-android), сохраняя единый ключ подписи для обновления поверх старой версии, переключатель режима рабочего стола и рабочую сборку обеих редакций (`antigravity.apk` и `antigravity-region-bypass.apk`) для ядра `2.41.1`.
 
 ---
 
-### Ключевые возможности
+### Включённые возможности
 
-* **Автономный агент:** Планирует задачи, правит код по всему проекту, вызывает консольные инструменты и устраняет ошибки сборки.
-* **Привилегии Shizuku:** Прямой доступ к ADB-оболочке (`uid=2000`) без root для установки пакетов и чтения системных логов.
-* **Встроенный менеджер `pkg`:** Быстрая установка инструментариев (`git`, `python`, `node`, `clang`) из репозиториев Termux.
-* **Адаптивный интерфейс:** Удобное сенсорное управление на телефоне с возможностью переключения в десктопный вид.
-* **Бесшовные обновления:** Единый ключ подписи гарантирует сохранение сессий и проектов при обновлении APK.
+* **Ядро `2.41.1` и совместимость с Android (`go1.28-20261207-RC00`):**
+  * Патчи seccomp для Android 7–16 (`faccessat2`, `fchmodat2`, `pidfd_open`, `copy_file_range`).
+  * Отключение десктопной песочницы терминала: проверка `CONFIG_USER_NS=n` (`exebox.userNamespacesBlocked`) и патч `RunCommandHandler.isSandboxEnabled` (исключает ошибку `libloader.so: invalid argument`).
+  * Поддержка ARMv8.0-A: сохранение обработчика `SIGILL` (`rt_sigaction`/`setsig`/`rtsigprocmask`) + `liblse_compat.so` (`SA_ONSTACK`, эмуляция LSE/RDM/FCMA).
+  * Опциональная сборка `--region-bypass`: обновлённые патчи CLI, `PersonalAuthValidator.Validate` и голосовых флагов для `2.41.1`.
+* **Среда Rust `agy-box`:**
+  * Единый бинарник для многопоточного `pkg` (`git`, `python`, `nodejs`, `clang`, `openjdk-21`), фонового планировщика `agy-daemon` без Python, `agy-fix-paths`, `agy-notify` и прямых симлинков инструментов.
+  * Встроенные `libagy-go-dns.so` и хранилище сертификатов Java TLS `cacerts`.
+* **Интерфейс и инструменты:**
+  * Многоязычный интерфейс: 16 официальных локалей `i18n` + 6 языковых пакетов Android UI (включая русский, английский, китайский, испанский и арабский с RTL).
+  * Голосовой режим реального времени (WebRTC/WebAudio) и нативные `webp_encoder` / `webm_encoder`.
+  * Поддержка Gemini API Key (BYOK) с перезапуском ядра в приложении, переключатель Desktop Mode, резервное копирование и восстановление, восстановление потоков ConnectRPC/WebSocket после фона (`ws-resume`).
+  * Smart Android Marketplace, OAuth плагинов, PDF.js и встроенный **Craft Anything (302 MCP-инструмента) + нативный ARM64 Ghidra 12.1.4** (`decompile`/`sleigh` + `craft-ghidra-setup`).
+* **Системная интеграция:**
+  * Универсальная поддержка Sui (Magisk/KernelSU/APatch), официального Shizuku и форков Shizuku (`rish_agy.dex` + `ShizukuProvider`).
+  * SAF `DocumentsProvider` для доступа внешних редакторов к файлам проектов без Root.
+  * Локальный мост USB-C OTG (`127.0.0.1:45159`) для ADB, Fastboot и USB-Serial UART без Root.
+  * Управление питанием и пробуждением, кнопка остановки в уведомлении и встроенное OTA-обновление из GitHub Releases с учётом установленной редакции.
 
 ---
 
 ### Быстрый старт
 
-1. **Скачайте APK** со страницы [Releases](https://github.com/YESUBLunlock/antigravity-android/releases):
-   * `antigravity.apk` — стандартная версия (оригинальные проверки Google).
-   * `antigravity-region-bypass.apk` — версия с обходом проверки учетных записей.
-2. **Предоставьте доступ к памяти** (`Все файлы`). *(Опционально: подключите Shizuku для доступа к ADB)*.
-3. **Установите рабочее окружение** в терминале или через агента:
+1. **Скачайте APK** в разделе [Releases](https://github.com/YESUBLunlock/antigravity-android-new/releases):
+   * `antigravity.apk` — стандартная сборка (оригинальные проверки аккаунта и региона).
+   * `antigravity-region-bypass.apk` — сборка с патчами проверки аккаунта и голосовых ограничений.
+2. **Выдайте разрешения:** доступ ко всем файлам (`All Files Access`) и микрофон при использовании голосового чата *(опционально: Shizuku/Sui для команд ADB)*.
+3. **Установите инструменты:**
    ```bash
    pkg update && pkg install git python nodejs
+   # Опционально: установка ARM64 Ghidra 12.1.4
+   craft-ghidra-setup
    ```
 
 ---
 
-### Сборка и тестирование
+### Сборка из исходников
 
 ```bash
-# Сборка стандартного релизного APK (dist/antigravity.apk):
+# Стандартная сборка (dist/antigravity.apk)
 bash build.sh
 
-# Сборка релизного APK с обходом проверок (dist/antigravity-region-bypass.apk):
+# Сборка с обходом региональных ограничений (dist/antigravity-region-bypass.apk)
 bash build.sh --region-bypass
 
-# Запуск полного набора тестов:
-bash test_all_modules.sh
+# Проверка патчей и самотестирование bus
+bash build.sh --dry-run
+bash bus/selftest
 ```
 
 ---
 
-### Структура проекта
+### Источники и благодарности
 
-```text
-antigravity/
-├── config/             # Константы приложения, пути окружения и правила агента
-├── modules/            # Модульная архитектура ядра (v2.4+)
-│   ├── core/           # Распаковка, glibc-линковщик, системные шимы, SHA-256
-│   ├── patches/        # Движок бинарного патчинга (системные вызовы, DNS, SIGILL)
-│   ├── io/             # Шина ввода-вывода (I/O Bus): event broker, FIFO, сокеты
-│   ├── env/            # Резолвер путей, диагностика, логи Flight Recorder, CLI
-│   ├── builder/        # Сборщик APK без Gradle (javac, D8, aapt, zipalign, apksigner)
-│   └── runner/         # Подготовка рантайма, health probe, E2E тесты
-├── app/                # Android-хост (нативный сплэш, WebView, мосты)
-├── web/                # Лёгкие Android WebView-шимы (Hub UI раздаётся ядром 2.41.1)
-├── env/                # Bionic userspace, оверлей Termux, менеджер pkg, liblse_compat
-├── docs/assets/        # Скриншоты, баннеры и диаграммы
-├── build.sh            # Корневой скрипт сборки APK
-└── test_all_modules.sh # Полный набор тестов для всех 6 модулей
-```
+Проект сохраняет все лицензии и уведомления об авторстве (см. [LICENSE](LICENSE) и [NOTICE](NOTICE)):
 
-> [!TIP]
-> Каждый модуль в `modules/`, `app/`, `web/` и `env/` содержит собственный файл `README.md` с глубоким описанием архитектуры и компонентов.
+* **Базовая архитектура хоста Android:** [werdio325-png/antigravity-android](https://github.com/werdio325-png/antigravity-android) (Apache License 2.0).
+* **Инженерные доработки v2.29.0 – v2.41.1:** **[Yhoanes](https://github.com/Yhoanes)** — [Yhoanes/antigravity-android](https://github.com/Yhoanes/antigravity-android) (Rust `agy-box`, Smart Android Marketplace, Craft Anything + ARM64 Ghidra 12.1.4, Live Voice, USB-C OTG, i18n, Backup & Restore, SAF `DocumentsProvider`, Sui/Shizuku, OTA и патчи совместимости — некоммерческая лицензия с обязательным указанием авторства).
+* **Ядро `language_server`:** официальный Linux ARM64 релиз [Google Antigravity](https://antigravity.google) (`2.41.1`).
 
 ---
 
-### Источник и благодарности
-
-* **Исходный проект Android-порта:** Данный репозиторий основан на [werdio325-png/antigravity-android](https://github.com/werdio325-png/antigravity-android), сохраняет оригинальную лицензию Apache 2.0 и архитектуру, дополняя их обновлённым ядром и исправлениями для Android.
-* **Апстрим-ядро:** Бинарный файл `language_server` взят из официального дистрибутива [Google Antigravity](https://antigravity.google) для Linux ARM64 (`2.41.1`).
-
----
-
-### Отказ от ответственности
+### Отказ от ответственности и лицензия
 
 > [!IMPORTANT]
-> * **Неофициальный проект:** Это независимый открытый порт сообщества, не связанный с компанией Google LLC и не одобренный ею.
-> * **Использование на свой страх и риск:** Программное обеспечение предоставляется «КАК ЕСТЬ» (AS IS) без каких-либо гарантий. Разработчики и контрибьюторы не несут ответственности за ограничения учётных записей, потерю данных или сбои устройств, включая использование модифицированных сборок (`antigravity-region-bypass.apk`).
-> * **Соблюдение правил:** Проект предназначен для образовательных и исследовательских целей. Пользователи самостоятельно несут ответственность за соблюдение Условий использования Google Antigravity и применимого законодательства.
-
----
-
-<div align="center">
-  <sub>Распространяется под лицензией <a href="LICENSE">Apache 2.0</a></sub>
-</div>
+> * **Неофициальный проект:** независимая сборка сообщества, не связанная с Google LLC.
+> * **Некоммерческое использование:** компоненты из [Yhoanes/antigravity-android](https://github.com/Yhoanes/antigravity-android) распространяются по Части I файла [LICENSE](LICENSE) только для личного, учебного и некоммерческого использования с сохранением `LICENSE`, `NOTICE` и ссылок на авторов. Базовый код `werdio325-png/antigravity-android` остаётся под Apache License 2.0 (Часть II).
+> * **Использование на свой риск:** ПО предоставляется «КАК ЕСТЬ» (AS-IS) без гарантий. Пользователь сам несёт ответственность за соблюдение условий использования Google Antigravity и местного законодательства.

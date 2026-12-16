@@ -1,23 +1,12 @@
 /**
- * core/fetch-rewrite.js - file:// WebView -> core origin fetch rewrite.
- *
- * The WebView loads from file:///android_asset/web/, so main.js builds its
- * transport from window.location.origin ("file://") and the Connect/grpc-web
- * transport then fetches e.g.
- *   file://exa.language_server_pb.languageserverservice/Method
- * which the WebView rejects: URL scheme "file" is not supported.
+ * core/fetch-rewrite.js - file:// / relative WebView -> core origin fetch rewrite.
  *
  * Rewrite file:// or relative ConnectRPC URLs onto the core origin, preserving
- * method/headers/body and attaching the CSRF token. Idempotent and a no-op for
- * non-RPC / already-absolute http(s) URLs.
- *
- * The original periodic HEAD ping is not ported (it referenced an undefined
- * helper; see docs/DEADCODE.md).
+ * Request + init override precedence, headers, body, and signal while attaching
+ * the CSRF token. Idempotent and a no-op for non-RPC / absolute http(s) URLs.
  */
 var RPC_MARKERS = ['exa.language_server_pb.', 'exa.host_bridge_pb.', '/exa.'];
 
-// RPC path (no leading slash) when `url` is a file:// or relative ConnectRPC
-// URL; null for anything else (http(s), blob, data, static assets).
 function rpcPathFrom(url) {
   if (!url) return null;
   var s = String(url);
@@ -31,13 +20,29 @@ function rpcPathFrom(url) {
   return s.slice(best).replace(/^\/+/, '') || null;
 }
 
+function isStartupComplete() {
+  return !!(
+    (CONFIG && CONFIG.engineReady) ||
+    (global.__agStartupReady && typeof global.__agStartupReady.isReady === 'function' && global.__agStartupReady.isReady())
+  );
+}
+
+function isFetchAborted(err, opts) {
+  if (opts && opts.signal && opts.signal.aborted) return true;
+  if (err && (err.name === 'AbortError' || err.code === 20)) return true;
+  return false;
+}
+
 function installFetchRewrite() {
   if (global.__AG_FETCH_REWRITE__ || typeof global.fetch !== 'function') return;
   var origFetch = global.fetch.bind(global);
 
   function fetchWithStartupRetry(u, opts, retries) {
-    return origFetch(u, opts).catch(function (err) {
-      if (retries > 0) {
+    return origFetch(u, opts).then(function (res) {
+      if (CONFIG) CONFIG.engineReady = true;
+      return res;
+    }).catch(function (err) {
+      if (retries > 0 && !isFetchAborted(err, opts)) {
         return new Promise(function (resolve) {
           setTimeout(function () {
             resolve(fetchWithStartupRetry(u, opts, retries - 1));
@@ -50,39 +55,38 @@ function installFetchRewrite() {
 
   global.fetch = function (resource, init) {
     try {
-      // Request object: rebuild against the core origin, keep method/body.
+      // Request object: rebuild against the core origin, respecting init overrides.
       if (resource && typeof resource === 'object' && typeof resource.url === 'string') {
         var rpath = rpcPathFrom(resource.url);
         if (rpath) {
-          try {
-            var targetUrl = appendCsrfQuery(coreBase() + '/' + rpath);
-            var reqMethod = resource.method || (init && init.method) || 'POST';
-            var reqHeaders = new Headers(resource.headers || (init && init.headers) || {});
-            ensureCsrf(reqHeaders);
+          var targetUrl = appendCsrfQuery(coreBase() + '/' + rpath);
+          var reqMethod = ((init && init.method) || resource.method || 'POST').toUpperCase();
+          var reqHeaders = new Headers((init && init.headers) || resource.headers || {});
+          ensureCsrf(reqHeaders);
+          var reqSignal = (init && init.signal) || resource.signal;
 
-            var bodyPromise;
-            if (init && init.body !== undefined) {
-              bodyPromise = Promise.resolve(init.body);
-            } else {
-              try {
-                bodyPromise = resource.clone().arrayBuffer().then(function (buf) {
-                  return buf.byteLength > 0 ? buf : undefined;
-                }).catch(function () { return undefined; });
-              } catch (e) {
-                bodyPromise = Promise.resolve(undefined);
-              }
-            }
-
-            return bodyPromise.then(function (bodyData) {
-              var nextOpts = {
-                method: reqMethod,
-                headers: reqHeaders,
-                body: bodyData,
-                credentials: 'omit'
-              };
-              return fetchWithStartupRetry(targetUrl, nextOpts, 30);
+          var bodyPromise;
+          if (init && init.body !== undefined) {
+            bodyPromise = Promise.resolve(init.body);
+          } else if (reqMethod === 'GET' || reqMethod === 'HEAD') {
+            bodyPromise = Promise.resolve(undefined);
+          } else {
+            bodyPromise = resource.clone().arrayBuffer().then(function (buf) {
+              return buf.byteLength > 0 ? buf : undefined;
             });
-          } catch (e) { warn('fetch rewrite (Request)', e); }
+          }
+
+          return bodyPromise.then(function (bodyData) {
+            var nextOpts = {
+              method: reqMethod,
+              headers: reqHeaders,
+              body: bodyData,
+              credentials: (init && init.credentials) || resource.credentials || 'omit'
+            };
+            if (reqSignal) nextOpts.signal = reqSignal;
+            var maxRetries = isStartupComplete() ? 2 : 30;
+            return fetchWithStartupRetry(targetUrl, nextOpts, maxRetries);
+          });
         }
         return origFetch(resource, init);
       }
@@ -102,7 +106,8 @@ function installFetchRewrite() {
           }
           next.headers = headers;
 
-          return fetchWithStartupRetry(url, next, 30);
+          var maxRetriesStr = isStartupComplete() ? 2 : 30;
+          return fetchWithStartupRetry(url, next, maxRetriesStr);
         }
       }
     } catch (e) { warn('fetch rewrite', e); }

@@ -27,16 +27,13 @@ public final class WebViewLifecycle {
         }
     }
 
-    /** Pauses page callbacks and timers while the host activity is not visible. */
-    public static void pause(WebView webView) {
+    public static void resumeTimers(WebView webView) {
         if (webView == null) {
             return;
         }
         try {
-            webView.onPause();
-            webView.pauseTimers();
-        } catch (Exception e) {
-            Log.w(TAG, "failed to pause webView", e);
+            webView.resumeTimers();
+        } catch (Exception ignored) {
         }
     }
 

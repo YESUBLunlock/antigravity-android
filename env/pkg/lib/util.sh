@@ -3,7 +3,7 @@
 
 PKG_VERSION="0.1.0"
 
-: "${PREFIX:?PREFIX must be exported by the AGY shell profile or pkg wrapper}"
+: "${PREFIX:=/data/data/com.agy/files/usr}"
 PKG_ROOT="${PKG_ROOT:-$PREFIX/var/lib/pkg}"
 PKG_DB="$PKG_ROOT/installed"
 PKG_CACHE="$PKG_ROOT/cache"
@@ -23,63 +23,84 @@ die()  { printf 'pkg: error: %s\n' "$*" >&2; exit 1; }
 
 ensure_dirs() { mkdir -p "$PKG_DB" "$PKG_CACHE" "$PKG_INDEX" "$PKG_ROOT/tmp"; }
 
-# rewrite_prefix [FILES_OR_DIRS...] -- rewrite legacy /data/data and modern
-# /data/user/<id> app-private paths to the active $PREFIX. Every occurrence is
-# replaced, not only the shebang, so helper bodies and generated .list files
-# work after extraction. Text-only, no symlink traversal, idempotent.
-# Accepts file/dir paths as arguments, or list of file paths via stdin (newline
-# or null-separated). If no targets are provided or stdin is empty, scans $PREFIX.
 rewrite_prefix() {
-    local f esc pattern='/data/(data|user/[0-9]+)/[^/]*/files/usr'
-    # Escape sed-replacement metacharacters in $PREFIX (never expected, cheap).
-    esc="$(printf '%s' "$PREFIX" | sed 's/[\\&@]/\\&/g')"
-
-    local targets=("$@")
-    if [ "${#targets[@]}" -eq 0 ]; then
-        if [ ! -t 0 ]; then
-            # Read targets from stdin
-            local item
-            while IFS= read -r item; do
-                [ -n "$item" ] && targets+=("$item")
-            done
-        fi
-    fi
-
-    # Fall back to $PREFIX if no arguments and stdin was empty
-    if [ "${#targets[@]}" -eq 0 ]; then
-        targets=("$PREFIX")
-    fi
-
-    # Separate existing regular files from directories/other
-    local files=() dirs=() t
-    for t in "${targets[@]}"; do
-        if [ -f "$t" ] && [ ! -L "$t" ]; then
-            files+=("$t")
-        elif [ -d "$t" ]; then
-            dirs+=("$t")
-        elif [ -e "$t" ]; then
-            # Symlink or special file, skip
-            continue
-        fi
-    done
-
-    # 1. Process explicit regular files directly
-    if [ "${#files[@]}" -gt 0 ]; then
-        grep -IlZ -E -e "$pattern" -- "${files[@]}" 2>/dev/null \
-            | while IFS= read -r -d '' f; do
-                sed -i -E "s@$pattern@$esc@g" "$f" 2>/dev/null || true
-            done
-    fi
-
-    # 2. Process directories recursively
-    if [ "${#dirs[@]}" -gt 0 ]; then
-        grep -rIlZ -E -e "$pattern" -- "${dirs[@]}" 2>/dev/null \
-            | while IFS= read -r -d '' f; do
-                sed -i -E "s@$pattern@$esc@g" "$f" 2>/dev/null || true
-            done
-    fi
+    local f esc link target suffix
+    esc="$(printf '%s' "$PREFIX" | sed 's/[\\&#]/\\&/g')"
+    grep -rIlZ --exclude-dir=ghidra_12.1.4_PUBLIC -E '/data/(data|user/[0-9]+)/com\.[^/]*/files/usr' -- "$@" 2>/dev/null \
+        | while IFS= read -r -d '' f; do
+            sed -i -E "s#/data/(data|user/[0-9]+)/com\.[^/]*/files/usr#$esc#g" "$f"
+        done
+    find "$@" -not -path '*/ghidra_12.1.4_PUBLIC/*' -type l -print0 2>/dev/null \
+        | while IFS= read -r -d '' link; do
+            target="$(readlink "$link" 2>/dev/null || true)"
+            case "$target" in
+                /data/[d]ata/com.*/files/usr*|/data/[u]ser/*/com.*/files/usr*)
+                    suffix="$(printf '%s' "$target" | sed -E 's#^/data/(data|user/[0-9]+)/com\.[^/]*/files/usr##')"
+                    ln -snf "$PREFIX$suffix" "$link" 2>/dev/null || true
+                    ;;
+            esac
+        done
 }
 
+sync_runtime_bridges() {
+    local rbin opener
+    rbin="$(cd "$(dirname "$PREFIX")" 2>/dev/null && pwd)/runtime/bin"
+    [ -d "$rbin" ] || return 0
+    # Prevent newly unpacked Termux packages from shadowing AGY URL openers in $PREFIX/bin
+    if [ -f "$rbin/xdg-open" ]; then
+        for opener in xdg-open open open_helper sensible-browser x-www-browser gnome-open termux-open termux-open-url; do
+            rm -f "$PREFIX/bin/$opener" 2>/dev/null || true
+            cp -f "$rbin/xdg-open" "$PREFIX/bin/$opener" 2>/dev/null || true
+            chmod 755 "$PREFIX/bin/$opener" 2>/dev/null || true
+        done
+    fi
+    local tool name bridge count=0
+    for tool in "$PREFIX/bin"/*; do
+        [ -f "$tool" ] || continue
+        name="$(basename "$tool")"
+        count=$((count + 1))
+        case "$name" in
+            rish|xdg-open|open|open_helper|sensible-browser|x-www-browser|gnome-open|termux-open|termux-open-url|google-chrome|chrome|chromium|chromium-browser|torch|termux-torch|termux-camera-torch|webp_encoder|webm_encoder|webm_encoder.elf|agy-node|analyzeHeadless|craft-anything-cli|craft-ghidra-setup|agy-video-mcp|agy-video-setup)
+                continue
+                ;;
+        esac
+        bridge="$rbin/$name"
+        [ -f "$bridge" ] && continue
+        cat > "$bridge" <<EOF
+#!/system/bin/sh
+# AGY bridge -> bionic \$PREFIX/bin/$name
+PREFIX='$PREFIX'
+export PREFIX
+export HOME="\$(dirname "\$PREFIX")"
+export ANTIGRAVITY_APP_DATA_DIR="\$HOME/.gemini/antigravity-app"
+export TMPDIR="\$PREFIX/tmp"
+export JDK_JAVA_OPTIONS="-Duser.home=\$HOME -Djava.io.tmpdir=\$PREFIX/tmp"
+if [ -f "\$PREFIX/lib/libagy-go-dns.so" ] && [ -f "\$PREFIX/lib/libtermux-exec.so" ]; then
+  export LD_PRELOAD="\$PREFIX/lib/libagy-go-dns.so:\$PREFIX/lib/libtermux-exec.so"
+elif [ -f "\$PREFIX/lib/libtermux-exec.so" ]; then
+  export LD_PRELOAD="\$PREFIX/lib/libtermux-exec.so"
+elif [ -f "\$PREFIX/lib/libagy-go-dns.so" ]; then
+  export LD_PRELOAD="\$PREFIX/lib/libagy-go-dns.so"
+else
+  unset LD_PRELOAD
+fi
+export LD_LIBRARY_PATH="\$PREFIX/lib"
+export PATH="\$PREFIX/bin:$rbin:\$HOME/.gemini/antigravity-app/bin:\$HOME/.local/bin:/system/bin"
+export CHROME_PATH="$rbin/chrome"
+export PUPPETEER_EXECUTABLE_PATH="$rbin/chrome"
+export OPENSSL_CONF="\$PREFIX/etc/tls/openssl.cnf"
+export SSL_CERT_FILE="\$PREFIX/etc/tls/cert.pem"
+export CURL_CA_BUNDLE="\$PREFIX/etc/tls/cert.pem"
+if [ -x "\$PREFIX/bin/$name" ]; then
+  exec "\$PREFIX/bin/$name" "\$@"
+else
+  exec /system/bin/sh "\$@"
+fi
+EOF
+        chmod 755 "$bridge" 2>/dev/null || true
+    done
+    printf '12\n%s\n%d\n' "$PREFIX" "$count" > "$rbin/.agy-bridges" 2>/dev/null || true
+}
 
 load_conf() {
     [ -f "$PKG_ETC/repo.conf" ] && . "$PKG_ETC/repo.conf"
@@ -87,7 +108,5 @@ load_conf() {
     : "${PKG_CHANNEL:=stable}"
     : "${PKG_COMPONENT:=main}"
     : "${PKG_ARCH:=aarch64}"
-    # data.tar paths are ./data/data/com.<id>/files/usr/... -> 6 components.
-    # deb_files strips by component count, not by a hardcoded prefix string.
     : "${PKG_DEB_STRIP:=6}"
 }

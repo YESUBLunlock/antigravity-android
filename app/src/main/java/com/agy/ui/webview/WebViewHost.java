@@ -10,8 +10,9 @@ import com.agy.util.CoreUrl;
 
 /**
  * Builds and configures the single WebView that hosts *our* patched UI
- * (assets/web/index.html). The HTML is injected inline but based at the core's
- * https origin. The native object is exposed as `Android`.
+ * (assets/web/index.html). The HTML is injected inline and based at the core's
+ * https origin, with {@code window.Android} capability-wrapped exclusively for
+ * the top-level document.
  */
 public final class WebViewHost {
 
@@ -36,9 +37,9 @@ public final class WebViewHost {
         this.bridge = bridge;
         this.webView = WebViewFactory.create(context, bridge, theme);
         this.webView.setWebChromeClient(new AgyWebChromeClient(
-                new PopupWindowHandler(context, oauth), fileChooserCallback));
+                new PopupWindowHandler(context, oauth), bridge, fileChooserCallback));
         this.webView.setWebViewClient(new AgyWebViewClient(
-                context, oauth, new LocalAssetServer(), bridge, theme, new Listener() {
+                context, oauth, new LocalAssetServer(), bridge, new Listener() {
             @Override
             public void onPageFinished(String url) {
                 if (WebViewHost.this.listener != null) {

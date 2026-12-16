@@ -6,7 +6,6 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.webkit.WebView;
 
-import com.agy.BuildConfig;
 import com.agy.bridge.AndroidBridge;
 import com.agy.theme.ThemeManager;
 
@@ -24,7 +23,7 @@ public final class WebViewFactory {
         view.requestFocus(View.FOCUS_DOWN);
         // Hardware layer: hand compositing to the GPU (manifest enables HW accel).
         view.setLayerType(View.LAYER_TYPE_HARDWARE, null);
-        view.addJavascriptInterface(bridge, "Android");
+        view.addJavascriptInterface(bridge, bridge.getNativeBindingName());
         // Android WebView needs an explicit focus grant for the soft keyboard to show.
         view.setOnTouchListener(new View.OnTouchListener() {
             @Override
@@ -38,8 +37,9 @@ public final class WebViewFactory {
 
         WebSettingsFactory.configure(view);
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT && BuildConfig.DEBUG) {
-            WebView.setWebContentsDebuggingEnabled(true);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
+            boolean isDevBuild = context != null && "com.agy.dev".equals(context.getPackageName());
+            WebView.setWebContentsDebuggingEnabled(isDevBuild);
         }
         return view;
     }

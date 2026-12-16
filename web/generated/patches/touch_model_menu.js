@@ -14,8 +14,8 @@ var CONFIG = {
   // selectors
   trigger: '[data-testid="model-selector-trigger"]',
   panel: '[data-testid="model-selector-panel"]',
-  effortGroup: '[data-testid="model-selector-effort-group"]',
-  effortOption: '[data-testid="model-selector-effort-option"]',
+  effortGroup: '[data-testid="model-selector-effort-group"],[data-testid="model-selector-orchestrator"],[data-testid="orchestrator-picker-row"][data-model-base]',
+  effortOption: '[data-testid="model-selector-effort-option"],[data-testid="orchestrator-picker-row"]',
   modelItem: '[data-testid="model-selector-item"]',
   menuItemRole: '[role="menuitem"]',
   // observer root
@@ -176,8 +176,8 @@ function scan() {
   state.groups = groups.length;
   for (var i = 0; i < groups.length; i++) {
     var group = groups[i];
-    var row = (group.closest && group.closest(CONFIG.menuItemRole)) || group.parentElement || group;
-    registerRow(row);
+    var row = group.closest ? group.closest(CONFIG.menuItemRole) : null;
+    if (row) registerRow(row);
   }
 }
 

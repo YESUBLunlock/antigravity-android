@@ -6,10 +6,8 @@ function fromClassList() {
     var body = doc && doc.body;
     if (body && body.classList) {
       if (body.classList.contains('theme-light')) return 'light';
-      if (body.classList.contains('theme-dark') || body.classList.contains('dark-theme')) return 'dark';
+      if (body.classList.contains('theme-dark')) return 'dark';
     }
-    var cs = doc && doc.documentElement && doc.documentElement.style && doc.documentElement.style.colorScheme;
-    if (cs === 'light' || cs === 'dark') return cs;
   } catch (e) { /* ignore */ }
   return null;
 }

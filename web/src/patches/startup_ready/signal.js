@@ -10,7 +10,7 @@ if (window.__agStartupReady && window.__agStartupReady.__installed) {
 }
 
 var global = window;
-var state = { signalled: false, inputSeenAt: 0 };
+var state = { signalled: false, inputSeenAt: 0, hasEverMountedRoot: false, emptyRootTimer: null };
 
 function signal(reason) {
   if (state.signalled) return;
@@ -18,7 +18,7 @@ function signal(reason) {
   try {
     console.log('[AGY Startup] UI Ready triggered via: ' + (reason || 'unknown'));
     if (global.Android && typeof global.Android.onUiReady === 'function') {
-      global.Android.onUiReady(global.__AG_NATIVE_BRIDGE_TOKEN__);
+      global.Android.onUiReady();
     }
   } catch (e) {
     console.warn('[AGY Startup] Android.onUiReady error:', e);

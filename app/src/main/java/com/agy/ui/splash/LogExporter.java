@@ -9,8 +9,6 @@ import android.os.Environment;
 import android.widget.Toast;
 
 import com.agy.core.CoreRuntimeState;
-import com.agy.runtime.RuntimeConfig;
-import com.agy.util.SensitiveDataRedactor;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -33,12 +31,19 @@ public final class LogExporter {
     private LogExporter() {
     }
 
+    private static String redactSecrets(String text) {
+        if (text == null || text.isEmpty()) {
+            return "none";
+        }
+        return text.replaceAll("csrf_token=[^&\\s]+", "csrf_token=REDACTED");
+    }
+
     public static String collectDiagnostics(Context context) {
         StringBuilder sb = new StringBuilder();
         sb.append("=== Antigravity Diagnostics ===\n");
         sb.append("Timestamp: ").append(new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date())).append("\n");
-        String verName = RuntimeConfig.APP_VERSION_NAME;
-        long verCode = RuntimeConfig.APP_VERSION_CODE;
+        String verName = "2.41.1";
+        long verCode = 59;
         if (context != null) {
             try {
                 android.content.pm.PackageInfo pi = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
@@ -53,10 +58,8 @@ public final class LogExporter {
         sb.append("Android OS: ").append(Build.VERSION.RELEASE)
                 .append(" (API ").append(Build.VERSION.SDK_INT).append(")\n");
         sb.append("Supported ABIs: ").append(Arrays.toString(Build.SUPPORTED_ABIS)).append("\n");
-        sb.append("Last Error: ").append(CoreRuntimeState.lastError != null
-                ? SensitiveDataRedactor.redactLine(CoreRuntimeState.lastError) : "none").append("\n");
-        sb.append("Server URL: ").append(CoreRuntimeState.serverUrl != null
-                ? SensitiveDataRedactor.safeUrl(CoreRuntimeState.serverUrl) : "none").append("\n");
+        sb.append("Last Error: ").append(CoreRuntimeState.lastError != null ? redactSecrets(CoreRuntimeState.lastError) : "none").append("\n");
+        sb.append("Server URL: ").append(CoreRuntimeState.serverUrl != null ? redactSecrets(CoreRuntimeState.serverUrl) : "none").append("\n");
         sb.append("\n=== Core Log (files/logs/core.log) ===\n");
 
         if (context == null) {
@@ -80,7 +83,7 @@ public final class LogExporter {
                     try (BufferedReader reader = new BufferedReader(new InputStreamReader(fis, UTF8))) {
                         String line;
                         while ((line = reader.readLine()) != null) {
-                            sb.append(SensitiveDataRedactor.redactLine(line)).append("\n");
+                            sb.append(redactSecrets(line)).append("\n");
                         }
                     }
                 }
@@ -101,10 +104,24 @@ public final class LogExporter {
             if (cm != null) {
                 ClipData clip = ClipData.newPlainText("Antigravity Logs", report);
                 cm.setPrimaryClip(clip);
-                Toast.makeText(context, "Logs copied to clipboard", Toast.LENGTH_SHORT).show();
+                Toast.makeText(context, com.agy.i18n.AppLanguageManager.tr(
+                        context,
+                        "Logs copied to clipboard",
+                        "Registros copiados al portapapeles",
+                        "تم نسخ السجلات إلى الحافظة",
+                        "日志已复制到剪贴板",
+                        "日誌已複製到剪貼簿",
+                        "Логи скопированы в буфер обмена"), Toast.LENGTH_SHORT).show();
             }
         } catch (Exception e) {
-            Toast.makeText(context, "Failed to copy logs: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+            Toast.makeText(context, com.agy.i18n.AppLanguageManager.tr(
+                    context,
+                    "Failed to copy logs: ",
+                    "Error al copiar registros: ",
+                    "فشل نسخ السجلات: ",
+                    "复制日志失败：",
+                    "複製日誌失敗：",
+                    "Не удалось скопировать логи: ") + e.getMessage(), Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -127,7 +144,7 @@ public final class LogExporter {
             }
 
             if (savedFile == null) {
-                File direct = new File(Environment.getExternalStorageDirectory(), "Download/antigravity-core.log");
+                File direct = new File("/storage/emulated/0/Download/antigravity-core.log");
                 try (OutputStreamWriter writer = new OutputStreamWriter(new FileOutputStream(direct), UTF8)) {
                     writer.write(report);
                     savedFile = direct;

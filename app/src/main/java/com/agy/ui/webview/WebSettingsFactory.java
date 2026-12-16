@@ -8,7 +8,7 @@ import android.webkit.WebView;
 
 import com.agy.runtime.RuntimeConfig;
 
-/** Applies the full WebView settings profile (desktop UA, file access, TLS). */
+/** Applies the host WebView settings profile (desktop UA, loopback mixed content). */
 public final class WebSettingsFactory {
 
     private static final String TAG = "WebViewHost";
@@ -41,18 +41,20 @@ public final class WebSettingsFactory {
         boolean desktop = DesktopModePrefs.isDesktopMode(view.getContext());
         applyDesktopMode(view, desktop);
 
-        // The app document uses its pinned HTTPS loopback origin; file:// access
-        // and HTTP mixed content are not needed and expand the bridge attack surface.
+        // UI runs on https://127.0.0.1:<enginePort>/ served by LocalAssetServer;
+        // file:// cross-origin access is unnecessary and disabled for defense in depth.
         settings.setAllowFileAccess(false);
-        settings.setAllowContentAccess(true); // Needed for content:// file-picker results.
+        settings.setAllowContentAccess(true);
         settings.setAllowFileAccessFromFileURLs(false);
         settings.setAllowUniversalAccessFromFileURLs(false);
-        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        // Mixed content is required so HTTP loopback UI sidecars (e.g. Swarm, Mol*)
+        // can load inside iframes under the HTTPS engine host origin.
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             CookieManager.getInstance().setAcceptThirdPartyCookies(view, true);
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            settings.setSafeBrowsingEnabled(true);
+            settings.setSafeBrowsingEnabled(false);
         }
         // Offscreen preraster: keeps tiles GPU-ready off the main thread (API 23+).
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {

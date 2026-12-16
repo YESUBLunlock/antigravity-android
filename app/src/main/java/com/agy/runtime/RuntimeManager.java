@@ -135,8 +135,12 @@ public final class RuntimeManager {
         // Stable across builds: HOME/.gemini/<APP_DATA_DIR_NAME>.
         cmd.add("--app_data_dir");
         cmd.add(RuntimePaths.APP_DATA_DIR_NAME);
-        // Core 2.41.1 embeds and serves its matching Hub UI bundle natively;
-        // Android injects only lightweight bridge/mobile shims via LocalAssetServer.
+        cmd.add("--web_bundle_path");
+        cmd.add(getWebDir().getAbsolutePath());
+        cmd.add("--api_server_url");
+        cmd.add("https://generativelanguage.googleapis.com");
+        cmd.add("--cloud_code_endpoint");
+        cmd.add("https://daily-cloudcode-pa.googleapis.com");
         cmd.add("--enable_sidecars");
 
         return cmd.toArray(new String[0]);
@@ -151,11 +155,6 @@ public final class RuntimeManager {
     /** Start watching the default network; on changes the DNS config is rewritten. */
     public void startNetworkMonitor() {
         network.start();
-    }
-
-    /** Unregisters the process network callback when the core service stops. */
-    public void stopNetworkMonitor() {
-        network.unregister();
     }
 
     /**

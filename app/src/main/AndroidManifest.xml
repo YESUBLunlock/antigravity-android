@@ -1,13 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.agy"
-    android:versionCode="17"
-    android:versionName="2.4.1">
+    android:versionCode="61"
+    android:versionName="2.41.1">
 
     <!-- targetSdk 28 is REQUIRED: Android 10+ (W^X) only allows exec of a binary
          from the app data dir when the app targets API <= 28. The core + glibc
          loader live in files/runtime/bin and are exec'd directly. -->
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="28" />
+
+    <uses-feature
+        android:name="android.hardware.usb.host"
+        android:required="false" />
 
     <queries>
         <intent>
@@ -28,6 +32,9 @@
             <action android:name="android.intent.action.OPEN_DOCUMENT" />
             <data android:mimeType="*/*" />
         </intent>
+        <intent>
+            <action android:name="rikka.shizuku.intent.action.REQUEST_BINDER" />
+        </intent>
     </queries>
 
     <uses-permission android:name="android.permission.INTERNET" />
@@ -41,13 +48,14 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.CAMERA" />
-    <permission
-        android:name="com.agy.permission.INTERNAL_BROADCAST"
-        android:protectionLevel="signature" />
-    <uses-permission android:name="com.agy.permission.INTERNAL_BROADCAST" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
 
     <application
         android:allowBackup="false"
+        android:supportsRtl="true"
         android:hardwareAccelerated="true"
         android:largeHeap="true"
         android:extractNativeLibs="true"
@@ -71,7 +79,7 @@
         -->
         <activity
             android:name="com.agy.ui.MainActivity"
-            android:exported="false"
+            android:exported="true"
             android:theme="@style/SplashTheme"
             android:launchMode="singleTask"
             android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout|uiMode|density"
@@ -128,10 +136,41 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <meta-data
+            android:name="moe.shizuku.client.V3_SUPPORT"
+            android:value="true" />
+
         <provider
-            android:name="com.agy.util.AppFileProvider"
-            android:authorities="${applicationId}.fileprovider"
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="com.agy.shizuku"
+            android:multiprocess="false"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+
+        <provider
+            android:name="com.agy.update.UpdateApkProvider"
+            android:authorities="com.agy.updateprovider"
             android:exported="false"
             android:grantUriPermissions="true" />
+
+        <!--
+          Storage Access Framework provider: exposes Antigravity HOME (filesDir)
+          to SAF-aware file managers and editors via content:// URIs. Guarded by
+          MANAGE_DOCUMENTS (held only by system DocumentsUI), so third-party apps
+          only receive grants for items the user explicitly picks. Internal
+          runtime/UI trees, daemon tokens, OAuth credentials, and private keys
+          are strictly excluded.
+        -->
+        <provider
+            android:name="com.agy.provider.AgyDocumentsProvider"
+            android:authorities="com.agy.documents"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
     </application>
 </manifest>

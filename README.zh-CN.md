@@ -10,21 +10,17 @@
 
   # Antigravity for Android
 
-**运行在 Android & ARM64 上的本地 AI 开发工具。**
+  **运行在 Android（ARM64）上的本地 AI 开发工具。**
 
   [![Android](https://img.shields.io/badge/Android-7.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](https://android.com)
   [![Arch](https://img.shields.io/badge/ARM64-v8.0--A%2B-blue?style=flat-square)](https://arm.com)
-  [![Release](https://img.shields.io/badge/Version-2.5.0-blueviolet?style=flat-square)](https://github.com/YESUBLunlock/antigravity-android/releases)
+  [![Release](https://img.shields.io/badge/Version-2.41.1-blueviolet?style=flat-square)](https://github.com/YESUBLunlock/antigravity-android-new/releases)
   [![Core](https://img.shields.io/badge/Core-2.41.1-0ea5e9?style=flat-square)](https://antigravity.google)
-  [![License](https://img.shields.io/badge/License-Apache_2.0-orange?style=flat-square)](LICENSE)
+  [![License](https://img.shields.io/badge/License-BY--NC%20%2F%20Apache_2.0-orange?style=flat-square)](LICENSE)
 
   <br/>
 
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero_dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero_light.png">
-    <img alt="Antigravity 界面" src="docs/assets/hero_dark.png" width="100%" style="border-radius: 12px; border: 1px solid rgba(128,128,128,0.2);" />
-  </picture>
+  <img alt="Antigravity for Android 界面" src="docs/assets/hero_home.jpg" width="100%" style="border-radius: 12px; border: 1px solid rgba(128,128,128,0.2);" />
 
 </div>
 
@@ -32,103 +28,110 @@
 
 ### 项目简介
 
-**Antigravity for Android** 把桌面端 Antigravity 的编码能力移植到了手机上。
+**Antigravity for Android** 将官方 Google Antigravity（Linux ARM64 `2.41.1`）移植为独立 Android APK，直接运行在 Android 用户空间（Bionic + 内嵌 glibc 加载器）中，无需 PRoot、chroot 或虚拟机。
 
-无需 PRoot、chroot 或虚拟机，直接运行在原生 Android 用户空间（Bionic）中，直接读写本地存储并调用手机处理器。配合 Gemini 模型，可以在手机本地检索代码仓库、修改多文件代码、编译并运行测试。
-
----
-
-### v2.5 更新内容
-
-* **更新至 Core 2.41.1：** 移植官方 Antigravity ARM64 核心（`2.41.1-6030960702128128`），支持 `POST /auth/mint` 鉴权启动与核心内置界面直出，注入 Android 桥接和移动端适配脚本，提供标准版与地区限制绕过版。
-* **Android 常见问题修复：** 通过 `RunCommandHandler.isSandboxEnabled` 补丁关闭不支持的桌面 Linux 沙盒（修复 Issues #40/#41 导致的 `libloader.so: invalid argument`），修复 Android 17 PTY 终端 `Connection lost`（PR #36），修复 SAF `Downloads` 目录路径解析（Issue #41），以及切回前台后的 ConnectRPC 流重连恢复。
-* **模块化拆分：** 拆分为 6 个独立子模块（`modules/*`），各自附带测试脚本。
-* **原生启动页：** 用 Canvas 绘制加载动画，省去约 40 MB 内存并加快启动。
-* **桌面模式：** 在 *Appearance* 设置中增加开关，方便平板、外接键盘与 Samsung DeX 使用。
-* **兼容 ARMv8.0-A：** 内置原子指令与 SIMD 模拟层（`liblse_compat.so`），兼容无硬件 LSE 的旧款 ARM64 处理器。
-* **后台守护进程：** 内置 `agy-daemon`（内存占用 <10 MB），支持定时 cron、文件监听与任务队列。
+本仓库整合了 [werdio325-png/antigravity-android](https://github.com/werdio325-png/antigravity-android) 与 [Yhoanes/antigravity-android](https://github.com/Yhoanes/antigravity-android) 的功能，保留了统一签名（支持覆盖安装保留数据）、桌面模式开关、以及适配 `2.41.1` 的标准版与地区限制绕过版双构构建。
 
 ---
 
-### 主要功能
+### 包含功能
 
-* **编码助手：** 规划任务、跨目录修改代码、执行终端命令并修复编译错误。
-* **Shizuku 提权：** 无需 Root 即可通过 ADB Shell（`uid=2000`）安装 APK 和查看系统日志。
-* **内置 `pkg` 包管理：** 从 Termux 仓库安装 `git`、`python`、`nodejs`、`clang` 等常用工具。
-* **视图切换：** 默认手机触控布局，可随时切到桌面视图。
-* **覆盖安装保留数据：** 使用统一签名密钥，升级 APK 时保留登录状态与本地项目。
+* **核心与底层兼容（`2.41.1` / `go1.28-20261207-RC00`）：**
+  * Android 7–16 seccomp 补丁（`faccessat2`、`fchmodat2`、`pidfd_open`、`copy_file_range`）。
+  * Android 终端沙盒适配：`CONFIG_USER_NS=n` 检测修复（`exebox.userNamespacesBlocked`）与 `RunCommandHandler.isSandboxEnabled` 禁用补丁，避免终端命令触发 `libloader.so: invalid argument`。
+  * ARMv8.0-A 兼容：`SIGILL` 信号保留（`rt_sigaction`/`setsig`/`rtsigprocmask`）+ 纯 ARMv8.0-A `liblse_compat.so`（`SA_ONSTACK`、LSE/RDM/FCMA 模拟）。
+  * 可选 `--region-bypass` 补丁：适配 `2.41.1` 的 CLI、`PersonalAuthValidator.Validate` 账号校验及实时语音开关补丁。
+* **Rust `agy-box` 运行时工具集：**
+  * 单二进制提供多线程 `pkg` 包管理（支持安装 `git`、`python`、`nodejs`、`clang`、`openjdk-21` 等）、无 Python 依赖的 `agy-daemon` 后台任务调度、`agy-fix-paths`、`agy-notify` 系统通知与直接工具软链。
+  * 内置 `libagy-go-dns.so`（Bionic Go DNS 桥接）与预置 Java TLS `cacerts`。
+* **界面与交互功能：**
+  * 多语言界面：内置官方 16 种 `i18n` 语言包与 6 种 Android UI 翻译（含简体中文、繁体中文、英语、俄语、西班牙语、阿拉伯语 RTL 输入修正）。
+  * 实时语音对话（WebRTC/WebAudio 麦克风权限桥接）与原生 `webp_encoder` / `webm_encoder`。
+  * 模型与设置：支持设置页填入自有 **Gemini API Key (BYOK)** 并应用内一键重启核心；提供**桌面模式**开关（Appearance 设置）、聊天工具栏开关、移动端 Overview 浮窗、应用内备份与还原、以及 ConnectRPC/WebSocket 切后台流恢复（`ws-resume`）。
+  * 插件市场与逆向工具：内置 **Smart Android Marketplace**（含 `Built for Android` 分区与官方插件 OAuth 登录）、PDF.js 渲染、以及 **Craft Anything（302 个 Rust MCP 工具）+ 原生 Android ARM64 Ghidra 12.1.4**（`decompile`/`sleigh` + `craft-ghidra-setup`）。
+* **系统集成与工具：**
+  * 通用提权支持：兼容 **Sui（Magisk/KernelSU/APatch）**、官方 **Shizuku** 及 Shizuku 分支（`rish_agy.dex` + `ShizukuProvider`）。
+  * **SAF `DocumentsProvider`：** 支持外部文件管理器或编辑器免 Root 访问应用内项目目录（已排除凭证与内部运行文件）。
+  * **USB-C OTG 桥接（`127.0.0.1:45159`）：** 免 Root 通过 USB-C OTG 进行 ADB / Fastboot / 串口通信。
+  * **电源管理与应用内更新：** 按需唤醒锁、通知栏停止按钮、后台空闲自动停止；应用内检查 GitHub Releases 更新（自动区分标准版与地区绕过版），支持通过 Shizuku 静默安装或系统安装器更新。
 
 ---
 
 ### 快速开始
 
-1. **下载 APK**（前往 [Releases](https://github.com/YESUBLunlock/antigravity-android/releases)）：
-   * `antigravity.apk` — 标准发行版（保留 Google 原始账号校验）。
-   * `antigravity-region-bypass.apk` — 地区限制绕过版（绕过账号资格校验）。
-2. **授予存储权限**（`所有文件访问权限`）。*（可选：启用 Shizuku 以获得 ADB 权限）*。
-3. **安装常用运行时**（在内置终端或通过 Agent 执行）：
+1. **下载 APK**（前往 [Releases](https://github.com/YESUBLunlock/antigravity-android-new/releases)）：
+   * `antigravity.apk` — 标准版（保留 Google 原始账号与地区校验）。
+   * `antigravity-region-bypass.apk` — 地区限制绕过版（包含账号资格与语音开关补丁）。
+2. **授予权限：** 授予存储访问权限（`所有文件访问权限`）；如需使用语音对话，授予麦克风权限。*（可选：启动 Shizuku 或 Sui 以获得 ADB 权限）*。
+3. **安装常用工具**（在终端或通过 Agent 执行）：
    ```bash
    pkg update && pkg install git python nodejs
+   # 如需 Ghidra 12.1.4 无头反编译环境：
+   craft-ghidra-setup
    ```
 
 ---
 
-### 构建与测试
+### 本地构建与验证
+
+依赖工具：`aapt`、`javac`/`java`（JDK 17 或 21，Android 环境下自动检测 `$PREFIX/lib/jvm`）、`zipalign`、`apksigner`、`zip`、`unzip`、`python3`、`gzip`、`file`、`sha256sum`。
 
 ```bash
-# 构建标准发行版 APK (dist/antigravity.apk):
+# 1. 构建标准版 APK (dist/antigravity.apk)
 bash build.sh
 
-# 构建地区限制绕过版 APK (dist/antigravity-region-bypass.apk):
+# 2. 构建地区限制绕过版 APK (dist/antigravity-region-bypass.apk)
 bash build.sh --region-bypass
 
-# 运行全部 6 个模块的测试套件:
-bash test_all_modules.sh
+# 3. 构建开发版 APK (com.agy.dev, 端口 45158 -> dist/antigravity-dev.apk)
+bash build.sh --dev
+
+# 4. 仅校验补丁与 bus 自检
+bash build.sh --dry-run
+bash bus/selftest
 ```
+
+默认使用 `tools/debug.keystore` 签名（也可通过 `~/.keys/signing.env` 或环境变量 `KEYSTORE` 指定自定义密钥）。
 
 ---
 
 ### 仓库结构
 
 ```text
-antigravity/
-├── config/             # 应用常量、环境路径与 Agent 全局规则
-├── modules/            # 解耦的核心模块 (v2.4+)
-│   ├── core/           # 二进制解包、glibc 加载器、shim 与 SHA-256 清单
-│   ├── patches/        # 二进制补丁引擎（系统调用替换、resolv、SIGILL、沙盒禁用）
-│   ├── io/             # 高性能 I/O 总线：事件代理、FIFO 管道与 Socket
-│   ├── env/            # 路径解析器、诊断工具、Flight Recorder 日志与 CLI
-│   ├── builder/        # 无 Gradle APK 构建器（javac、D8、aapt、zipalign、apksigner）
-│   └── runner/         # 独立运行时装配、端口探测与 E2E 端到端测试
-├── app/                # Android 宿主应用（原生启动页、WebView、系统桥接）
-├── web/                # 轻量 Android WebView shim（Hub UI 由 Core 2.41.1 原生直出）
-├── env/                # Bionic 用户空间、Termux 覆盖层、pkg 包管理器与 liblse_compat
-├── docs/assets/        # 截图、横幅与架构图
-├── build.sh            # 根目录 APK 构建脚本
-└── test_all_modules.sh # 全部 6 个模块的测试入口
+antigravity-android-new/
+├── app/                     # Android 宿主应用（WebView、OAuth、备份、OTA、USB OTG、SAF、Sui/Shizuku、电源控制）
+├── build/                   # 无 Gradle APK 构建脚本（phases 00–09b、gen_android_config.py）
+├── bus/                     # 模块化运行时环境总线与自检脚本
+├── config/                  # 应用配置（app.env、paths.env、tools.env）
+├── core/                    # 上游 ARM64 language_server 压缩包、glibc 库、liblse_compat.so、工具脚本与初始化配置
+├── docs/                    # 架构、构建、补丁、SAF、总线文档及界面截图
+├── env/                     # Bionic 工具链、Rust agy-box 源码与二进制、libagy-go-dns、pkg 与 bootstrap
+├── patches/                 # AArch64 二进制补丁流水线（seccomp、userns、sandbox、resolv、sigill、failfast、gates）
+├── plugins/craft-anything/  # Craft Anything Rust MCP 服务与 Android ARM64 Ghidra 12.1.4 二进制
+├── skills/                  # Android 环境规则技能文档
+├── tools/                   # android.jar、r8.jar 与默认签名密钥
+├── web/                     # WebView 界面包、patch_main.py、16 语种 i18n、PDF.js、市场目录与前端补丁
+├── build.sh                 # 根目录构建入口
+├── LICENSE                  # 开源与非商业署名许可协议
+└── NOTICE                   # 归属与第三方组件声明
 ```
-
-> [!TIP]
-> `modules/`、`app/`、`web/` 与 `env/` 下的每个子模块均包含独立的 `README.md`，提供更深入的技术文档。
 
 ---
 
 ### 来源与致谢
 
-* **Android 移植项目源头：** 本仓库基于 [werdio325-png/antigravity-android](https://github.com/werdio325-png/antigravity-android) 进行二次移植与维护，保留其原有 Apache 2.0 开源许可及原作者架构设计，并适配更新至上游最新核心与 Android 稳定性修复。
-* **上游核心来源：** 内嵌运行的核心二进制文件源自 Google 官方发布的 Linux ARM64 版 [Google Antigravity](https://antigravity.google)（`2.41.1`）。
+本项目为社区二次整合与维护版本，保留原有许可及完整署名声明（详见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)）：
+
+* **基础 Android 宿主架构：** 源自 [werdio325-png/antigravity-android](https://github.com/werdio325-png/antigravity-android)（Apache License 2.0）。
+* **v2.29.0 – v2.41.1 扩展功能与工程实现：** 源自 **[Yhoanes](https://github.com/Yhoanes)** 的 [Yhoanes/antigravity-android](https://github.com/Yhoanes/antigravity-android)（包括 Rust `agy-box`、Smart Android Marketplace、Craft Anything + ARM64 Ghidra 12.1.4、实时语音、USB-C OTG 桥接、多语言 i18n、备份还原、SAF `DocumentsProvider`、Sui/Shizuku 通用桥接、OTA 更新框架及底层兼容补丁，遵循其非商业与强制署名许可条款）。
+* **上游核心二进制：** 内嵌的 Linux ARM64 `language_server` 源自 Google 官方发布的 [Google Antigravity](https://antigravity.google)（`2.41.1`）。
+* **第三方组件：** PDF.js（Mozilla Foundation，Apache License 2.0）。
 
 ---
 
-### 免责声明
+### 免责声明与许可说明
 
 > [!IMPORTANT]
-> * **非官方项目：** 本项目为社区开源移植版本，与 Google LLC 或 Antigravity 官方团队无任何关联、背书或从属关系。
-> * **使用风险自负：** 本项目按“原样”（AS-IS）提供，不附带任何明示或暗示的担保。对于因使用本软件或修改版客户端（包括但不限于 `antigravity-region-bypass.apk`）而导致的账号受限、数据丢失或设备异常，开发者与贡献者不承担任何责任。
-> * **合规义务：** 请仅在学习、研究及合法授权的场景下使用本项目，并严格遵守 Google Antigravity 服务条款及所在国家/地区的法律法规。如上游或权利方认为本项目存在任何合规或侵权问题，请提交 Issue 联系处理。
-
----
-
-<div align="center">
-  <sub>基于 <a href="LICENSE">Apache 2.0 协议</a> 开源</sub>
-</div>
+> * **非官方项目：** 本项目为社区开源整合版本，与 Google LLC 或 Antigravity 官方团队无任何关联、背书或从属关系。
+> * **非商业用途与署名要求：** 本仓库包含源自 [Yhoanes/antigravity-android](https://github.com/Yhoanes/antigravity-android) 的代码与资源，受 [LICENSE](LICENSE) 第一部分约束：**仅限个人、学习、研究及非商业用途**，禁止任何形式的商业销售、付费分发或移除原作者署名；再分发时必须保留 `LICENSE` 与 `NOTICE` 文件及原作者链接。源自 `werdio325-png/antigravity-android` 的基础部分继续适用 Apache License 2.0（见 `LICENSE` 第二部分）。
+> * **风险自负：** 本软件按“原样”（AS-IS）提供，不作任何明示或暗示的担保。因使用本软件或修改版构建（包括 `antigravity-region-bypass.apk`）产生的账号限制、数据损失或设备问题，由使用者自行承担责任。请遵守 Google Antigravity 服务条款及当地法律法规。

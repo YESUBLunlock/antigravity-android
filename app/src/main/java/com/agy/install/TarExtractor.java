@@ -1,7 +1,7 @@
 package com.agy.install;
 
-import android.system.ErrnoException;
 import android.system.Os;
+import android.util.Log;
 
 import com.agy.util.FileModeUtil;
 import com.agy.util.PathSafety;
@@ -9,15 +9,18 @@ import com.agy.util.PathSafety;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
-import java.util.regex.Matcher;
 import java.util.zip.GZIPInputStream;
 
-/** Pure-Java tar fallback with path-checked regular files, directories and symlinks. */
+/**
+ * Pure-Java tar extractor supporting USTAR, PAX extended headers ('x'/'g'),
+ * GNU long names/links ('L'/'K'), symbolic links ('2'), and hard links ('1').
+ */
 public final class TarExtractor {
 
     private static final String TAG = "TarExtractor";
@@ -25,17 +28,22 @@ public final class TarExtractor {
     private TarExtractor() {
     }
 
-    public static int untarGz(InputStream raw, File dest) throws IOException {
+    public static void untarGz(InputStream raw, File dest) throws IOException {
         try (InputStream in = new GZIPInputStream(new BufferedInputStream(raw, 1 << 16), 1 << 16)) {
-            return untar(in, dest);
+            untar(in, dest);
         }
     }
 
-    /** @return number of symlinks materialized from the archive. */
-    public static int untar(InputStream in, File dest) throws IOException {
+    public static void untar(InputStream in, File dest) throws IOException {
         byte[] header = new byte[512];
         String pendingName = null;
-        int links = 0;
+        String pendingLink = null;
+        String paxPath = null;
+        String paxLinkPath = null;
+        Long paxSize = null;
+        String globalPaxPath = null;
+        String globalPaxLinkPath = null;
+
         while (TarHeader.readBlock(in, header)) {
             if (TarHeader.isZeroBlock(header)) {
                 break;
@@ -50,110 +58,225 @@ public final class TarExtractor {
                 type = '0';
             }
             if (type == 'L') {
-                pendingName = new String(readEntry(in, size), StandardCharsets.UTF_8).trim();
+                pendingName = stripTrailingNullsAndNewlines(
+                        new String(readEntry(in, size), StandardCharsets.UTF_8));
                 continue;
             }
-            if (type == 'K' || type == 'x' || type == 'g') {
-                skipEntry(in, size);
+            if (type == 'K') {
+                pendingLink = stripTrailingNullsAndNewlines(
+                        new String(readEntry(in, size), StandardCharsets.UTF_8));
                 continue;
             }
-            if (pendingName != null) {
+            if (type == 'x' || type == 'g') {
+                byte[] paxBytes = readEntry(in, size);
+                PaxFields parsed = parsePaxExtendedHeader(paxBytes);
+                if (type == 'g') {
+                    if (parsed.path != null) globalPaxPath = parsed.path;
+                    if (parsed.linkPath != null) globalPaxLinkPath = parsed.linkPath;
+                } else {
+                    if (parsed.path != null) paxPath = parsed.path;
+                    if (parsed.linkPath != null) paxLinkPath = parsed.linkPath;
+                    if (parsed.size != null) paxSize = parsed.size;
+                }
+                continue;
+            }
+
+            if (paxSize != null) {
+                size = paxSize;
+                paxSize = null;
+            }
+
+            if (paxPath != null) {
+                name = paxPath;
+                paxPath = null;
+            } else if (pendingName != null) {
                 name = pendingName;
                 pendingName = null;
-            }
-            if (dirPrefix != null && !dirPrefix.isEmpty()) {
+            } else if (globalPaxPath != null) {
+                name = globalPaxPath;
+            } else if (dirPrefix != null && !dirPrefix.isEmpty()) {
                 name = dirPrefix + "/" + name;
             }
-            name = TarPath.normalize(name);
-            if (name == null) {
-                throw new IOException("unsafe tar entry path");
+
+            if (paxLinkPath != null) {
+                link = paxLinkPath;
+                paxLinkPath = null;
+            } else if (pendingLink != null) {
+                link = pendingLink;
+                pendingLink = null;
+            } else if (globalPaxLinkPath != null) {
+                link = globalPaxLinkPath;
             }
-            if (name.isEmpty()) {
+
+            name = TarPath.normalize(name);
+            if (name == null || name.isEmpty()) {
                 skipEntry(in, size);
                 continue;
             }
             File out = new File(dest, name);
-            ensureParentInside(dest, out);
-
+            if (!PathSafety.isInside(dest, out)) {
+                skipEntry(in, size);
+                continue;
+            }
             if (type == '5') {
                 skipEntry(in, size);
-                removeConflictingLeaf(out, true);
-                if (!out.isDirectory() && !out.mkdirs() && !out.isDirectory()) {
-                    throw new IOException("cannot create dir " + out);
-                }
+                ensureDirectory(out);
                 FileModeUtil.applyMode(out, mode);
             } else if (type == '0') {
-                removeConflictingLeaf(out, false);
-                writeFile(in, out, size, dest);
+                writeFile(in, out, size);
                 FileModeUtil.applyMode(out, mode);
             } else if (type == '2') {
                 skipEntry(in, size);
-                validateLinkTarget(dest, out, link);
-                removeConflictingLeaf(out, false);
-                try {
-                    Os.symlink(link, out.getAbsolutePath());
-                } catch (ErrnoException e) {
-                    throw new IOException("cannot create symlink " + out + " -> " + link, e);
-                }
-                links++;
+                createSymlink(out, link);
+            } else if (type == '1') {
+                skipEntry(in, size);
+                createHardlinkOrCopy(dest, out, link);
             } else {
                 skipEntry(in, size);
-                throw new IOException("unsupported tar entry type " + (char) type + " at " + name);
+                Log.w(TAG, "skipped unsupported tar entry " + (char) type + " " + name);
             }
         }
-        return links;
     }
 
-    private static void validateLinkTarget(File dest, File linkFile, String target) throws IOException {
-        if (target == null || target.isEmpty() || target.indexOf('\0') >= 0) {
-            throw new IOException("empty/invalid tar symlink target at " + linkFile);
-        }
-        if (target.startsWith("/")) {
-            Matcher matcher = EnvPaths.TERMUX_ANY_PREFIX.matcher(target);
-            if (!matcher.lookingAt()) {
-                throw new IOException("absolute tar symlink escapes env prefix: " + target);
+    private static final class PaxFields {
+        String path;
+        String linkPath;
+        Long size;
+    }
+
+    private static PaxFields parsePaxExtendedHeader(byte[] data) {
+        PaxFields out = new PaxFields();
+        int idx = 0;
+        int n = data.length;
+        while (idx < n) {
+            int sp = idx;
+            while (sp < n && data[sp] >= '0' && data[sp] <= '9') {
+                sp++;
             }
-            return;
-        }
-        File resolved = new File(linkFile.getParentFile(), target);
-        if (!PathSafety.isInside(dest, resolved)) {
-            throw new IOException("tar symlink escapes env prefix: " + linkFile + " -> " + target);
-        }
-    }
-
-    private static void ensureParentInside(File dest, File out) throws IOException {
-        File parent = out.getParentFile();
-        if (parent != null && !PathSafety.isInside(dest, parent)) {
-            throw new IOException("tar entry parent escapes env prefix: " + out);
-        }
-        if (parent != null && !parent.isDirectory() && !parent.mkdirs() && !parent.isDirectory()) {
-            throw new IOException("cannot create parent " + parent);
-        }
-    }
-
-    private static void removeConflictingLeaf(File out, boolean allowDirectory) throws IOException {
-        if (TextFileDetector.isSymlink(out)) {
+            if (sp == idx || sp >= n || data[sp] != ' ') {
+                break;
+            }
+            int recLen;
             try {
-                Os.remove(out.getAbsolutePath());
-            } catch (ErrnoException e) {
-                throw new IOException("cannot replace tar symlink " + out, e);
+                recLen = Integer.parseInt(new String(data, idx, sp - idx, StandardCharsets.US_ASCII));
+            } catch (NumberFormatException e) {
+                break;
             }
+            if (recLen <= (sp - idx + 1) || idx + recLen > n) {
+                break;
+            }
+            int contentStart = sp + 1;
+            int contentEnd = idx + recLen;
+            if (contentEnd > contentStart && data[contentEnd - 1] == '\n') {
+                contentEnd--;
+            }
+            int eq = contentStart;
+            while (eq < contentEnd && data[eq] != '=') {
+                eq++;
+            }
+            if (eq < contentEnd) {
+                String key = new String(data, contentStart, eq - contentStart, StandardCharsets.UTF_8);
+                String val = new String(data, eq + 1, contentEnd - (eq + 1), StandardCharsets.UTF_8);
+                if ("path".equals(key)) {
+                    out.path = val;
+                } else if ("linkpath".equals(key)) {
+                    out.linkPath = val;
+                } else if ("size".equals(key)) {
+                    try {
+                        out.size = Long.parseLong(val.trim());
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+            }
+            idx += recLen;
+        }
+        return out;
+    }
+
+    private static String stripTrailingNullsAndNewlines(String s) {
+        int end = s.length();
+        while (end > 0) {
+            char c = s.charAt(end - 1);
+            if (c == '\0' || c == '\n' || c == '\r') {
+                end--;
+            } else {
+                break;
+            }
+        }
+        return s.substring(0, end);
+    }
+
+    private static void ensureDirectory(File dir) throws IOException {
+        if (TextFileDetector.isSymlink(dir) || dir.isFile()) {
+            unlinkPath(dir);
+        }
+        if (!dir.isDirectory() && !dir.mkdirs() && !dir.isDirectory()) {
+            throw new IOException("cannot create dir " + dir);
+        }
+    }
+
+    private static void unlinkPath(File target) {
+        try {
+            Os.remove(target.getAbsolutePath());
+            return;
+        } catch (Throwable ignored) {
+        }
+        if (target.isDirectory() && !TextFileDetector.isSymlink(target)) {
+            File[] kids = target.listFiles();
+            if (kids != null) {
+                for (File k : kids) {
+                    unlinkPath(k);
+                }
+            }
+        }
+        target.delete();
+    }
+
+    private static void createSymlink(File out, String linkTarget) throws IOException {
+        if (linkTarget == null || linkTarget.isEmpty()) {
             return;
         }
-        if (!out.exists()) {
+        File parent = out.getParentFile();
+        if (parent != null) {
+            ensureDirectory(parent);
+        }
+        unlinkPath(out);
+        try {
+            Os.symlink(linkTarget, out.getAbsolutePath());
+        } catch (Exception e) {
+            throw new IOException("cannot create symlink " + out + " -> " + linkTarget + ": " + e, e);
+        }
+    }
+
+    private static void createHardlinkOrCopy(File destRoot, File out, String linkTarget) throws IOException {
+        if (linkTarget == null || linkTarget.isEmpty()) {
             return;
         }
-        if (out.isDirectory()) {
-            if (allowDirectory) {
-                return;
-            }
-            if (!out.delete()) {
-                throw new IOException("cannot replace non-empty tar directory " + out);
-            }
+        String normTarget = TarPath.normalize(linkTarget);
+        if (normTarget == null || normTarget.isEmpty()) {
             return;
         }
-        if (!out.delete()) {
-            throw new IOException("cannot replace tar file " + out);
+        File src = new File(destRoot, normTarget);
+        if (!PathSafety.isInside(destRoot, src) || !src.exists()) {
+            return;
+        }
+        File parent = out.getParentFile();
+        if (parent != null) {
+            ensureDirectory(parent);
+        }
+        unlinkPath(out);
+        try {
+            Os.link(src.getAbsolutePath(), out.getAbsolutePath());
+            return;
+        } catch (Throwable ignored) {
+        }
+        try (InputStream fis = new FileInputStream(src);
+             OutputStream fos = new FileOutputStream(out)) {
+            byte[] buf = new byte[32 * 1024];
+            int n;
+            while ((n = fis.read(buf)) != -1) {
+                fos.write(buf, 0, n);
+            }
         }
     }
 
@@ -172,8 +295,12 @@ public final class TarExtractor {
         skipPadding(in, size);
     }
 
-    private static void writeFile(InputStream in, File out, long size, File dest) throws IOException {
-        ensureParentInside(dest, out);
+    private static void writeFile(InputStream in, File out, long size) throws IOException {
+        File parent = out.getParentFile();
+        if (parent != null) {
+            ensureDirectory(parent);
+        }
+        unlinkPath(out);
         try (OutputStream os = new FileOutputStream(out)) {
             copy(in, os, size);
         }
@@ -181,9 +308,6 @@ public final class TarExtractor {
     }
 
     private static void copy(InputStream in, OutputStream out, long size) throws IOException {
-        if (size < 0) {
-            throw new IOException("negative tar entry size: " + size);
-        }
         byte[] buffer = new byte[64 * 1024];
         long remaining = size;
         while (remaining > 0) {

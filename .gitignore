@@ -1,35 +1,53 @@
-# Build directories and outputs
-build/
-dist/
-cache/
-*.apk
-*.dex
-*.class
-
-# Archives and binaries
-*.tar
-*.tar.gz
-*.tar.xz
-*.bin
-*.idsig
-!modules/core/pristine/language_server.tar.gz
-web.old_backup/
-env/dist/
+# Build artifacts
+build/*
+!build/lib/
+!build/phases/
+!build/tools/
+dist/*
+!dist/.gitkeep
+app/gen/
+web/generated/
+core/language_server
+!core/language_server.tar.gz
 
 # Python cache
 __pycache__/
 *.py[cod]
 *$py.class
+.pytest_cache/
 
-# Temporary and log files
+# Shell Bus runtime state
+bus/run/
+bus/elements/
+
+# Logs and debug output
 *.log
 *.tmp
-temp/
-standalone_runtime/
 
-# IDE and OS
+# Operating System files
 .DS_Store
-*.swp
-*~
-.idea/
-.vscode/
+Thumbs.db
+
+# Sensitive credentials & keystores (NEVER commit private release signing keys)
+*.keystore
+!tools/debug.keystore
+*.jks
+*.p12
+*.pfx
+*.pk8
+*.pem
+!app/src/main/res/raw/agy_core_cert.pem
+!env/overlay/etc/tls/cert.pem
+*.idsig
+signing.env
+*.key
+*-token
+jetski-standalone-oauth-token
+
+# Local build tools
+tools/*.exe
+tools/uber-apk-signer.jar
+
+# Scratch temporary work
+scratch/
+env/rust/agy-box/target/

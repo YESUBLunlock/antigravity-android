@@ -31,11 +31,9 @@ public final class EngineConfigJson {
             JSONObject o = new JSONObject();
             o.put("productName", "antigravity-app");
             o.put("csrfToken", engine.getCsrfToken());
-            o.put("appVersion", RuntimeConfig.APP_VERSION_NAME);
-            o.put("appVersionCode", RuntimeConfig.APP_VERSION_CODE);
-            o.put("coreVersion", RuntimeConfig.CORE_VERSION);
-            o.put("releaseChannel", RuntimeConfig.DEBUG ? "dev" : "stable");
-            o.put("devMode", RuntimeConfig.DEBUG);
+            o.put("appVersion", RuntimeConfig.CORE_VERSION);
+            o.put("releaseChannel", "stable");
+            o.put("devMode", false);
             o.put("enginePort", runtime.getHttpsPort());
             o.put("engineBaseUrl", engine.getBaseUrl());
             o.put("filesDir", appContext.getFilesDir().getAbsolutePath());
@@ -45,6 +43,11 @@ public final class EngineConfigJson {
             o.put("appDataDir", runtime.getAppDataDir().getAbsolutePath());
             o.put("shizukuAvailable", shizuku.isAvailable());
             o.put("theme", theme.getTheme());
+            String resolvedLang = com.agy.i18n.AppLanguageManager.resolveLanguage(appContext);
+            String upstreamLocale = "zh-cn".equals(resolvedLang) ? "zh-CN"
+                    : ("zh-tw".equals(resolvedLang) ? "zh-TW"
+                    : ("es".equals(resolvedLang) || "ru".equals(resolvedLang) ? resolvedLang : "en"));
+            o.put("locale", upstreamLocale);
             return o.toString();
         } catch (Exception e) {
             return "{}";

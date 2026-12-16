@@ -80,7 +80,15 @@ public final class SplashController {
         setVisible();
         if (mode != MODE_TRANSIENT) {
             mode = MODE_TRANSIENT;
-            SplashOverlayHtml.show(view, "Restarting Antigravity", message,
+            String title = com.agy.i18n.AppLanguageManager.tr(
+                    context,
+                    "Restarting Antigravity",
+                    "Reiniciando Antigravity",
+                    "جارٍ إعادة تشغيل Antigravity",
+                    "正在重启 Antigravity",
+                    "正在重新啟動 Antigravity",
+                    "Перезапуск Antigravity");
+            SplashOverlayHtml.show(view, title, message,
                     foreground(), background(), false);
         }
     }
@@ -94,7 +102,15 @@ public final class SplashController {
         mode = MODE_ERROR;
         setVisible();
         SplashRetryBridge.bind(view, context, retryListener);
-        SplashOverlayHtml.show(view, "Antigravity failed to start", message,
+        String title = com.agy.i18n.AppLanguageManager.tr(
+                context,
+                "Antigravity failed to start",
+                "Antigravity no pudo iniciar",
+                "تعذّر بدء تشغيل Antigravity",
+                "Antigravity 启动失败",
+                "Antigravity 啟動失敗",
+                "Не удалось запустить Antigravity");
+        SplashOverlayHtml.show(view, title, message,
                 foreground(), background(), retryListener != null);
     }
 
@@ -105,6 +121,7 @@ public final class SplashController {
 
     public void setVisible() {
         dismissed = false;
+        view.animate().cancel();
         view.setAlpha(1f);
         if (view.getVisibility() != View.VISIBLE) {
             view.setVisibility(View.VISIBLE);
@@ -127,11 +144,6 @@ public final class SplashController {
                     @Override
                     public void run() {
                         view.setVisibility(View.GONE);
-                        try {
-                            view.stopLoading();
-                            view.loadUrl("about:blank");
-                        } catch (Exception ignored) {
-                        }
                     }
                 })
                 .start();

@@ -5,10 +5,8 @@ import android.system.Os;
 import android.util.Log;
 
 import java.io.File;
-import java.util.UUID;
-import java.util.regex.Matcher;
 
-/** Repoints absolute Android-private symlinks at the active app prefix. */
+/** Repoints absolute symlinks that point into the Termux prefix at our prefix. */
 public final class TermuxSymlinkFixer {
 
     private static final String TAG = "TermuxSymlinkFixer";
@@ -16,20 +14,14 @@ public final class TermuxSymlinkFixer {
     private TermuxSymlinkFixer() {
     }
 
-    public static int fix(File prefix) {
-        return fix(prefix, prefix.getAbsolutePath());
-    }
-
-    /** Rewrites links in a staging tree to the final (stable) prefix path. */
-    public static int fix(File root, String targetPrefix) {
-        int fixed = fixIn(root, targetPrefix);
+    public static void fix(File prefix) {
+        int fixed = fixIn(prefix, prefix.getAbsolutePath());
         if (fixed > 0) {
-            Log.i(TAG, "repointed " + fixed + " Android-prefix symlink(s) -> " + targetPrefix);
+            Log.i(TAG, "repointed " + fixed + " termux symlink(s) -> " + prefix.getAbsolutePath());
         }
-        return fixed;
     }
 
-    private static int fixIn(File dir, String targetPrefix) {
+    private static int fixIn(File dir, String newPrefix) {
         File[] children = dir.listFiles();
         if (children == null) {
             return 0;
@@ -44,33 +36,26 @@ public final class TermuxSymlinkFixer {
                     Log.w(TAG, "readlink failed " + child + ": " + e);
                     continue;
                 }
-                if (target == null) {
+                if (target == null || !target.startsWith(EnvPaths.TERMUX_PREFIX)) {
                     continue;
                 }
-                Matcher matcher = EnvPaths.TERMUX_ANY_PREFIX.matcher(target);
-                if (!matcher.lookingAt()) {
-                    continue;
-                }
-                String suffix = target.substring(matcher.end());
+                String suffix = target.substring(EnvPaths.TERMUX_PREFIX.length());
                 if (!suffix.isEmpty() && !suffix.startsWith("/")) {
                     continue;
                 }
-                String newTarget = targetPrefix + suffix;
-                File temporary = new File(child.getParentFile(),
-                        child.getName() + ".agy-link-" + UUID.randomUUID());
+                String newTarget = newPrefix + suffix;
                 try {
-                    Os.symlink(newTarget, temporary.getAbsolutePath());
-                    Os.rename(temporary.getAbsolutePath(), child.getAbsolutePath());
+                    if (!child.delete()) {
+                        Log.w(TAG, "cannot delete symlink " + child);
+                        continue;
+                    }
+                    Os.symlink(newTarget, child.getAbsolutePath());
                     fixed++;
                 } catch (Exception e) {
-                    try {
-                        Os.remove(temporary.getAbsolutePath());
-                    } catch (ErrnoException ignored) {
-                    }
                     Log.w(TAG, "cannot repoint symlink " + child + ": " + e);
                 }
             } else if (child.isDirectory()) {
-                fixed += fixIn(child, targetPrefix);
+                fixed += fixIn(child, newPrefix);
             }
         }
         return fixed;

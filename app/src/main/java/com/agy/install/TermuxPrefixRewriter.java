@@ -24,17 +24,13 @@ public final class TermuxPrefixRewriter {
     }
 
     public static void rewrite(File prefix) {
-        rewrite(prefix, prefix.getAbsolutePath());
-    }
-
-    /** Rewrites a staging tree while emitting paths for its eventual install location. */
-    public static void rewrite(File root, String targetPrefix) {
+        String newPrefix = prefix.getAbsolutePath();
         int rewritten = 0;
         for (String dir : EnvPaths.SCRIPT_DIRS) {
-            rewritten += rewriteIn(new File(root, dir), targetPrefix);
+            rewritten += rewriteIn(new File(prefix, dir), newPrefix);
         }
         if (rewritten > 0) {
-            Log.i(TAG, "rewrote termux paths in " + rewritten + " file(s) -> " + targetPrefix);
+            Log.i(TAG, "rewrote termux paths in " + rewritten + " file(s) -> " + newPrefix);
         }
     }
 

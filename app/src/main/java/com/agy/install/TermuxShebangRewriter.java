@@ -22,17 +22,13 @@ public final class TermuxShebangRewriter {
     }
 
     public static void rewrite(File prefix) {
-        rewrite(prefix, prefix.getAbsolutePath());
-    }
-
-    /** Rewrites a staging tree while emitting shebangs for its eventual install location. */
-    public static void rewrite(File root, String targetPrefix) {
+        String newPrefix = prefix.getAbsolutePath();
         int rewritten = 0;
         for (String dir : EnvPaths.SCRIPT_DIRS) {
-            rewritten += rewriteIn(new File(root, dir), targetPrefix);
+            rewritten += rewriteIn(new File(prefix, dir), newPrefix);
         }
         if (rewritten > 0) {
-            Log.i(TAG, "rewrote " + rewritten + " termux shebang(s) -> " + targetPrefix);
+            Log.i(TAG, "rewrote " + rewritten + " termux shebang(s) -> " + newPrefix);
         }
     }
 
@@ -85,9 +81,12 @@ public final class TermuxShebangRewriter {
         if (firstLine.endsWith("\r")) {
             firstLine = firstLine.substring(0, firstLine.length() - 1);
         }
-        boolean isTermux = EnvPaths.TERMUX_SHEBANG.matcher(firstLine).matches();
-        boolean isEnv = EnvPaths.ENV_SHEBANG.matcher(firstLine).matches();
-        if (!isTermux && !isEnv) {
+        Matcher matcher = EnvPaths.TERMUX_SHEBANG.matcher(firstLine);
+        if (!matcher.matches()) {
+            return false;
+        }
+        String rewritten = "#!" + newPrefix + matcher.group(2);
+        if (rewritten.equals(firstLine)) {
             return false;
         }
         byte[] full;
@@ -97,16 +96,11 @@ public final class TermuxShebangRewriter {
             Log.w(TAG, "cannot read " + file + ": " + e);
             return false;
         }
+        // A few scripts carry a second termux shebang in their body (e.g. gzexe
+        // line 147), so rewrite every matching line, not only the first.
         String content = new String(full, StandardCharsets.ISO_8859_1);
-        String replaced = content;
-        if (isTermux) {
-            replaced = EnvPaths.TERMUX_SHEBANG_LINES.matcher(replaced)
-                    .replaceAll("#!" + Matcher.quoteReplacement(newPrefix) + "$2");
-        }
-        if (isEnv || EnvPaths.ENV_SHEBANG_LINES.matcher(replaced).find()) {
-            replaced = EnvPaths.ENV_SHEBANG_LINES.matcher(replaced)
-                    .replaceAll("#!" + Matcher.quoteReplacement(newPrefix) + "/bin/$1$2");
-        }
+        String replaced = EnvPaths.TERMUX_SHEBANG_LINES.matcher(content)
+                .replaceAll("#!" + Matcher.quoteReplacement(newPrefix) + "$2");
         if (replaced.equals(content)) {
             return false;
         }

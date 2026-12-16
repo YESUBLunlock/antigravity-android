@@ -4,6 +4,8 @@ import android.system.ErrnoException;
 import android.system.Os;
 import android.util.Log;
 
+import com.agy.install.ChmodRunner;
+
 import java.io.File;
 
 /** Applies unix modes/exec bits to extracted runtime files. */
@@ -14,7 +16,22 @@ public final class FileModeUtil {
     private FileModeUtil() {
     }
 
-    /** RuntimeManager semantics: readable + executable, no chmod syscall. */
+    /** Enforce read-only (0444) permissions (required by Android 14+ ART for .dex/.jar files). */
+    public static void setReadOnly(File file) {
+        if (file == null || !file.exists()) {
+            return;
+        }
+        try {
+            Os.chmod(file.getAbsolutePath(), 0444);
+        } catch (ErrnoException ignored) {
+            ChmodRunner.rawChmod(file, "444");
+        }
+        file.setWritable(false, false);
+        file.setExecutable(false, false);
+        file.setReadable(true, false);
+    }
+
+    /** RuntimeManager semantics: readable + executable (read-only 0444 for .dex/.jar/.apk). */
     public static void recursiveSetReadableExecutable(File dir) {
         File[] files = dir.listFiles();
         if (files == null) {
@@ -24,6 +41,11 @@ public final class FileModeUtil {
         for (File file : files) {
             if (file.isDirectory()) {
                 recursiveSetReadableExecutable(file);
+                continue;
+            }
+            String lower = file.getName().toLowerCase(java.util.Locale.ROOT);
+            if (lower.endsWith(".dex") || lower.endsWith(".jar") || lower.endsWith(".apk")) {
+                setReadOnly(file);
                 continue;
             }
             file.setReadable(true, false);
@@ -38,11 +60,7 @@ public final class FileModeUtil {
         if (file == null || !file.exists()) {
             return;
         }
-        try {
-            Os.chmod(file.getAbsolutePath(), 0755);
-        } catch (ErrnoException e) {
-            Log.w(TAG, "chmod failed " + file + ": " + e);
-        }
+        ChmodRunner.rawChmod(file, "755");
         file.setReadable(true, false);
         if (!file.setExecutable(true, false)) {
             Log.w(TAG, "setExecutable failed: " + file);
@@ -65,11 +83,6 @@ public final class FileModeUtil {
     }
 
     public static void applyMode(File file, long mode) {
-        try {
-            Os.chmod(file.getAbsolutePath(), (int) (mode & 0777L));
-        } catch (ErrnoException e) {
-            Log.w(TAG, "chmod failed " + file + ": " + e);
-        }
         boolean readable = (mode & 0400L) != 0;
         boolean writable = (mode & 0200L) != 0;
         boolean executable = (mode & 0100L) != 0 || file.isDirectory();
@@ -81,9 +94,9 @@ public final class FileModeUtil {
     public static void copyPermissions(File src, File dst) {
         try {
             int mode = Os.stat(src.getAbsolutePath()).st_mode & 0777;
-            Os.chmod(dst.getAbsolutePath(), mode);
+            ChmodRunner.rawChmod(dst, Integer.toOctalString(mode));
         } catch (ErrnoException e) {
-            Log.w(TAG, "cannot stat/chmod mode between " + src + " and " + dst + ": " + e);
+            Log.w(TAG, "cannot stat mode of " + src + ": " + e);
         }
     }
 }

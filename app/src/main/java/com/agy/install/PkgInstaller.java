@@ -18,12 +18,7 @@ public final class PkgInstaller {
     }
 
     public static void install(AssetManager assets, File prefix) {
-        install(assets, prefix, prefix.getAbsolutePath());
-    }
-
-    /** Installs into a staging root while generating scripts for the stable prefix path. */
-    public static void install(AssetManager assets, File root, String targetPrefix) {
-        File libexec = new File(root, "libexec/pkg");
+        File libexec = new File(prefix, "libexec/pkg");
         if (!libexec.isDirectory() && !libexec.mkdirs() && !libexec.isDirectory()) {
             throw new IllegalStateException("cannot create " + libexec);
         }
@@ -33,7 +28,10 @@ public final class PkgInstaller {
             throw new IllegalStateException("required asset missing: " + EnvPaths.ASSET_PKG + "/pkg");
         }
         FileModeUtil.setExec(script);
-        writeWrapper(new File(root, "bin/pkg"), new File(targetPrefix));
+        writeWrapper(new File(prefix, "bin/pkg"), prefix);
+        writeWrapper(new File(prefix, "bin/apt"), prefix);
+        writeWrapper(new File(prefix, "bin/apt-get"), prefix);
+        writeWrapper(new File(prefix, "bin/apt-cache"), prefix);
     }
 
     private static void writeWrapper(File wrapper, File prefix) {
@@ -41,12 +39,18 @@ public final class PkgInstaller {
         if (bin != null && !bin.isDirectory() && !bin.mkdirs() && !bin.isDirectory()) {
             throw new IllegalStateException("cannot create " + bin);
         }
+        String box = new File(prefix, "bin/agy-box").getAbsolutePath();
         String bash = new File(prefix, "bin/bash").getAbsolutePath();
         String script = new File(prefix, "libexec/pkg/pkg").getAbsolutePath();
         StringBuilder sb = new StringBuilder();
-        sb.append('#').append('!').append(bash).append('\n');
+        sb.append("#!/system/bin/sh\n");
         sb.append("export PREFIX=").append(ShellQuote.quote(prefix.getAbsolutePath())).append('\n');
-        sb.append("exec ").append(ShellQuote.quote(script)).append(" \"$@\"").append('\n');
+        sb.append("if [ \"${AGY_DISABLE_RUST_BOX:-0}\" != \"1\" ] && [ -x ")
+                .append(ShellQuote.quote(box)).append(" ]; then\n");
+        sb.append("  exec ").append(ShellQuote.quote(box)).append(" pkg \"$@\"\n");
+        sb.append("fi\n");
+        sb.append("exec ").append(ShellQuote.quote(bash)).append(' ')
+                .append(ShellQuote.quote(script)).append(" \"$@\"\n");
         try (OutputStream out = new FileOutputStream(wrapper)) {
             out.write(sb.toString().getBytes(StandardCharsets.UTF_8));
         } catch (IOException e) {

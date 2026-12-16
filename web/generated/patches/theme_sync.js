@@ -39,10 +39,8 @@ function fromClassList() {
     var body = doc && doc.body;
     if (body && body.classList) {
       if (body.classList.contains('theme-light')) return 'light';
-      if (body.classList.contains('theme-dark') || body.classList.contains('dark-theme')) return 'dark';
+      if (body.classList.contains('theme-dark')) return 'dark';
     }
-    var cs = doc && doc.documentElement && doc.documentElement.style && doc.documentElement.style.colorScheme;
-    if (cs === 'light' || cs === 'dark') return cs;
   } catch (e) { /* ignore */ }
   return null;
 }
@@ -76,19 +74,8 @@ function notify() {
   state.last = theme;
   state.notifications++;
   try {
-    var isDark = (theme === 'dark');
-    document.documentElement.classList.toggle('dark', isDark);
-    document.documentElement.classList.toggle('light', !isDark);
-    document.documentElement.style.colorScheme = theme;
-  } catch (e) { /* ignore */ }
-  try {
     if (window.Android) {
       state.hasAndroid = true;
-      if (typeof window.Android.setThemeByUser === 'function') {
-        window.Android.setThemeByUser(theme);
-      } else if (typeof window.Android.setTheme === 'function') {
-        window.Android.setTheme(theme);
-      }
       if (typeof window.Android.onVisualThemeChanged === 'function') {
         window.Android.onVisualThemeChanged(theme);
       }
@@ -113,17 +100,6 @@ function install() {
       if (doc.body) {
         state.observer.observe(doc.body, {
           attributes: true, attributeFilter: ['class']
-        });
-      } else if (doc.addEventListener) {
-        doc.addEventListener('DOMContentLoaded', function () {
-          if (doc.body && state.observer) {
-            try {
-              state.observer.observe(doc.body, {
-                attributes: true, attributeFilter: ['class']
-              });
-            } catch (e) { /* ignore */ }
-            notify();
-          }
         });
       }
     } catch (e) { /* ignore */ }

@@ -23,12 +23,18 @@ src/core/config.js
 src/core/csrf.js
 src/core/endpoints.js
 src/core/fetch-rewrite.js
+src/core/ws-resume.js
+src/core/updater-bridge.js
+src/core/backup-bridge.js
+src/core/toolbar-prefs-bridge.js
+src/core/power-bridge.js
 src/core/public-api.js
 
 bundle iife patches/web_optimizations.js
 src/patches/web_optimizations/taps.js
 src/patches/web_optimizations/viewport.js
 src/patches/web_optimizations/gpu.js
+src/patches/web_optimizations/toolbar-prefs.js
 src/patches/web_optimizations/public-api.js
 
 bundle iife patches/touch_model_menu.js
@@ -49,6 +55,22 @@ src/patches/theme_sync/notify.js
 src/patches/theme_sync/install.js
 src/patches/theme_sync/public-api.js
 
+bundle iife patches/ui_i18n.js
+src/patches/ui_i18n/config.js
+src/patches/ui_i18n/dict-en.js
+src/patches/ui_i18n/dict-es.js
+src/patches/ui_i18n/dict-ar.js
+src/patches/ui_i18n/dict-zh-cn.js
+src/patches/ui_i18n/dict-zh-tw.js
+src/patches/ui_i18n/dict-ru.js
+src/patches/ui_i18n/patterns.js
+src/patches/ui_i18n/engine.js
+src/patches/ui_i18n/settings-ui.js
+src/patches/ui_i18n/public-api.js
+
+bundle iife patches/desktop_mode.js
+src/patches/desktop_mode/desktop_mode.js
+
 bundle iife patches/startup_ready.js
 src/patches/startup_ready/signal.js
 src/patches/startup_ready/error-capture.js
@@ -56,9 +78,3 @@ src/patches/startup_ready/console-hook.js
 src/patches/startup_ready/detect-ui.js
 src/patches/startup_ready/arm.js
 src/patches/startup_ready/public-api.js
-
-bundle iife patches/resume_stream_recovery.js
-src/patches/resume_stream_recovery/recovery.js
-
-bundle iife patches/desktop_mode.js
-src/patches/desktop_mode/desktop_mode.js
