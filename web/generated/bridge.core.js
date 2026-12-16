@@ -990,6 +990,30 @@ function isNativeUpdateButtonVisible() {
   return true;
 }
 
+function isLightThemeActive() {
+  try {
+    if (document && document.documentElement) {
+      if (document.documentElement.classList.contains('light')) return true;
+      if (document.documentElement.classList.contains('dark')) return false;
+    }
+    if (window.Android && typeof window.Android.getTheme === 'function') {
+      return window.Android.getTheme() === 'light';
+    }
+  } catch (e) {}
+  return false;
+}
+
+function applyMobileUpdatePillTheme(pill) {
+  if (!pill) return;
+  var light = isLightThemeActive();
+  pill.style.backgroundColor = light ? '#ffffff' : '#1c1c1e';
+  pill.style.color = light ? '#18181b' : '#f4f4f5';
+  pill.style.border = light ? '1px solid #d4d4d8' : '1px solid #323236';
+  pill.style.boxShadow = light
+    ? '0 4px 16px rgba(0,0,0,0.12)'
+    : '0 4px 16px rgba(0,0,0,0.55)';
+}
+
 function ensureNoPulseStyle() {
   if (typeof document === 'undefined' || !document.head) return;
   if (document.getElementById('agy-updater-no-pulse')) return;
@@ -1022,7 +1046,6 @@ function renderMobileUpdatePill() {
     existing.id = 'agy-mobile-update-pill';
     existing.setAttribute('role', 'region');
     existing.setAttribute('aria-label', 'Application update available');
-    existing.className = 'bg-popover text-popover-foreground border border-border rounded-xl shadow-sm';
     existing.style.cssText = [
       'position:fixed',
       'top:54px',
@@ -1036,8 +1059,10 @@ function renderMobileUpdatePill() {
       'align-items:center',
       'justify-content:space-between',
       'gap:10px',
-      'border-radius:10px'
+      'border-radius:10px',
+      'opacity:1'
     ].join(';');
+    applyMobileUpdatePillTheme(existing);
 
     var left = document.createElement('div');
     left.style.cssText = 'display:flex;align-items:center;min-width:0;flex:1;';
@@ -1111,6 +1136,7 @@ function renderMobileUpdatePill() {
     document.body.appendChild(existing);
   }
 
+  applyMobileUpdatePillTheme(existing);
   setAttrIfChanged(existing, 'data-version', readyVer);
   var tNode = document.getElementById('agy-mobile-update-pill-title');
   var sNode = document.getElementById('agy-mobile-update-pill-sub');
@@ -1361,6 +1387,7 @@ function installUpdaterDomWatchers() {
   }
   scheduleUpdaterDomSync();
   window.addEventListener('resize', scheduleUpdaterDomSync, { passive: true });
+  window.addEventListener('__ag_theme_change', scheduleUpdaterDomSync);
   window.addEventListener('agy:host-resume', function() {
     readNativeUpdaterState();
     if (typeof readNativeBackupState === 'function') readNativeBackupState();
