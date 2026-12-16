@@ -18,10 +18,6 @@
   [![Core](https://img.shields.io/badge/Core-2.41.1-0ea5e9?style=flat-square)](https://antigravity.google)
   [![License](https://img.shields.io/badge/License-BY--NC%20%2F%20Apache_2.0-orange?style=flat-square)](LICENSE)
 
-  <br/>
-
-  <img alt="Antigravity for Android Interface" src="docs/assets/hero_home.jpg" width="100%" style="border-radius: 12px; border: 1px solid rgba(128,128,128,0.2);" />
-
 </div>
 
 ---
@@ -104,7 +100,7 @@ antigravity-android/
 ├── bus/                     # Modular runtime environment bus & selftest
 ├── config/                  # App/path/signing config (app.env, paths.env, tools.env)
 ├── core/                    # Upstream ARM64 language_server archive, glibc libs, liblse_compat.so, tools, seeds
-├── docs/                    # Architecture, build, patch, SAF, and bus documentation + screenshots
+├── docs/                    # Architecture, build, patch, SAF, and bus documentation
 ├── env/                     # Bionic toolchain, Rust agy-box source & binary, libagy-go-dns, pkg, bootstrap
 ├── patches/                 # AArch64 binary patcher (seccomp, userns, sandbox, resolv, sigill, failfast, gates)
 ├── plugins/craft-anything/  # Craft Anything Rust MCP server & native Android ARM64 Ghidra 12.1.4 binaries

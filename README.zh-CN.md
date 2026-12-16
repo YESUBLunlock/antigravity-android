@@ -18,10 +18,6 @@
   [![Core](https://img.shields.io/badge/Core-2.41.1-0ea5e9?style=flat-square)](https://antigravity.google)
   [![License](https://img.shields.io/badge/License-BY--NC%20%2F%20Apache_2.0-orange?style=flat-square)](LICENSE)
 
-  <br/>
-
-  <img alt="Antigravity for Android 界面" src="docs/assets/hero_home.jpg" width="100%" style="border-radius: 12px; border: 1px solid rgba(128,128,128,0.2);" />
-
 </div>
 
 ---
@@ -104,7 +100,7 @@ antigravity-android/
 ├── bus/                     # 模块化运行时环境总线与自检脚本
 ├── config/                  # 应用配置（app.env、paths.env、tools.env）
 ├── core/                    # 上游 ARM64 language_server 压缩包、glibc 库、liblse_compat.so、工具脚本与初始化配置
-├── docs/                    # 架构、构建、补丁、SAF、总线文档及界面截图
+├── docs/                    # 架构、构建、补丁、SAF 与总线技术文档
 ├── env/                     # Bionic 工具链、Rust agy-box 源码与二进制、libagy-go-dns、pkg 与 bootstrap
 ├── patches/                 # AArch64 二进制补丁流水线（seccomp、userns、sandbox、resolv、sigill、failfast、gates）
 ├── plugins/craft-anything/  # Craft Anything Rust MCP 服务与 Android ARM64 Ghidra 12.1.4 二进制
