@@ -1,5 +1,9 @@
 # Release Notes
 
+## v2.41.1-fix5 (versionCode 66)
+
+Rewrote default `AGENTS.md`: removed hardcoded paths in favor of dynamic `$HOME`/`$PREFIX`/`$TMPDIR`, added dynamic `rish` privilege checks and cross-app UI automation via stdout redirection, added ownership/SELinux/anti-hang safety guardrails, and documented full `agy-daemon`/`agy-notify` commands.
+
 ## v2.41.1-fix4 (versionCode 65)
 
 If you have OCD, just click this.

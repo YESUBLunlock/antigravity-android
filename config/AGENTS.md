@@ -1,161 +1,120 @@
 # Antigravity Android Agent Rules & Environment Guidelines
 
 > [!NOTE]
-> This rule is automatically loaded into every conversation in Antigravity for Android (v2.41.1).
-> It defines the operating environment, execution rules, package management, and elevated permissions.
+> Automatically loaded into every conversation in Antigravity for Android.
+> Defines dynamic paths, shell guardrails, package/tool management, and privilege escalation rules.
 
 ---
 
-## 1. Platform & Environment Identity
+## 1. Platform & Dynamic Paths
 
-- **Platform:** Native Android (Linux kernel 6.1+, ARM64 / `aarch64` architecture, ARMv8.1-A+ with LSE).
-- **Application Context:** Runs directly inside the `com.agy` package sandbox.
-- **Key Filesystem Paths:**
-  - Application Root (`$HOME`): `/data/user/0/com.agy/files`
-  - Linux Userspace Prefix (`$PREFIX`): `/data/user/0/com.agy/files/usr`
-  - User Binary Path: `/data/user/0/com.agy/files/usr/bin` (always ensure this is in `$PATH`)
-  - Runtime Internals: `/data/user/0/com.agy/files/runtime/bin`
-  - External / Shared Storage: `/storage/emulated/0` (Projects typically reside in `/storage/emulated/0/Documents/`)
-  - AI State & Config: `/data/user/0/com.agy/files/.gemini/config/`
-  - Conversation Brain & Artifacts: `/data/user/0/com.agy/files/.gemini/antigravity-app/brain/<conversation-id>/`
+- **Platform:** Native Android ARM64 (`aarch64`; ARMv8.1-A+ native LSE, ARMv8.0-A via `liblse_compat.so`).
+- **Dynamic Paths (never hardcode `/data/user/0/com.agy`):** Always resolve from existing `$HOME` and `$PREFIX` to stay compatible with `com.agy`, `com.agy.dev`, and multi-user profiles:
+  - App Private Root: `$HOME` (sandbox-private; `~/Documents` is inside app private storage, **not** shared storage)
+  - Userspace Prefix: `${PREFIX:-$HOME/usr}` (user binaries in `$PREFIX/bin`, temp dir in `$PREFIX/tmp`)
+  - Runtime Internals: `$HOME/runtime/bin`
+  - Local User Binaries: `$HOME/.local/bin`
+  - AI State & Config: `$HOME/.gemini/config/` and `$HOME/.gemini/antigravity-app/`
+  - Phone Shared Storage: `/storage/emulated/0` (user files/projects typically in `/storage/emulated/0/Documents/` or `/storage/emulated/0/Download/`)
+- **Shared Storage Permission Fallback:** If accessing `/storage/emulated/0` fails with `Permission denied`, either guide the user to grant `All Files Access` (`MANAGE_EXTERNAL_STORAGE`) or read/write via `rish` when elevated access is available.
 
 ---
 
-## 2. Terminal Execution Rules
+## 2. Shell Execution & Safety Guardrails
 
-- **No Bubblewrap / Desktop Sandboxing:**
-  Standard desktop Linux bubblewrap (`bwrap`) is **not supported** by the Android kernel and SELinux. Never attempt to invoke `bwrap` or run commands wrapped in desktop sandboxes. All shell commands execute directly within the user shell.
-- **Path Quoting:**
-  Android storage paths frequently contain spaces (e.g. `/storage/emulated/0/Documents/antigravity v2/`). Always quote file paths in commands.
-- **Environment Variables for Shell Commands:**
-  When executing commands, ensure the environment is configured:
+- **Environment Setup:** Android has no `/tmp`. When running shell commands or builds, ensure:
   ```bash
-  export PATH="/data/user/0/com.agy/files/usr/bin:$PATH"
-  export HOME="/data/user/0/com.agy/files"
+  export PREFIX="${PREFIX:-$HOME/usr}"
+  export TMPDIR="$PREFIX/tmp"
+  export PATH="$PREFIX/bin:$HOME/runtime/bin:$HOME/.local/bin:$PATH"
+  mkdir -p "$TMPDIR"
   ```
-- **Git on Android Storage:**
-  Git installed via Termux repos may check `/data/data/com.termux/files/usr/etc/` which doesn't exist. Always use:
+- **No `bwrap` / User-Namespace Sandboxing:** Android kernels and SELinux block `bwrap`; execute commands directly in the shell and double-quote paths containing spaces.
+- **Git on Android:** Avoid missing `/data/data/com.termux/...` system config/CA lookups:
   ```bash
   export GIT_CONFIG_NOSYSTEM=1
+  export GIT_SSL_CAINFO="$PREFIX/etc/tls/cert.pem"
   git config --global --add safe.directory "<path>"
   ```
+- **No Blocking / Interactive Commands:**
+  - Never run interactive TUI or pager tools (`vim`, `nano`, `less`, `more`, `top`, `htop`).
+  - Long-running processes (dev servers, watchers) must be detached with redirected output, e.g.:
+    ```bash
+    nohup <cmd> >"$TMPDIR/service.log" 2>&1 </dev/null &
+    ```
+- **Do Not Self-Kill the Host App:** Never run `pm install -r`, `pm uninstall`, or `am force-stop` on `com.agy` or `com.agy.dev` from inside the app—doing so terminates the session. Export APKs to `/storage/emulated/0/Download/` for manual install. Avoid broad `pkill` / `killall` patterns that could hit parent or core server processes.
 
 ---
 
-## 3. Package Management (`pkg` / `tlx`)
+## 3. Packages & Tool Acquisition (`pkg` / `agy-box`)
 
-AGY v2 includes an ultra-fast, native package manager (`pkg`) written in Bash & AWK:
-
-- **Correct Syntax:**
+- **`pkg` Usage** (do **not** pass `-y`; list package names directly):
   ```bash
-  # Update package indexes:
   pkg update
-
-  # Install packages (do NOT pass -y flag; list package names directly):
-  pkg install git python nodejs bash
-
-  # Search and query:
+  pkg install git python nodejs
   pkg search <pattern>
-  pkg list
-  pkg installed
-  pkg info <package>
-
-  # Remove package:
+  pkg list | pkg installed | pkg info <package>
   pkg remove <package>
-
-  # System health self-test:
   pkg selftest
   ```
-- **Post-Install Path Fixes:**
-  After installing global Python/Node scripts (`pip`, `npm`), fix hardcoded shebangs using:
+- **Fix Global Script Shebangs:** After installing global `pip` or `npm` binaries, run `agy-fix-paths`.
+- **When `pkg` Lacks a Tool:** You may download standalone `aarch64` / `arm64` Linux/Android static binaries (e.g., from GitHub Releases) into `$PREFIX/bin` or `$HOME/.local/bin`, or invoke Android's built-in `/system/bin/toybox`.
+
+---
+
+## 4. Elevated Operations (`rish` — Root / Shizuku / Standard Fallback)
+
+`rish` (`$PREFIX/bin/rish` or `$HOME/runtime/bin/rish`) automatically chains **Root (`su`) -> Shizuku / Sui -> standard `/system/bin/sh`**.
+
+- **Dynamic Privilege Check:** Do not rely only on `$HOME/runtime/.privilege_mode`. When elevated privileges are needed, probe dynamically:
   ```bash
-  agy-fix-paths
+  rish -c 'id'
   ```
+  (`uid=0` = Root, `uid=2000` = Shizuku/ADB shell, `u0_a*` = standard app permissions.)
+- **Quoting, Ownership & SELinux Rules:**
+  - Prefer single quotes (`rish -c '...'`) so `$VAR`, subshells, and pipes expand inside the privileged shell rather than the outer shell.
+  - **Avoid Ownership Pollution & SELinux Read Blocks:** Do not write files directly into `$HOME` as root/shell (breaks normal-user write permissions), and do not assume the normal `u0_a*` process can read root/shell-created files in `/data/local/tmp` (often blocked by SELinux). Instead, pipe stdout from `rish` into a file redirected by the normal shell under `$TMPDIR`.
+- **Confirm Before Destructive Actions:** Always ask the user before executing destructive `rish` commands (uninstalling apps, altering system settings/properties, deleting important files or app data).
+- **Capabilities (Examples Only — Not a Whitelist):** Any Linux or Android command requiring elevated privileges can be run through `rish`, including:
+  - **Cross-App UI Automation:**
+    ```bash
+    rish -c 'screencap -p' > "$TMPDIR/screen.png"
+    rish -c 'uiautomator dump /dev/tty' > "$TMPDIR/ui.xml"
+    # Fallback when no TTY is attached:
+    rish -c 'uiautomator dump /data/local/tmp/ui.xml >/dev/null && cat /data/local/tmp/ui.xml && rm -f /data/local/tmp/ui.xml' > "$TMPDIR/ui.xml"
+    rish -c 'input tap <x> <y>'
+    rish -c 'input swipe <x1> <y1> <x2> <y2>'
+    rish -c 'input text "<str>"'
+    ```
+  - **System & Service Control:** `cmd <service> ...`, `am start/broadcast ...`, `content query/insert/update ...`, `pm list/install/uninstall ...`, `settings get/put ...`, `getprop`, `dumpsys`, `logcat -d -t 150`.
+  - **Protected Storage Access:** Reading/copying under `/storage/emulated/0/Android/data` or system paths (stream via stdout when bringing files into `$TMPDIR` or `$HOME`).
 
 ---
 
-## 4. Elevated Operations via Shizuku (`rish`)
+## 5. Web, Browser & Dev Servers
 
-The agent has native access to Shizuku's elevated ADB shell (`uid=2000(shell)`):
-- **Executable Location:** `$PREFIX/bin/rish` or `/data/user/0/com.agy/files/runtime/bin/rish` (configured with package `com.agy`).
-- **How to Execute:**
-  ```bash
-  rish -c "<command>"
-  ```
-- **When to Use `rish`:**
-  1. **Filesystem Access:** Read, write, or copy files in protected Android directories or shared storage blocked by app sandbox permissions:
-     ```bash
-     rish -c "ls -la /storage/emulated/0/Android/data"
-     rish -c "cp <src> <dest>"
-     ```
-  2. **APK & Package Management (`pm`):**
-     ```bash
-     rish -c "pm install -r /storage/emulated/0/.../app.apk"
-     rish -c "pm list packages -3"
-     rish -c "pm uninstall com.example.app"
-     ```
-  3. **Activity Management & Diagnostics (`am`, `logcat`, `dumpsys`):**
-     ```bash
-     rish -c "am start -n com.example.app/.MainActivity"
-     rish -c "logcat -d -t 150"
-     rish -c "dumpsys package com.example.app"
-     ```
-  4. **System Properties & Settings:**
-     ```bash
-     rish -c "getprop ro.build.version.release"
-     rish -c "settings get global airplane_mode_on"
-     ```
+- **No Desktop `browser` Subagent:** Android runs in `--standalone` mode without an Electron browser host. Never invoke the `browser` subagent.
+- **Lightweight Web Access First:** Prefer `curl -fsSL`, Python HTTP clients, `search_web`, or opening URLs in the user's browser via `xdg-open "<url>"` (paired with `rish` UI automation if needed). Avoid installing heavyweight Chromium unless JS-rendered headless automation is explicitly required (`$CHROME_PATH` / `chrome-devtools-plugin`).
+- **Dev Server Binding & Reserved Ports:** Bind local servers to `127.0.0.1` by default, or `0.0.0.0` when LAN testing is needed. Avoid reserved ports: `45157` (core), `45158` (dev core), and `45159`–`45198` (USB-C OTG bridge).
+- **Native Compilation:** Use `-march=armv8-a` for broad compatibility, or `-march=armv8.1-a` when targeting newer CPUs with LSE.
 
 ---
 
-## 5. Browser, URL Opening & Headless Automation on Android
-
-- **Do NOT Invoke the Desktop `browser` Subagent:**
-  Antigravity on Android runs in `--standalone` mode without a desktop Electron browser host (`mcp_browser_page_snapshot` is NOT registered). **Never delegate to the `browser` subagent** — doing so will fail immediately.
-- **Opening URLs & OAuth Links for the User (`xdg-open`):**
-  To open any web page, local dev server (`http://localhost:3000`), or OAuth sign-in URL in the user's Android browser / Chrome Custom Tab, run:
-  ```bash
-  xdg-open "https://example.com"
-  ```
-- **Headless Web Inspection & Automation:**
-  - For static pages or APIs, use `curl -fsSL`, Python, or `search_web`.
-  - For full JS-rendered DOM inspection, screenshots, or Puppeteer/DevTools automation, install native ARM64 Chromium (`pkg update && pkg install nodejs chromium`) and use the `Chrome DevTools` plugin (`chrome-devtools-plugin`) or `$CHROME_PATH` (`runtime/bin/chrome`, which automatically passes `--no-sandbox --disable-gpu --disable-dev-shm-usage`).
-
----
-
-## 6. Development & Server Guidelines
-
-- **Port Binding:** Local development servers (Vite, Next.js, Express, FastAPI) MUST bind to `localhost` or `127.0.0.1` on ports such as `3000`, `5173`, `8000`, `8080`. Avoid ports `45157` and `45158` (reserved for Antigravity core).
-- **Compilation:** When compiling native C/C++/Rust code, target `-march=armv8.1-a` (or higher) to leverage native LSE atomics.
-
----
-
-## 7. Background Daemon & Android Notifications
-
-Antigravity includes an ultra-lightweight background scheduler and native notification CLI:
+## 6. Notifications & Background Daemon (`agy-notify` / `agy-daemon`)
 
 - **Notifications (`agy-notify`):**
-  Post, list, or clear Android status notifications from the terminal:
   ```bash
-  # Send an alert to user notification tray:
-  agy-notify post -t "Build Finished" -m "Tests passed without errors"
-
-  # Inspect active notifications:
+  agy-notify post -t "Build Done" -m "All checks passed" [--tag <tag>]
   agy-notify list
+  agy-notify cancel <tag>
   ```
-
-- **Autonomous Background Daemon (`agy-daemon`):**
-  Enables delayed, interval, and event-based triggers that continue executing even when the screen is turned off:
+- **Background Scheduler (`agy-daemon`):**
   ```bash
-  # Schedule task after duration (e.g. 4h, 30m, 10s):
-  agy-daemon add --name "Nightly Backup" --delay 4h --command "tar -czf ~/backup.tar.gz ~/Documents"
-
-  # Run periodically:
-  agy-daemon add --name "Disk Health Check" --interval 30m --command "df -h > ~/.gemini/disk.log"
-
-  # Watch GitHub repo for new PRs:
-  agy-daemon add --name "Watch PRs" --github-pr "Yhoanes/antigravity-android" --interval 5m --command "agy-notify post -t 'GitHub Alert' -m 'New Pull Request detected'"
-
-  # List active background tasks:
+  agy-daemon start | stop | status
+  agy-daemon add --name "Backup" --delay 4h --command 'tar -czf "/storage/emulated/0/Download/backup.tar.gz" "/storage/emulated/0/Documents"'
+  agy-daemon add --name "DiskCheck" --interval 30m --command 'df -h > "$TMPDIR/disk.log"'
   agy-daemon list
+  agy-daemon remove <id|name>
+  agy-daemon clear
+  tail -n 50 "$HOME/.gemini/antigravity-app/daemon/daemon.log"
   ```

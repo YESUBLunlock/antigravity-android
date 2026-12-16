@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Release Tag (e.g. v2.41.1-fix4)'
+        description: 'Release Tag (e.g. v2.41.1-fix5)'
         required: false
-        default: 'v2.41.1-fix4'
+        default: 'v2.41.1-fix5'
       draft:
         description: 'Create Draft Release'
         type: boolean
@@ -92,7 +92,7 @@ jobs:
             dist/antigravity-region-bypass.apk
             dist/SHA256SUMS.txt
           body: |
-            If you have OCD, just click this.
+            Rewrote default `AGENTS.md`: removed hardcoded paths in favor of dynamic `$HOME`/`$PREFIX`/`$TMPDIR`, added dynamic `rish` privilege checks and cross-app UI automation via stdout redirection, added ownership/SELinux/anti-hang safety guardrails, and documented full `agy-daemon`/`agy-notify` commands.
 
             | File | Description |
             | :--- | :--- |
