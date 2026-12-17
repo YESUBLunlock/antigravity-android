@@ -515,6 +515,7 @@ public final class AndroidBridge {
             o.put("thinkingLevel", com.agy.core.CustomApiPrefs.getThinkingLevel(appContext));
             o.put("orchestratorMode", com.agy.core.CustomApiPrefs.getOrchestratorMode(appContext));
             o.put("orchestratorModel", com.agy.core.CustomApiPrefs.getOrchestratorModel(appContext));
+            o.put("executorModel", com.agy.core.CustomApiPrefs.getExecutorModel(appContext));
             o.put("orchestratorThinking", com.agy.core.CustomApiPrefs.getOrchestratorThinking(appContext));
             o.put("proxyActive", proxyUrl != null && !proxyUrl.isEmpty());
             o.put("effectiveEndpoint", effective);
@@ -561,6 +562,13 @@ public final class AndroidBridge {
     public boolean setCustomApiOrchestratorAuth(String authToken, String mode, String model, String thinkingLevel) {
         if (!isAuthorized(authToken)) return false;
         com.agy.core.CustomApiPrefs.setOrchestratorConfig(appContext, mode, model, thinkingLevel);
+        return true;
+    }
+
+    @JavascriptInterface
+    public boolean setCustomApiOrchestratorModelsAuth(String authToken, String plannerModel, String executorModel) {
+        if (!isAuthorized(authToken)) return false;
+        com.agy.core.CustomApiPrefs.setOrchestratorModels(appContext, plannerModel, executorModel);
         return true;
     }
 

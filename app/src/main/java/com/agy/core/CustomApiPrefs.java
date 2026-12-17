@@ -24,6 +24,7 @@ public final class CustomApiPrefs {
     public static final String PROTOCOL_OPENAI_RESPONSES = "openai_responses";
     public static final String PROTOCOL_ANTHROPIC = "anthropic";
 
+    public static final String THINKING_AUTO = "auto";
     public static final String THINKING_OFF = "off";
     public static final String THINKING_LOW = "low";
     public static final String THINKING_MEDIUM = "medium";
@@ -41,6 +42,7 @@ public final class CustomApiPrefs {
     private static final String KEY_THINKING_LEVEL = "thinking_level";
     private static final String KEY_ORCHESTRATOR_MODE = "orchestrator_mode";
     private static final String KEY_ORCHESTRATOR_MODEL = "orchestrator_model";
+    private static final String KEY_EXECUTOR_MODEL = "executor_model";
     private static final String KEY_ORCHESTRATOR_THINKING = "orchestrator_thinking";
 
     private CustomApiPrefs() {
@@ -128,12 +130,14 @@ public final class CustomApiPrefs {
      * Ollama, vLLM, LiteLLM, etc.
      */
     public static String normalizeThinkingLevel(String level) {
-        if (level == null) return THINKING_MEDIUM;
+        if (level == null) return THINKING_AUTO;
         String v = level.trim().toLowerCase(Locale.US);
+        if (v.isEmpty() || THINKING_AUTO.equals(v) || "default".equals(v)) return THINKING_AUTO;
         if (THINKING_OFF.equals(v) || "none".equals(v)) return THINKING_OFF;
         if (THINKING_LOW.equals(v)) return THINKING_LOW;
+        if (THINKING_MEDIUM.equals(v)) return THINKING_MEDIUM;
         if (THINKING_HIGH.equals(v)) return THINKING_HIGH;
-        return THINKING_MEDIUM;
+        return THINKING_AUTO;
     }
 
     public static String normalizeOrchestratorMode(String mode) {
@@ -146,11 +150,11 @@ public final class CustomApiPrefs {
     }
 
     public static String getThinkingLevel(Context context) {
-        if (context == null) return THINKING_MEDIUM;
+        if (context == null) return THINKING_AUTO;
         try {
-            return normalizeThinkingLevel(prefs(context).getString(KEY_THINKING_LEVEL, THINKING_MEDIUM));
+            return normalizeThinkingLevel(prefs(context).getString(KEY_THINKING_LEVEL, THINKING_AUTO));
         } catch (Throwable ignored) {
-            return THINKING_MEDIUM;
+            return THINKING_AUTO;
         }
     }
 
@@ -189,12 +193,33 @@ public final class CustomApiPrefs {
         }
     }
 
-    public static String getOrchestratorThinking(Context context) {
-        if (context == null) return THINKING_HIGH;
+    public static String getExecutorModel(Context context) {
+        if (context == null) return "";
         try {
-            return normalizeThinkingLevel(prefs(context).getString(KEY_ORCHESTRATOR_THINKING, THINKING_HIGH));
+            String raw = prefs(context).getString(KEY_EXECUTOR_MODEL, "");
+            return raw == null ? "" : raw.trim();
         } catch (Throwable ignored) {
-            return THINKING_HIGH;
+            return "";
+        }
+    }
+
+    public static void setOrchestratorModels(Context context, String plannerModel, String executorModel) {
+        if (context == null) return;
+        try {
+            prefs(context).edit()
+                    .putString(KEY_ORCHESTRATOR_MODEL, plannerModel == null ? "" : plannerModel.trim())
+                    .putString(KEY_EXECUTOR_MODEL, executorModel == null ? "" : executorModel.trim())
+                    .apply();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static String getOrchestratorThinking(Context context) {
+        if (context == null) return THINKING_AUTO;
+        try {
+            return normalizeThinkingLevel(prefs(context).getString(KEY_ORCHESTRATOR_THINKING, THINKING_AUTO));
+        } catch (Throwable ignored) {
+            return THINKING_AUTO;
         }
     }
 

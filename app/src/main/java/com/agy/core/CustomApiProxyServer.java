@@ -42,8 +42,8 @@ public final class CustomApiProxyServer {
     private static final String TAG = "CustomApiProxy";
     private static final int CONNECT_TIMEOUT_MS = 15_000;
     private static final int READ_TIMEOUT_MS = 300_000;
-    private static final int CONTROL_PLANE_CONNECT_TIMEOUT_MS = 5_000;
-    private static final int CONTROL_PLANE_READ_TIMEOUT_MS = 10_000;
+    private static final int CONTROL_PLANE_CONNECT_TIMEOUT_MS = 3_500;
+    private static final int CONTROL_PLANE_READ_TIMEOUT_MS = 8_000;
 
     private final Context appContext;
     private final AtomicBoolean running = new AtomicBoolean(false);
@@ -189,6 +189,10 @@ public final class CustomApiProxyServer {
                 || "/v1internal:streamGenerateChat".equals(path)
                 || "/v1internal:generateChat".equals(path);
         if (isV1Internal && !isV1InternalGen && !"/v1internal:countTokens".equals(path)) {
+            if (isNonEssentialTelemetryPath(path)) {
+                sendJson(out, 200, "{}");
+                return;
+            }
             forwardCloudCodeControlPlane(method, path, query, headers, bodyBytes, out);
             return;
         }
@@ -243,21 +247,20 @@ public final class CustomApiProxyServer {
         }
 
         boolean isOrchestrator = isOrchestratorRequest(requestedModel, outerReq, geminiReq);
+        boolean isExecutor = !isOrchestrator && isExecutorRequest(requestedModel, outerReq, geminiReq);
         String thinkingLevel = CustomApiPrefs.getThinkingLevel(appContext);
         String effectiveModel = !modelOverride.isEmpty() ? modelOverride : requestedModel;
 
         if (isOrchestrator) {
-            String orchMode = CustomApiPrefs.getOrchestratorMode(appContext);
-            if (CustomApiPrefs.ORCHESTRATOR_MODE_SUBSCRIPTION.equals(orchMode) && isV1InternalGen) {
-                Log.i(TAG, "orchestrator -> subscription passthrough for " + requestedModel);
-                forwardCloudCodeControlPlane(method, path, query, headers, bodyBytes, out);
-                return;
+            String plannerModel = CustomApiPrefs.getOrchestratorModel(appContext);
+            if (!plannerModel.isEmpty()) {
+                effectiveModel = plannerModel;
             }
-            String orchModel = CustomApiPrefs.getOrchestratorModel(appContext);
-            if (!orchModel.isEmpty()) {
-                effectiveModel = orchModel;
+        } else if (isExecutor) {
+            String executorModel = CustomApiPrefs.getExecutorModel(appContext);
+            if (!executorModel.isEmpty()) {
+                effectiveModel = executorModel;
             }
-            thinkingLevel = CustomApiPrefs.getOrchestratorThinking(appContext);
         }
 
         if (effectiveModel.isEmpty()) {
@@ -313,9 +316,13 @@ public final class CustomApiProxyServer {
         int code = conn.getResponseCode();
         String ct = conn.getContentType();
         if (ct == null || ct.isEmpty()) ct = "application/json; charset=utf-8";
-        InputStream respIn = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
-        byte[] respBytes = respIn != null ? readAllBytes(respIn) : new byte[0];
-        conn.disconnect();
+        byte[] respBytes;
+        try (InputStream respIn = code >= 400 ? conn.getErrorStream() : conn.getInputStream()) {
+            respBytes = respIn != null ? readAllBytes(respIn) : new byte[0];
+        }
+        if (code >= 400) {
+            conn.disconnect();
+        }
 
         if (code == 200 && respBytes.length > 0) {
             try {
@@ -383,29 +390,40 @@ public final class CustomApiProxyServer {
         String ct = conn.getContentType();
         if (ct == null || ct.isEmpty()) ct = "application/json; charset=utf-8";
         boolean sse = ct.toLowerCase(Locale.US).contains("text/event-stream");
-        InputStream respIn = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
-        if (sse) {
-            writeHeaders(out, code, statusText(code), ct, -1, true);
-            if (respIn != null) {
-                byte[] buf = new byte[4096];
-                int n;
-                while ((n = respIn.read(buf)) != -1) {
-                    out.write(buf, 0, n);
-                    out.flush();
+        try (InputStream respIn = code >= 400 ? conn.getErrorStream() : conn.getInputStream()) {
+            if (sse) {
+                writeHeaders(out, code, statusText(code), ct, -1, true);
+                if (respIn != null) {
+                    byte[] buf = new byte[2048];
+                    int n;
+                    while ((n = respIn.read(buf)) != -1) {
+                        out.write(buf, 0, n);
+                        out.flush();
+                    }
                 }
+            } else {
+                byte[] respBytes = respIn != null ? readAllBytes(respIn) : new byte[0];
+                writeHeaders(out, code, statusText(code), ct, respBytes.length, false);
+                out.write(respBytes);
+                out.flush();
             }
-        } else {
-            byte[] respBytes = respIn != null ? readAllBytes(respIn) : new byte[0];
-            writeHeaders(out, code, statusText(code), ct, respBytes.length, false);
-            out.write(respBytes);
-            out.flush();
         }
-        conn.disconnect();
+        if (code >= 400) {
+            conn.disconnect();
+        }
+    }
+
+    private static boolean isNonEssentialTelemetryPath(String path) {
+        if (path == null) return false;
+        String p = path.toLowerCase(Locale.US);
+        return p.startsWith("/v1internal:record")
+                || p.startsWith("/v1internal:log")
+                || p.startsWith("/v1internal:report");
     }
 
     private static boolean isOrchestratorRequest(String requestedModel, JSONObject outerReq, JSONObject geminiReq) {
         String rm = requestedModel == null ? "" : requestedModel.toLowerCase(Locale.US);
-        if (rm.contains("orchestrator")) return true;
+        if (rm.contains("orchestrator") || rm.contains("planner")) return true;
         String reqType = outerReq != null ? outerReq.optString("requestType", "").toLowerCase(Locale.US) : "";
         if (reqType.contains("orchestrator") || reqType.contains("planner")) return true;
         String sys = extractSystemInstruction(geminiReq);
@@ -418,8 +436,24 @@ public final class CustomApiProxyServer {
         return false;
     }
 
+    private static boolean isExecutorRequest(String requestedModel, JSONObject outerReq, JSONObject geminiReq) {
+        String rm = requestedModel == null ? "" : requestedModel.toLowerCase(Locale.US);
+        if (rm.contains("executor") || rm.contains("subagent") || rm.contains("worker")) return true;
+        String reqType = outerReq != null ? outerReq.optString("requestType", "").toLowerCase(Locale.US) : "";
+        if (reqType.contains("executor") || reqType.contains("subagent") || reqType.contains("worker")) return true;
+        String sys = extractSystemInstruction(geminiReq);
+        if (!sys.isEmpty()) {
+            String head = sys.length() > 400 ? sys.substring(0, 400).toLowerCase(Locale.US) : sys.toLowerCase(Locale.US);
+            if (head.contains("you are an executor") || head.contains("executor agent")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static int thinkingBudgetForLevel(String level) {
         String l = CustomApiPrefs.normalizeThinkingLevel(level);
+        if (CustomApiPrefs.THINKING_AUTO.equals(l)) return -1;
         if (CustomApiPrefs.THINKING_OFF.equals(l)) return 0;
         if (CustomApiPrefs.THINKING_LOW.equals(l)) return 2048;
         if (CustomApiPrefs.THINKING_HIGH.equals(l)) return 24576;
@@ -460,22 +494,23 @@ public final class CustomApiProxyServer {
     private void handleGeminiFromV1Internal(JSONObject geminiReq, String baseUrl, String apiKey,
                                             String model, String thinkingLevel, boolean isStream, OutputStream out) throws IOException {
         try {
-            JSONObject payload = new JSONObject(geminiReq.toString());
-            if (supportsGeminiThinking(model)) {
-                JSONObject genCfg = payload.optJSONObject("generationConfig");
+            int budget = thinkingBudgetForLevel(thinkingLevel);
+            if (budget >= 0 && supportsGeminiThinking(model)) {
+                JSONObject genCfg = geminiReq.optJSONObject("generationConfig");
                 if (genCfg == null) {
                     genCfg = new JSONObject();
-                    payload.put("generationConfig", genCfg);
+                    geminiReq.put("generationConfig", genCfg);
                 }
                 JSONObject tc = genCfg.optJSONObject("thinkingConfig");
                 if (tc == null) {
                     tc = new JSONObject();
                     genCfg.put("thinkingConfig", tc);
                 }
-                int budget = thinkingBudgetForLevel(thinkingLevel);
                 tc.put("thinkingBudget", budget);
                 if (budget > 0) {
                     tc.put("includeThoughts", true);
+                } else {
+                    tc.remove("includeThoughts");
                 }
             }
             String geminiPath = "/v1beta/models/" + model + (isStream ? ":streamGenerateContent" : ":generateContent");
@@ -488,8 +523,10 @@ public final class CustomApiProxyServer {
                 conn.setRequestProperty("Authorization", formatBearer(apiKey));
             }
             conn.setDoOutput(true);
+            byte[] reqBytes = geminiReq.toString().getBytes(StandardCharsets.UTF_8);
+            conn.setFixedLengthStreamingMode(reqBytes.length);
             try (OutputStream cos = conn.getOutputStream()) {
-                cos.write(payload.toString().getBytes(StandardCharsets.UTF_8));
+                cos.write(reqBytes);
             }
             int code = conn.getResponseCode();
             if (code >= 400) {
@@ -507,17 +544,21 @@ public final class CustomApiProxyServer {
                         if (!line.startsWith("data:")) continue;
                         String data = line.substring(5).trim();
                         if (data.isEmpty() || "[DONE]".equals(data)) continue;
-                        try {
-                            JSONObject chunk = new JSONObject(data);
-                            writeSseEvent(out, wrapResponseIfNeeded(chunk, true));
-                        } catch (Exception ignored) {
+                        if (data.startsWith("{")) {
+                            byte[] wrapped = ("data: {\"response\":" + data + "}\n\n").getBytes(StandardCharsets.UTF_8);
+                            out.write(wrapped);
+                            out.flush();
                         }
                     }
                     out.flush();
                 } else {
-                    String respStr = readStreamAsString(respIn);
-                    JSONObject resp = new JSONObject(respStr);
-                    sendJson(out, 200, wrapResponseIfNeeded(resp, true).toString());
+                    String respStr = readStreamAsString(respIn).trim();
+                    if (respStr.startsWith("{")) {
+                        sendJson(out, 200, "{\"response\":" + respStr + "}");
+                    } else {
+                        JSONObject resp = new JSONObject(respStr);
+                        sendJson(out, 200, wrapResponseIfNeeded(resp, true).toString());
+                    }
                 }
             }
         } catch (Exception e) {
@@ -566,24 +607,27 @@ public final class CustomApiProxyServer {
         String ct = conn.getContentType();
         if (ct == null || ct.isEmpty()) ct = "application/json; charset=utf-8";
         boolean sse = ct.toLowerCase(Locale.US).contains("text/event-stream");
-        InputStream respIn = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
-        if (sse) {
-            writeHeaders(out, code, statusText(code), ct, -1, true);
-            if (respIn != null) {
-                byte[] buf = new byte[4096];
-                int n;
-                while ((n = respIn.read(buf)) != -1) {
-                    out.write(buf, 0, n);
-                    out.flush();
+        try (InputStream respIn = code >= 400 ? conn.getErrorStream() : conn.getInputStream()) {
+            if (sse) {
+                writeHeaders(out, code, statusText(code), ct, -1, true);
+                if (respIn != null) {
+                    byte[] buf = new byte[2048];
+                    int n;
+                    while ((n = respIn.read(buf)) != -1) {
+                        out.write(buf, 0, n);
+                        out.flush();
+                    }
                 }
+            } else {
+                byte[] respBytes = respIn != null ? readAllBytes(respIn) : new byte[0];
+                writeHeaders(out, code, statusText(code), ct, respBytes.length, false);
+                out.write(respBytes);
+                out.flush();
             }
-        } else {
-            byte[] respBytes = respIn != null ? readAllBytes(respIn) : new byte[0];
-            writeHeaders(out, code, statusText(code), ct, respBytes.length, false);
-            out.write(respBytes);
-            out.flush();
         }
-        conn.disconnect();
+        if (code >= 400) {
+            conn.disconnect();
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -637,7 +681,7 @@ public final class CustomApiProxyServer {
         req.put("model", model);
         req.put("stream", isStream);
         String normThink = CustomApiPrefs.normalizeThinkingLevel(thinkingLevel);
-        if (!CustomApiPrefs.THINKING_OFF.equals(normThink) && supportsReasoningEffort(model)) {
+        if (!CustomApiPrefs.THINKING_AUTO.equals(normThink) && !CustomApiPrefs.THINKING_OFF.equals(normThink) && supportsReasoningEffort(model)) {
             req.put("reasoning_effort", normThink);
         }
         if (isStream) {
@@ -964,7 +1008,7 @@ public final class CustomApiProxyServer {
         req.put("model", model);
         req.put("stream", isStream);
         String normThink = CustomApiPrefs.normalizeThinkingLevel(thinkingLevel);
-        if (!CustomApiPrefs.THINKING_OFF.equals(normThink) && supportsReasoningEffort(model)) {
+        if (!CustomApiPrefs.THINKING_AUTO.equals(normThink) && !CustomApiPrefs.THINKING_OFF.equals(normThink) && supportsReasoningEffort(model)) {
             JSONObject reasoning = new JSONObject();
             reasoning.put("effort", normThink);
             req.put("reasoning", reasoning);
@@ -1340,7 +1384,7 @@ public final class CustomApiProxyServer {
 
     private void streamAnthropicToGemini(InputStream in, boolean wrapV1Internal, OutputStream out) throws Exception {
         writeHeaders(out, 200, "OK", "text/event-stream; charset=utf-8", -1, true);
-        BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
+        BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8), 1024);
         Map<Integer, ToolCallAcc> toolAcc = new LinkedHashMap<>();
         int inputTokens = 0;
         int outputTokens = 0;
@@ -1969,6 +2013,7 @@ public final class CustomApiProxyServer {
         }
         sb.append("\r\n");
         out.write(sb.toString().getBytes(StandardCharsets.US_ASCII));
+        out.flush();
     }
 
     private static String statusText(int code) {
