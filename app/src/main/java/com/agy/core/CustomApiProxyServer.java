@@ -172,12 +172,18 @@ public final class CustomApiProxyServer {
             return;
         }
 
-        // Cloud Code internal control-plane endpoints (auth/quota/user info) pass through to Google,
-        // while LLM generation endpoints (/v1internal:streamGenerateContent, :generateContent, :countTokens)
-        // are strictly intercepted and routed to the user's Custom API & model.
+        // Cloud Code internal control-plane endpoints (auth/user info) pass through to Google,
+        // while /v1internal:fetchAvailableModels is patched to reflect Custom API availability,
+        // and ALL LLM generation endpoints are strictly intercepted and routed to the user's Custom API & model.
         boolean isV1Internal = path.startsWith("/v1internal:");
+        if ("/v1internal:fetchAvailableModels".equals(path)) {
+            handleFetchAvailableModels(method, path, query, headers, bodyBytes, modelOverride, out);
+            return;
+        }
         boolean isV1InternalGen = "/v1internal:streamGenerateContent".equals(path)
-                || "/v1internal:generateContent".equals(path);
+                || "/v1internal:generateContent".equals(path)
+                || "/v1internal:streamGenerateChat".equals(path)
+                || "/v1internal:generateChat".equals(path);
         if (isV1Internal && !isV1InternalGen && !"/v1internal:countTokens".equals(path)) {
             forwardCloudCodeControlPlane(method, path, query, headers, bodyBytes, out);
             return;
@@ -237,6 +243,7 @@ public final class CustomApiProxyServer {
             effectiveModel = CustomApiPrefs.PROTOCOL_GEMINI.equals(protocol) ? "gemini-2.5-pro" : "gpt-4o";
         }
         boolean isStream = path.contains(":streamGenerateContent")
+                || path.contains(":streamGenerateChat")
                 || query.toLowerCase(Locale.US).contains("alt=sse");
 
         Log.i(TAG, "routing " + path + " -> protocol=" + protocol + " model=" + effectiveModel
@@ -256,6 +263,73 @@ public final class CustomApiProxyServer {
     // -------------------------------------------------------------------------
     // 1. Gemini Passthrough (with optional Model Override & API Key injection)
     // -------------------------------------------------------------------------
+
+    private void handleFetchAvailableModels(String method, String path, String query,
+                                            Map<String, String> headers, byte[] bodyBytes,
+                                            String modelOverride, OutputStream out) throws IOException {
+        String targetUrl = CustomApiPrefs.DEFAULT_CLOUD_CODE_ENDPOINT + path
+                + (query == null || query.isEmpty() ? "" : "?" + query);
+        HttpURLConnection conn = openConnection(targetUrl, method);
+        for (Map.Entry<String, String> e : headers.entrySet()) {
+            String k = e.getKey();
+            if ("host".equals(k) || "content-length".equals(k) || "transfer-encoding".equals(k)
+                    || "connection".equals(k) || "accept-encoding".equals(k)) {
+                continue;
+            }
+            conn.setRequestProperty(k, e.getValue());
+        }
+        if (bodyBytes.length > 0 && ("POST".equals(method) || "PUT".equals(method) || "PATCH".equals(method))) {
+            conn.setDoOutput(true);
+            try (OutputStream cos = conn.getOutputStream()) {
+                cos.write(bodyBytes);
+            }
+        }
+        int code = conn.getResponseCode();
+        String ct = conn.getContentType();
+        if (ct == null || ct.isEmpty()) ct = "application/json; charset=utf-8";
+        InputStream respIn = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+        byte[] respBytes = respIn != null ? readAllBytes(respIn) : new byte[0];
+        conn.disconnect();
+
+        if (code == 200 && respBytes.length > 0) {
+            try {
+                JSONObject root = new JSONObject(new String(respBytes, StandardCharsets.UTF_8));
+                JSONObject modelsObj = root.optJSONObject("models");
+                if (modelsObj != null) {
+                    String defId = root.optString("defaultAgentModelId", "");
+                    Iterator<String> it = modelsObj.keys();
+                    boolean labeledDefault = false;
+                    while (it.hasNext()) {
+                        String mid = it.next();
+                        JSONObject info = modelsObj.optJSONObject(mid);
+                        if (info == null) continue;
+                        info.put("disabled", false);
+                        JSONObject quota = info.optJSONObject("quotaInfo");
+                        if (quota == null) {
+                            quota = new JSONObject();
+                            info.put("quotaInfo", quota);
+                        }
+                        quota.put("remainingFraction", 1.0);
+                        if (!modelOverride.isEmpty() && ((!defId.isEmpty() && defId.equals(mid)) || (!labeledDefault && defId.isEmpty()))) {
+                            info.put("displayName", modelOverride + " (Custom API)");
+                            info.put("tagTitle", "Custom API");
+                            labeledDefault = true;
+                        }
+                    }
+                }
+                byte[] modified = root.toString().getBytes(StandardCharsets.UTF_8);
+                writeHeaders(out, 200, "OK", "application/json; charset=utf-8", modified.length, false);
+                out.write(modified);
+                out.flush();
+                return;
+            } catch (Exception ex) {
+                Log.w(TAG, "fetchAvailableModels rewrite skipped: " + ex.getMessage());
+            }
+        }
+        writeHeaders(out, code, statusText(code), ct, respBytes.length, false);
+        out.write(respBytes);
+        out.flush();
+    }
 
     private void forwardCloudCodeControlPlane(String method, String path, String query,
                                               Map<String, String> headers, byte[] bodyBytes,

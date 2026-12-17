@@ -137,12 +137,16 @@ public final class RuntimeManager {
         cmd.add(RuntimePaths.APP_DATA_DIR_NAME);
         cmd.add("--web_bundle_path");
         cmd.add(getWebDir().getAbsolutePath());
+        String effectiveApiUrl = com.agy.core.CustomApiPrefs.resolveEffectiveApiServerUrl(
+                appContext, com.agy.core.CoreRuntimeState.customApiProxyUrl);
+        String effectiveCloudCodeUrl = com.agy.core.CustomApiPrefs.resolveEffectiveCloudCodeEndpoint(
+                appContext, com.agy.core.CoreRuntimeState.customApiProxyUrl);
         cmd.add("--api_server_url");
-        cmd.add(com.agy.core.CustomApiPrefs.resolveEffectiveApiServerUrl(
-                appContext, com.agy.core.CoreRuntimeState.customApiProxyUrl));
+        cmd.add(effectiveApiUrl);
+        cmd.add("--inference_api_server_url");
+        cmd.add(effectiveApiUrl);
         cmd.add("--cloud_code_endpoint");
-        cmd.add(com.agy.core.CustomApiPrefs.resolveEffectiveCloudCodeEndpoint(
-                appContext, com.agy.core.CoreRuntimeState.customApiProxyUrl));
+        cmd.add(effectiveCloudCodeUrl);
         cmd.add("--enable_sidecars");
 
         return cmd.toArray(new String[0]);

@@ -185,6 +185,16 @@ public final class CustomApiPrefs {
         }
     }
 
+    public static void setModelOverride(Context context, String modelOverride) {
+        if (context == null) return;
+        try {
+            prefs(context).edit()
+                    .putString(KEY_MODEL_OVERRIDE, modelOverride == null ? "" : modelOverride.trim())
+                    .apply();
+        } catch (Throwable ignored) {
+        }
+    }
+
     public static void reset(Context context) {
         if (context == null) return;
         try {

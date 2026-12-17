@@ -284,6 +284,7 @@ function renderSettingsCustomApiSection() {
       var next = toggleBtn.getAttribute('aria-checked') !== 'true';
       styleCustomApiSwitch(toggleBtn, next);
       sec.setAttribute('data-dirty', '1');
+      sec.setAttribute('data-toggle-touched', '1');
     });
     enableRow.appendChild(enableLeft);
     enableRow.appendChild(toggleBtn);
@@ -337,6 +338,13 @@ function renderSettingsCustomApiSection() {
     urlInp.className = 'bg-secondary text-secondary-foreground border border-border';
     urlInp.style.cssText = fieldStyle;
     protectCustomApiInput(urlInp, sec);
+    urlInp.addEventListener('input', function() {
+      if (urlInp.value && urlInp.value.trim().length > 0 && sec.getAttribute('data-toggle-touched') !== '1') {
+        if (toggleBtn.getAttribute('aria-checked') !== 'true') {
+          styleCustomApiSwitch(toggleBtn, true);
+        }
+      }
+    });
     var urlDesc = document.createElement('span');
     urlDesc.id = 'agy-custom-api-base-url-desc';
     urlDesc.className = 'text-sm text-muted-foreground';
@@ -571,3 +579,280 @@ function renderSettingsCustomApiSection() {
     }
   }
 }
+
+
+// ---------------------------------------------------------------------------
+// Model Picker ("模型" / "Models") bottom-sheet integration for Custom API
+// ---------------------------------------------------------------------------
+
+var customApiPickerAutoFetchUrl = '';
+var customApiPickerPollTimer = null;
+
+function isModelPickerHeaderText(txt) {
+  var t = String(txt || '').trim();
+  return t === '模型' || t === 'Models' || t === 'Model' || t === 'モデル' || t === '모델';
+}
+
+function findOpenModelPickerContainer() {
+  try {
+    var nodes = document.querySelectorAll('div, span, h1, h2, h3, h4, p');
+    for (var i = 0; i < nodes.length; i++) {
+      var el = nodes[i];
+      if (!el || el.childElementCount > 0) continue;
+      if (!isModelPickerHeaderText(el.textContent)) continue;
+      // Walk up to find the sheet/dialog container that holds model rows
+      var cur = el.parentElement;
+      for (var depth = 0; cur && depth < 6; depth++) {
+        var txt = cur.textContent || '';
+        if (txt.indexOf('Gemini') >= 0 || txt.indexOf('Claude') >= 0 ||
+            txt.indexOf('檢視使用量') >= 0 || txt.indexOf('查看用量') >= 0 ||
+            txt.indexOf('View Usage') >= 0 || txt.indexOf('View usage') >= 0) {
+          var rect = cur.getBoundingClientRect ? cur.getBoundingClientRect() : null;
+          if (!rect || (rect.width > 160 && rect.height > 120)) {
+            return { container: cur, headerNode: el };
+          }
+        }
+        cur = cur.parentElement;
+      }
+    }
+  } catch (e) {}
+  return null;
+}
+
+function renderCustomApiPickerRows(listWrap, statusEl, st, modelsState) {
+  if (!listWrap) return;
+  while (listWrap.firstChild) listWrap.removeChild(listWrap.firstChild);
+
+  var list = [];
+  var seen = {};
+  var activeModel = String(st.modelOverride || '').trim();
+  if (activeModel) {
+    seen[activeModel] = true;
+    list.push(activeModel);
+  }
+  if (modelsState && modelsState.ok && Array.isArray(modelsState.models)) {
+    for (var i = 0; i < modelsState.models.length; i++) {
+      var id = String(modelsState.models[i] || '').trim();
+      if (!id || seen[id]) continue;
+      seen[id] = true;
+      list.push(id);
+    }
+  }
+
+  if (list.length === 0) {
+    var emptyRow = document.createElement('div');
+    emptyRow.style.cssText = 'padding:8px 12px;font-size:12px;opacity:0.75;';
+    emptyRow.textContent = modelsState && modelsState.fetching
+      ? customApiT('Loading models from your Custom API...', '正在从自定义 API 拉取模型列表...', '正在從自訂 API 拉取模型列表...')
+      : customApiT('Custom API active (no model list returned; tap Settings to set model ID).', '自定义 API 已启用（接口未返回列表，可在设置中手动填写模型 ID）。', '自訂 API 已啟用（介面未回傳列表，可在設定中手動填寫模型 ID）。');
+    listWrap.appendChild(emptyRow);
+    return;
+  }
+
+  for (var j = 0; j < list.length; j++) {
+    (function(modelId) {
+      var isSelected = activeModel ? (modelId === activeModel) : (j === 0);
+      var row = document.createElement('button');
+      row.type = 'button';
+      row.setAttribute('data-agy-custom-model', modelId);
+      row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:10px 12px;border:none;border-radius:10px;background:' + (isSelected ? 'rgba(59,130,246,0.16)' : 'transparent') + ';color:inherit;text-align:left;cursor:pointer;font-size:14px;line-height:1.35;';
+
+      var left = document.createElement('div');
+      left.style.cssText = 'display:flex;align-items:center;gap:8px;min-width:0;flex:1;';
+      var dot = document.createElement('span');
+      dot.style.cssText = 'width:8px;height:8px;border-radius:9999px;flex-shrink:0;background:' + (isSelected ? '#3b82f6' : 'rgba(148,163,184,0.6)') + ';';
+      var nameEl = document.createElement('span');
+      nameEl.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:' + (isSelected ? '600' : '400') + ';';
+      nameEl.textContent = modelId;
+      left.appendChild(dot);
+      left.appendChild(nameEl);
+
+      var right = document.createElement('span');
+      right.style.cssText = 'font-size:13px;font-weight:600;color:#3b82f6;flex-shrink:0;';
+      right.textContent = isSelected ? '✓' : '';
+
+      row.appendChild(left);
+      row.appendChild(right);
+
+      row.addEventListener('click', function(ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        try {
+          if (window.Android && typeof window.Android.setCustomApiModelOverride === 'function') {
+            window.Android.setCustomApiModelOverride(modelId);
+          }
+          var mInp = document.getElementById('agy-custom-api-model');
+          if (mInp) mInp.value = modelId;
+          var updated = readNativeCustomApiSettings();
+          updated.modelOverride = modelId;
+          renderCustomApiPickerRows(listWrap, statusEl, updated, readNativeCustomApiModels());
+          if (statusEl) {
+            statusEl.textContent = customApiT(
+              'Active: ' + modelId + ' (effective immediately)',
+              '当前生效：' + modelId + '（无需重启，立即生效）',
+              '目前生效：' + modelId + '（無需重啟，立即生效）'
+            );
+          }
+        } catch (e) {
+          warn('customApi.pickerSelect', e);
+        }
+      });
+
+      listWrap.appendChild(row);
+    })(list[j]);
+  }
+}
+
+function injectCustomApiIntoModelPicker() {
+  try {
+    var st = readNativeCustomApiSettings();
+    var existing = document.getElementById('agy-model-picker-custom-api-block');
+    if (!st.enabled || !st.baseUrl) {
+      if (existing && existing.parentElement) existing.parentElement.removeChild(existing);
+      return;
+    }
+
+    var found = findOpenModelPickerContainer();
+    if (!found || !found.container) return;
+
+    var container = found.container;
+    var block = container.querySelector('#agy-model-picker-custom-api-block');
+    var listWrap, statusEl, refreshBtn;
+
+    if (!block) {
+      block = document.createElement('div');
+      block.id = 'agy-model-picker-custom-api-block';
+      block.style.cssText = 'margin:6px 12px 10px 12px;padding:10px;border-radius:12px;border:1px solid rgba(59,130,246,0.35);background:rgba(59,130,246,0.08);';
+
+      var hdr = document.createElement('div');
+      hdr.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;padding:0 2px;';
+
+      var titleWrap = document.createElement('div');
+      titleWrap.style.cssText = 'display:flex;align-items:center;gap:6px;min-width:0;';
+      var title = document.createElement('span');
+      title.style.cssText = 'font-size:12px;font-weight:600;letter-spacing:0.02em;color:#60a5fa;';
+      title.textContent = customApiT('Custom API Models', '自定义 API 模型', '自訂 API 模型');
+      titleWrap.appendChild(title);
+
+      refreshBtn = document.createElement('button');
+      refreshBtn.id = 'agy-picker-custom-api-refresh';
+      refreshBtn.type = 'button';
+      refreshBtn.style.cssText = 'padding:2px 8px;border-radius:9999px;border:1px solid rgba(148,163,184,0.35);background:transparent;color:inherit;font-size:11px;cursor:pointer;flex-shrink:0;';
+      refreshBtn.textContent = customApiT('Refresh', '刷新列表', '重新整理');
+      refreshBtn.addEventListener('click', function(ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        var curSt = readNativeCustomApiSettings();
+        if (!curSt.baseUrl || !window.Android || typeof window.Android.fetchCustomApiModels !== 'function') return;
+        refreshBtn.disabled = true;
+        refreshBtn.textContent = customApiT('Loading...', '拉取中...', '載入中...');
+        window.Android.fetchCustomApiModels(curSt.protocol || 'auto', curSt.baseUrl, '', true);
+        if (customApiPickerPollTimer) clearInterval(customApiPickerPollTimer);
+        var ticks = 0;
+        customApiPickerPollTimer = setInterval(function() {
+          ticks++;
+          var ms = readNativeCustomApiModels();
+          if (!ms.fetching || ticks > 60) {
+            clearInterval(customApiPickerPollTimer);
+            customApiPickerPollTimer = null;
+            refreshBtn.disabled = false;
+            refreshBtn.textContent = customApiT('Refresh', '刷新列表', '重新整理');
+            renderCustomApiPickerRows(listWrap, statusEl, readNativeCustomApiSettings(), ms);
+          }
+        }, 250);
+      });
+
+      hdr.appendChild(titleWrap);
+      hdr.appendChild(refreshBtn);
+
+      listWrap = document.createElement('div');
+      listWrap.id = 'agy-picker-custom-api-list';
+      listWrap.style.cssText = 'display:flex;flex-direction:column;gap:2px;max-height:220px;overflow-y:auto;';
+
+      statusEl = document.createElement('div');
+      statusEl.id = 'agy-picker-custom-api-status';
+      statusEl.style.cssText = 'margin-top:6px;padding:0 4px;font-size:11px;opacity:0.78;';
+
+      block.appendChild(hdr);
+      block.appendChild(listWrap);
+      block.appendChild(statusEl);
+
+      // Insert right after the header bar inside the Model Picker sheet
+      var headerBar = found.headerNode.parentElement;
+      if (headerBar && headerBar.parentElement && container.contains(headerBar)) {
+        headerBar.parentElement.insertBefore(block, headerBar.nextSibling);
+      } else {
+        container.insertBefore(block, container.firstChild);
+      }
+    } else {
+      listWrap = block.querySelector('#agy-picker-custom-api-list');
+      statusEl = block.querySelector('#agy-picker-custom-api-status');
+      refreshBtn = block.querySelector('#agy-picker-custom-api-refresh');
+    }
+
+    var modelsState = readNativeCustomApiModels();
+    if ((!modelsState.ok || !Array.isArray(modelsState.models) || modelsState.models.length === 0 || modelsState.baseUrl !== st.baseUrl)
+        && !modelsState.fetching && customApiPickerAutoFetchUrl !== st.baseUrl) {
+      customApiPickerAutoFetchUrl = st.baseUrl;
+      if (window.Android && typeof window.Android.fetchCustomApiModels === 'function') {
+        window.Android.fetchCustomApiModels(st.protocol || 'auto', st.baseUrl, '', true);
+        if (customApiPickerPollTimer) clearInterval(customApiPickerPollTimer);
+        var autoTicks = 0;
+        customApiPickerPollTimer = setInterval(function() {
+          autoTicks++;
+          var ms = readNativeCustomApiModels();
+          if (!ms.fetching || autoTicks > 60) {
+            clearInterval(customApiPickerPollTimer);
+            customApiPickerPollTimer = null;
+            var lw = document.getElementById('agy-picker-custom-api-list');
+            var se = document.getElementById('agy-picker-custom-api-status');
+            if (lw) renderCustomApiPickerRows(lw, se, readNativeCustomApiSettings(), ms);
+          }
+        }, 250);
+      }
+    }
+
+    renderCustomApiPickerRows(listWrap, statusEl, st, readNativeCustomApiModels());
+    if (statusEl) {
+      var activeLabel = st.modelOverride || customApiT('default relay model', '中转站默认模型', '中轉站預設模型');
+      statusEl.textContent = customApiT(
+        'All chats route to Custom API (' + activeLabel + ')',
+        '所有对话将路由至自定义 API（' + activeLabel + '）',
+        '所有對話將路由至自訂 API（' + activeLabel + '）'
+      );
+    }
+  } catch (e) {
+    warn('customApi.modelPicker', e);
+  }
+}
+
+(function installCustomApiModelPickerObserver() {
+  if (typeof window === 'undefined' || window.__AG_CUSTOM_API_PICKER_OBS__) return;
+  window.__AG_CUSTOM_API_PICKER_OBS__ = true;
+  var scheduled = false;
+  function scheduleCheck() {
+    if (scheduled) return;
+    scheduled = true;
+    setTimeout(function() {
+      scheduled = false;
+      injectCustomApiIntoModelPicker();
+    }, 150);
+  }
+  try {
+    var obs = new MutationObserver(function(mutations) {
+      for (var i = 0; i < mutations.length; i++) {
+        if (mutations[i].addedNodes && mutations[i].addedNodes.length > 0) {
+          scheduleCheck();
+          return;
+        }
+      }
+    });
+    if (document.body) {
+      obs.observe(document.body, { childList: true, subtree: true });
+    } else {
+      document.addEventListener('DOMContentLoaded', function() {
+        if (document.body) obs.observe(document.body, { childList: true, subtree: true });
+      });
+    }
+  } catch (e) {}
+})();

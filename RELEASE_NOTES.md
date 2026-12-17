@@ -1,5 +1,9 @@
 # Release Notes
 
+## v2.41.1-fix10 (versionCode 71)
+
+Actually, I didn't really fix it in the last version either, so I'm fixing it again in this one haha.
+
 ## v2.41.1-fix9 (versionCode 70)
 
 Fixed and upgraded the **Custom API / Relay** integration in **Settings → Application**:

@@ -89,6 +89,7 @@ public final class AppHtmlInjector {
                     + "setCustomApiSettings:function(e,p,u,k,ka,m){return _nb.setCustomApiSettingsAuth(_bt,!!e,String(p||'auto'),String(u||''),String(k||''),!!ka,String(m||''));},"
                     + "resetCustomApiSettings:function(){return _nb.resetCustomApiSettingsAuth(_bt);},"
                     + "getCustomApiModelsJson:function(){return _nb.getCustomApiModelsJson();},"
+                    + "setCustomApiModelOverride:function(m){return _nb.setCustomApiModelOverrideAuth(_bt,String(m||''));},"
                     + "fetchCustomApiModels:function(p,u,k,ka){return _nb.fetchCustomApiModelsAuth(_bt,String(p||'auto'),String(u||''),String(k||''),!!ka);}"
                     + "});"
                     + "try{Object.defineProperty(window,'Android',{value:_api,writable:false,configurable:false});}catch(_e2){window.Android=_api;}"

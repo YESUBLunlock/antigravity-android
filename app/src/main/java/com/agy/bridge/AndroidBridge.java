@@ -523,6 +523,13 @@ public final class AndroidBridge {
     }
 
     @JavascriptInterface
+    public boolean setCustomApiModelOverrideAuth(String authToken, String modelOverride) {
+        if (!isAuthorized(authToken)) return false;
+        com.agy.core.CustomApiPrefs.setModelOverride(appContext, modelOverride);
+        return true;
+    }
+
+    @JavascriptInterface
     public boolean resetCustomApiSettingsAuth(String authToken) {
         if (!isAuthorized(authToken)) return false;
         com.agy.core.CustomApiPrefs.reset(appContext);

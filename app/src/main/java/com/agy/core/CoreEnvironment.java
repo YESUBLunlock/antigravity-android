@@ -66,15 +66,19 @@ public final class CoreEnvironment {
         if (CustomApiPrefs.isEnabled(rm.appContext())) {
             String effectiveApiUrl = CustomApiPrefs.resolveEffectiveApiServerUrl(
                     rm.appContext(), CoreRuntimeState.customApiProxyUrl);
+            String effectiveCloudCodeUrl = CustomApiPrefs.resolveEffectiveCloudCodeEndpoint(
+                    rm.appContext(), CoreRuntimeState.customApiProxyUrl);
+            env.put("CLOUD_CODE_URL", effectiveCloudCodeUrl);
             env.put("GOOGLE_GEMINI_BASE_URL", effectiveApiUrl);
+            env.put("GOOGLE_VERTEX_BASE_URL", effectiveApiUrl);
             String customKey = CustomApiPrefs.getApiKey(rm.appContext());
-            if (!customKey.isEmpty()) {
-                env.put("GEMINI_API_KEY", customKey);
-                env.put("GOOGLE_API_KEY", customKey);
-            }
+            String envKey = !customKey.isEmpty() ? customKey : "agy-custom-api-key";
+            env.put("GEMINI_API_KEY", envKey);
+            env.put("GOOGLE_API_KEY", envKey);
             Log.i(TAG, "core env: custom API protocol="
                     + CustomApiPrefs.getProtocol(rm.appContext())
-                    + " endpoint=" + effectiveApiUrl);
+                    + " endpoint=" + effectiveApiUrl
+                    + " cloudCodeUrl=" + effectiveCloudCodeUrl);
         }
         // Configure browser and desktop environment so core OAuth/open tools find the browser
         File xdgOpen = new File(bin, "xdg-open");
