@@ -157,9 +157,10 @@ public final class CustomApiProxyServer {
         }
 
         String baseUrl = CustomApiPrefs.getBaseUrl(appContext);
-        String protocol = CustomApiPrefs.resolveProtocol(CustomApiPrefs.getProtocol(appContext), baseUrl);
+        String configuredProtocol = CustomApiPrefs.getProtocol(appContext);
         String apiKey = resolveApiKey(headers, query);
         String modelOverride = CustomApiPrefs.getModelOverride(appContext);
+        String protocol = CustomApiPrefs.resolveProtocol(configuredProtocol, baseUrl, modelOverride);
 
         if (baseUrl.isEmpty()) {
             sendJsonError(out, 503, "Custom API base URL is not configured");
@@ -238,25 +239,45 @@ public final class CustomApiProxyServer {
             }
         }
 
+        boolean isOrchestrator = isOrchestratorRequest(requestedModel, outerReq, geminiReq);
+        String thinkingLevel = CustomApiPrefs.getThinkingLevel(appContext);
         String effectiveModel = !modelOverride.isEmpty() ? modelOverride : requestedModel;
+
+        if (isOrchestrator) {
+            String orchMode = CustomApiPrefs.getOrchestratorMode(appContext);
+            if (CustomApiPrefs.ORCHESTRATOR_MODE_SUBSCRIPTION.equals(orchMode) && isV1InternalGen) {
+                Log.i(TAG, "orchestrator -> subscription passthrough for " + requestedModel);
+                forwardCloudCodeControlPlane(method, path, query, headers, bodyBytes, out);
+                return;
+            }
+            String orchModel = CustomApiPrefs.getOrchestratorModel(appContext);
+            if (!orchModel.isEmpty()) {
+                effectiveModel = orchModel;
+            }
+            thinkingLevel = CustomApiPrefs.getOrchestratorThinking(appContext);
+        }
+
         if (effectiveModel.isEmpty()) {
             effectiveModel = CustomApiPrefs.PROTOCOL_GEMINI.equals(protocol) ? "gemini-2.5-pro" : "gpt-4o";
         }
+        protocol = CustomApiPrefs.resolveProtocol(configuredProtocol, baseUrl, effectiveModel);
+
         boolean isStream = path.contains(":streamGenerateContent")
                 || path.contains(":streamGenerateChat")
                 || query.toLowerCase(Locale.US).contains("alt=sse");
 
         Log.i(TAG, "routing " + path + " -> protocol=" + protocol + " model=" + effectiveModel
+                + " thinking=" + thinkingLevel + " orch=" + isOrchestrator
                 + " stream=" + isStream + " v1internal=" + isV1InternalGen);
 
         if (CustomApiPrefs.PROTOCOL_GEMINI.equals(protocol)) {
-            handleGeminiFromV1Internal(geminiReq, baseUrl, apiKey, effectiveModel, isStream, out);
+            handleGeminiFromV1Internal(geminiReq, baseUrl, apiKey, effectiveModel, thinkingLevel, isStream, out);
         } else if (CustomApiPrefs.PROTOCOL_ANTHROPIC.equals(protocol)) {
-            handleAnthropic(geminiReq, baseUrl, apiKey, effectiveModel, isStream, isV1InternalGen, out);
+            handleAnthropic(geminiReq, baseUrl, apiKey, effectiveModel, thinkingLevel, isStream, isV1InternalGen, out);
         } else if (CustomApiPrefs.PROTOCOL_OPENAI_RESPONSES.equals(protocol)) {
-            handleOpenAiResponses(geminiReq, baseUrl, apiKey, effectiveModel, isStream, isV1InternalGen, out);
+            handleOpenAiResponses(geminiReq, baseUrl, apiKey, effectiveModel, thinkingLevel, isStream, isV1InternalGen, out);
         } else {
-            handleOpenAiChat(geminiReq, baseUrl, apiKey, effectiveModel, isStream, isV1InternalGen, out);
+            handleOpenAiChat(geminiReq, baseUrl, apiKey, effectiveModel, thinkingLevel, isStream, isV1InternalGen, out);
         }
     }
 
@@ -375,9 +396,44 @@ public final class CustomApiProxyServer {
         conn.disconnect();
     }
 
+    private static boolean isOrchestratorRequest(String requestedModel, JSONObject outerReq, JSONObject geminiReq) {
+        String rm = requestedModel == null ? "" : requestedModel.toLowerCase(Locale.US);
+        if (rm.contains("orchestrator")) return true;
+        String reqType = outerReq != null ? outerReq.optString("requestType", "").toLowerCase(Locale.US) : "";
+        if (reqType.contains("orchestrator") || reqType.contains("planner")) return true;
+        String sys = extractSystemInstruction(geminiReq);
+        if (!sys.isEmpty()) {
+            String head = sys.length() > 400 ? sys.substring(0, 400).toLowerCase(Locale.US) : sys.toLowerCase(Locale.US);
+            if (head.contains("you are an orchestrator") || head.contains("orchestrator agent")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static int thinkingBudgetForLevel(String level) {
+        String l = CustomApiPrefs.normalizeThinkingLevel(level);
+        if (CustomApiPrefs.THINKING_OFF.equals(l)) return 0;
+        if (CustomApiPrefs.THINKING_LOW.equals(l)) return 4096;
+        if (CustomApiPrefs.THINKING_HIGH.equals(l)) return 24576;
+        return 10240;
+    }
+
     private void handleGeminiFromV1Internal(JSONObject geminiReq, String baseUrl, String apiKey,
-                                            String model, boolean isStream, OutputStream out) throws IOException {
+                                            String model, String thinkingLevel, boolean isStream, OutputStream out) throws IOException {
         try {
+            JSONObject payload = new JSONObject(geminiReq.toString());
+            JSONObject genCfg = payload.optJSONObject("generationConfig");
+            if (genCfg == null) {
+                genCfg = new JSONObject();
+                payload.put("generationConfig", genCfg);
+            }
+            JSONObject tc = genCfg.optJSONObject("thinkingConfig");
+            if (tc == null) {
+                tc = new JSONObject();
+                genCfg.put("thinkingConfig", tc);
+            }
+            tc.put("thinkingBudget", thinkingBudgetForLevel(thinkingLevel));
             String geminiPath = "/v1beta/models/" + model + (isStream ? ":streamGenerateContent" : ":generateContent");
             String query = isStream ? "alt=sse" : "";
             String targetUrl = joinGeminiUrl(baseUrl, geminiPath, query);
@@ -389,7 +445,7 @@ public final class CustomApiProxyServer {
             }
             conn.setDoOutput(true);
             try (OutputStream cos = conn.getOutputStream()) {
-                cos.write(geminiReq.toString().getBytes(StandardCharsets.UTF_8));
+                cos.write(payload.toString().getBytes(StandardCharsets.UTF_8));
             }
             int code = conn.getResponseCode();
             if (code >= 400) {
@@ -490,9 +546,9 @@ public final class CustomApiProxyServer {
     // -------------------------------------------------------------------------
 
     private void handleOpenAiChat(JSONObject geminiReq, String baseUrl, String apiKey,
-                                  String model, boolean isStream, boolean wrapV1Internal, OutputStream out) throws IOException {
+                                  String model, String thinkingLevel, boolean isStream, boolean wrapV1Internal, OutputStream out) throws IOException {
         try {
-            JSONObject payload = buildOpenAiChatRequest(geminiReq, model, isStream);
+            JSONObject payload = buildOpenAiChatRequest(geminiReq, model, thinkingLevel, isStream);
             String endpoint = resolveOpenAiEndpoint(baseUrl, "/chat/completions");
             HttpURLConnection conn = openConnection(endpoint, "POST");
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
@@ -529,11 +585,15 @@ public final class CustomApiProxyServer {
         }
     }
 
-    static JSONObject buildOpenAiChatRequest(JSONObject geminiReq, String model, boolean isStream)
+    static JSONObject buildOpenAiChatRequest(JSONObject geminiReq, String model, String thinkingLevel, boolean isStream)
             throws Exception {
         JSONObject req = new JSONObject();
         req.put("model", model);
         req.put("stream", isStream);
+        String normThink = CustomApiPrefs.normalizeThinkingLevel(thinkingLevel);
+        if (!CustomApiPrefs.THINKING_OFF.equals(normThink)) {
+            req.put("reasoning_effort", normThink);
+        }
         if (isStream) {
             JSONObject streamOpts = new JSONObject();
             streamOpts.put("include_usage", true);
@@ -807,9 +867,9 @@ public final class CustomApiProxyServer {
     // -------------------------------------------------------------------------
 
     private void handleOpenAiResponses(JSONObject geminiReq, String baseUrl, String apiKey,
-                                       String model, boolean isStream, boolean wrapV1Internal, OutputStream out) throws IOException {
+                                       String model, String thinkingLevel, boolean isStream, boolean wrapV1Internal, OutputStream out) throws IOException {
         try {
-            JSONObject payload = buildOpenAiResponsesRequest(geminiReq, model, isStream);
+            JSONObject payload = buildOpenAiResponsesRequest(geminiReq, model, thinkingLevel, isStream);
             String endpoint = resolveOpenAiEndpoint(baseUrl, "/responses");
             HttpURLConnection conn = openConnection(endpoint, "POST");
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
@@ -842,11 +902,17 @@ public final class CustomApiProxyServer {
         }
     }
 
-    static JSONObject buildOpenAiResponsesRequest(JSONObject geminiReq, String model, boolean isStream)
+    static JSONObject buildOpenAiResponsesRequest(JSONObject geminiReq, String model, String thinkingLevel, boolean isStream)
             throws Exception {
         JSONObject req = new JSONObject();
         req.put("model", model);
         req.put("stream", isStream);
+        String normThink = CustomApiPrefs.normalizeThinkingLevel(thinkingLevel);
+        if (!CustomApiPrefs.THINKING_OFF.equals(normThink)) {
+            JSONObject reasoning = new JSONObject();
+            reasoning.put("effort", normThink);
+            req.put("reasoning", reasoning);
+        }
 
         String sys = extractSystemInstruction(geminiReq);
         if (!sys.isEmpty()) {
@@ -1040,9 +1106,9 @@ public final class CustomApiProxyServer {
     // -------------------------------------------------------------------------
 
     private void handleAnthropic(JSONObject geminiReq, String baseUrl, String apiKey,
-                                 String model, boolean isStream, boolean wrapV1Internal, OutputStream out) throws IOException {
+                                 String model, String thinkingLevel, boolean isStream, boolean wrapV1Internal, OutputStream out) throws IOException {
         try {
-            JSONObject payload = buildAnthropicRequest(geminiReq, model, isStream);
+            JSONObject payload = buildAnthropicRequest(geminiReq, model, thinkingLevel, isStream);
             String endpoint = resolveAnthropicEndpoint(baseUrl);
             HttpURLConnection conn = openConnection(endpoint, "POST");
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
@@ -1076,7 +1142,7 @@ public final class CustomApiProxyServer {
         }
     }
 
-    static JSONObject buildAnthropicRequest(JSONObject geminiReq, String model, boolean isStream)
+    static JSONObject buildAnthropicRequest(JSONObject geminiReq, String model, String thinkingLevel, boolean isStream)
             throws Exception {
         JSONObject req = new JSONObject();
         req.put("model", model);
@@ -1092,6 +1158,16 @@ public final class CustomApiProxyServer {
             if (genCfg.has("topP")) req.put("top_p", genCfg.optDouble("topP"));
             JSONArray stop = genCfg.optJSONArray("stopSequences");
             if (stop != null && stop.length() > 0) req.put("stop_sequences", stop);
+        }
+        int budget = thinkingBudgetForLevel(thinkingLevel);
+        if (budget > 0) {
+            JSONObject thinking = new JSONObject();
+            thinking.put("type", "enabled");
+            thinking.put("budget_tokens", budget);
+            req.put("thinking", thinking);
+            maxTokens = Math.max(maxTokens, budget + 4096);
+            req.remove("temperature");
+            req.remove("top_p");
         }
         req.put("max_tokens", maxTokens);
 
@@ -1708,20 +1784,30 @@ public final class CustomApiProxyServer {
         return key.startsWith("Bearer ") ? key : "Bearer " + key;
     }
 
+    private static String stripKnownEndpointSuffix(String cleanUrl) {
+        String u = cleanUrl;
+        String lower = u.toLowerCase(Locale.US);
+        String[] known = new String[]{"/chat/completions", "/responses", "/messages"};
+        for (String suf : known) {
+            if (lower.endsWith(suf)) {
+                u = u.substring(0, u.length() - suf.length());
+                break;
+            }
+        }
+        while (u.endsWith("/")) {
+            u = u.substring(0, u.length() - 1);
+        }
+        return u;
+    }
+
     static String resolveOpenAiEndpoint(String baseUrl, String suffix) {
         String clean = CustomApiPrefs.normalizeBaseUrl(baseUrl);
         String lower = clean.toLowerCase(Locale.US);
         if (lower.endsWith(suffix) || lower.contains(suffix + "?")) {
             return clean;
         }
-        if ("/models".equals(suffix)) {
-            if (lower.endsWith("/chat/completions")) {
-                return clean.substring(0, clean.length() - "/chat/completions".length()) + "/models";
-            }
-            if (lower.endsWith("/responses")) {
-                return clean.substring(0, clean.length() - "/responses".length()) + "/models";
-            }
-        }
+        clean = stripKnownEndpointSuffix(clean);
+        lower = clean.toLowerCase(Locale.US);
         if (lower.matches(".*/v\\d+([a-z0-9]*)?$") || lower.endsWith("/openai")) {
             return clean + suffix;
         }
@@ -1734,6 +1820,8 @@ public final class CustomApiProxyServer {
         if (lower.endsWith("/messages") || lower.contains("/messages?")) {
             return clean;
         }
+        clean = stripKnownEndpointSuffix(clean);
+        lower = clean.toLowerCase(Locale.US);
         if (lower.matches(".*/v\\d+([a-z0-9]*)?$")) {
             return clean + "/messages";
         }
@@ -1741,10 +1829,12 @@ public final class CustomApiProxyServer {
     }
 
     private static String joinGeminiUrl(String baseUrl, String path, String query) {
-        String clean = CustomApiPrefs.normalizeBaseUrl(baseUrl);
+        String clean = stripKnownEndpointSuffix(CustomApiPrefs.normalizeBaseUrl(baseUrl));
         String p = path;
         if (clean.endsWith("/v1beta") && p.startsWith("/v1beta")) {
             p = p.substring("/v1beta".length());
+        } else if (clean.endsWith("/v1") && p.startsWith("/v1beta")) {
+            clean = clean.substring(0, clean.length() - "/v1".length());
         } else if (clean.endsWith("/v1") && p.startsWith("/v1/")) {
             p = p.substring("/v1".length());
         }
