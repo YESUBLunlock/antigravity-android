@@ -2,9 +2,10 @@
 
 ## v2.41.1-fix9 (versionCode 70)
 
-Improved the **Custom API / Relay** settings card in **Settings → Application**:
-- Aligned card container, spacing, switches, and stacked mobile-friendly controls with native Application settings (plus Traditional Chinese, Simplified Chinese, and English localization).
-- Added automatic upstream model list fetching (**Fetch Models** / auto-load on open) across OpenAI (`/v1/models`), Anthropic (`/v1/models`), and Gemini (`/v1beta/models`) with a dropdown model picker synced with manual model input.
+Fixed and upgraded the **Custom API / Relay** integration in **Settings → Application**:
+- **Fixed API Key Input & IME Focus Loss:** Anchored the Custom API card after the Permissions section (eliminating DOM re-insertion conflicts with `permissions-bridge.js`), skipped card DOM mutations while any input is focused, blocked global keyboard shortcut interception on inputs, and added a Show/Hide toggle for the API Key field.
+- **Fixed Custom API & Model Routing:** Routed both `--api_server_url` and `--cloud_code_endpoint` (`/v1internal:streamGenerateContent`, `/v1internal:generateContent`, `/v1internal:countTokens`) through the custom API dispatcher when enabled so all model requests strictly use the user-configured endpoint and model override instead of falling back to Google's default models, while transparently forwarding non-LLM Cloud Code control-plane calls.
+- **UI & Copy Polish + Auto Model List:** Aligned mobile card layout with native Application settings (zh-TW / zh-CN / en), removed redundant proxy protocol status text, and added automatic upstream model list fetching across OpenAI, Anthropic, and Gemini endpoints.
 
 ## v2.41.1-fix8 (versionCode 69)
 

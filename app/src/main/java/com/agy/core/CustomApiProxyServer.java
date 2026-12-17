@@ -172,18 +172,18 @@ public final class CustomApiProxyServer {
             return;
         }
 
-        if (CustomApiPrefs.PROTOCOL_GEMINI.equals(protocol)) {
-            forwardGeminiPassthrough(method, path, query, headers, bodyBytes, baseUrl, apiKey, modelOverride, out);
+        // Cloud Code internal control-plane endpoints (auth/quota/user info) pass through to Google,
+        // while LLM generation endpoints (/v1internal:streamGenerateContent, :generateContent, :countTokens)
+        // are strictly intercepted and routed to the user's Custom API & model.
+        boolean isV1Internal = path.startsWith("/v1internal:");
+        boolean isV1InternalGen = "/v1internal:streamGenerateContent".equals(path)
+                || "/v1internal:generateContent".equals(path);
+        if (isV1Internal && !isV1InternalGen && !"/v1internal:countTokens".equals(path)) {
+            forwardCloudCodeControlPlane(method, path, query, headers, bodyBytes, out);
             return;
         }
 
-        // Model list & model info endpoints
-        if ("GET".equals(method) && isModelsEndpoint(path)) {
-            handleModelsList(protocol, baseUrl, apiKey, modelOverride, path, out);
-            return;
-        }
-
-        // Token counting fallback
+        // Token counting fallback (both /v1beta/...:countTokens and /v1internal:countTokens)
         if ("POST".equals(method) && path.endsWith(":countTokens")) {
             int estTokens = Math.max(1, bodyBytes.length / 4);
             JSONObject resp = new JSONObject();
@@ -195,38 +195,169 @@ public final class CustomApiProxyServer {
             return;
         }
 
-        // GenerateContent / StreamGenerateContent
-        String requestedModel = extractModelFromGeminiPath(path);
-        String effectiveModel = !modelOverride.isEmpty() ? modelOverride : requestedModel;
-        if (effectiveModel.isEmpty()) {
-            effectiveModel = "gpt-4o";
+        // Model list & model info endpoints
+        if ("GET".equals(method) && isModelsEndpoint(path)) {
+            handleModelsList(protocol, baseUrl, apiKey, modelOverride, path, out);
+            return;
         }
-        boolean isStream = path.contains(":streamGenerateContent")
-                || query.toLowerCase(Locale.US).contains("alt=sse");
 
-        JSONObject geminiReq;
+        // Direct Gemini passthrough for non-v1internal paths when protocol is Gemini
+        if (!isV1InternalGen && CustomApiPrefs.PROTOCOL_GEMINI.equals(protocol)) {
+            forwardGeminiPassthrough(method, path, query, headers, bodyBytes, baseUrl, apiKey, modelOverride, out);
+            return;
+        }
+
+        // Parse request JSON (unwrap Cloud Code {"model":..., "request":{...}} envelope if v1internal)
+        JSONObject outerReq;
         try {
             String rawJson = bodyBytes.length > 0
                     ? new String(bodyBytes, StandardCharsets.UTF_8)
                     : "{}";
-            geminiReq = new JSONObject(rawJson);
+            outerReq = new JSONObject(rawJson);
         } catch (Exception e) {
             sendJsonError(out, 400, "Invalid JSON body: " + e.getMessage());
             return;
         }
 
-        if (CustomApiPrefs.PROTOCOL_ANTHROPIC.equals(protocol)) {
-            handleAnthropic(geminiReq, baseUrl, apiKey, effectiveModel, isStream, out);
+        JSONObject geminiReq = outerReq;
+        String requestedModel = extractModelFromGeminiPath(path);
+        if (isV1InternalGen) {
+            String envModel = outerReq.optString("model", "");
+            if (!envModel.isEmpty()) {
+                requestedModel = envModel.startsWith("models/") ? envModel.substring("models/".length()) : envModel;
+            }
+            JSONObject inner = outerReq.optJSONObject("request");
+            if (inner != null) {
+                geminiReq = inner;
+            }
+        }
+
+        String effectiveModel = !modelOverride.isEmpty() ? modelOverride : requestedModel;
+        if (effectiveModel.isEmpty()) {
+            effectiveModel = CustomApiPrefs.PROTOCOL_GEMINI.equals(protocol) ? "gemini-2.5-pro" : "gpt-4o";
+        }
+        boolean isStream = path.contains(":streamGenerateContent")
+                || query.toLowerCase(Locale.US).contains("alt=sse");
+
+        Log.i(TAG, "routing " + path + " -> protocol=" + protocol + " model=" + effectiveModel
+                + " stream=" + isStream + " v1internal=" + isV1InternalGen);
+
+        if (CustomApiPrefs.PROTOCOL_GEMINI.equals(protocol)) {
+            handleGeminiFromV1Internal(geminiReq, baseUrl, apiKey, effectiveModel, isStream, out);
+        } else if (CustomApiPrefs.PROTOCOL_ANTHROPIC.equals(protocol)) {
+            handleAnthropic(geminiReq, baseUrl, apiKey, effectiveModel, isStream, isV1InternalGen, out);
         } else if (CustomApiPrefs.PROTOCOL_OPENAI_RESPONSES.equals(protocol)) {
-            handleOpenAiResponses(geminiReq, baseUrl, apiKey, effectiveModel, isStream, out);
+            handleOpenAiResponses(geminiReq, baseUrl, apiKey, effectiveModel, isStream, isV1InternalGen, out);
         } else {
-            handleOpenAiChat(geminiReq, baseUrl, apiKey, effectiveModel, isStream, out);
+            handleOpenAiChat(geminiReq, baseUrl, apiKey, effectiveModel, isStream, isV1InternalGen, out);
         }
     }
 
     // -------------------------------------------------------------------------
     // 1. Gemini Passthrough (with optional Model Override & API Key injection)
     // -------------------------------------------------------------------------
+
+    private void forwardCloudCodeControlPlane(String method, String path, String query,
+                                              Map<String, String> headers, byte[] bodyBytes,
+                                              OutputStream out) throws IOException {
+        String targetUrl = CustomApiPrefs.DEFAULT_CLOUD_CODE_ENDPOINT + path
+                + (query == null || query.isEmpty() ? "" : "?" + query);
+        HttpURLConnection conn = openConnection(targetUrl, method);
+        for (Map.Entry<String, String> e : headers.entrySet()) {
+            String k = e.getKey();
+            if ("host".equals(k) || "content-length".equals(k) || "transfer-encoding".equals(k)
+                    || "connection".equals(k) || "accept-encoding".equals(k)) {
+                continue;
+            }
+            conn.setRequestProperty(k, e.getValue());
+        }
+        if (bodyBytes.length > 0 && ("POST".equals(method) || "PUT".equals(method) || "PATCH".equals(method))) {
+            conn.setDoOutput(true);
+            try (OutputStream cos = conn.getOutputStream()) {
+                cos.write(bodyBytes);
+            }
+        }
+        int code = conn.getResponseCode();
+        String ct = conn.getContentType();
+        if (ct == null || ct.isEmpty()) ct = "application/json; charset=utf-8";
+        boolean sse = ct.toLowerCase(Locale.US).contains("text/event-stream");
+        InputStream respIn = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+        if (sse) {
+            writeHeaders(out, code, statusText(code), ct, -1, true);
+            if (respIn != null) {
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = respIn.read(buf)) != -1) {
+                    out.write(buf, 0, n);
+                    out.flush();
+                }
+            }
+        } else {
+            byte[] respBytes = respIn != null ? readAllBytes(respIn) : new byte[0];
+            writeHeaders(out, code, statusText(code), ct, respBytes.length, false);
+            out.write(respBytes);
+            out.flush();
+        }
+        conn.disconnect();
+    }
+
+    private void handleGeminiFromV1Internal(JSONObject geminiReq, String baseUrl, String apiKey,
+                                            String model, boolean isStream, OutputStream out) throws IOException {
+        try {
+            String geminiPath = "/v1beta/models/" + model + (isStream ? ":streamGenerateContent" : ":generateContent");
+            String query = isStream ? "alt=sse" : "";
+            String targetUrl = joinGeminiUrl(baseUrl, geminiPath, query);
+            HttpURLConnection conn = openConnection(targetUrl, "POST");
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            if (!apiKey.isEmpty()) {
+                conn.setRequestProperty("x-goog-api-key", apiKey);
+                conn.setRequestProperty("Authorization", formatBearer(apiKey));
+            }
+            conn.setDoOutput(true);
+            try (OutputStream cos = conn.getOutputStream()) {
+                cos.write(geminiReq.toString().getBytes(StandardCharsets.UTF_8));
+            }
+            int code = conn.getResponseCode();
+            if (code >= 400) {
+                String err = readStreamAsString(conn.getErrorStream());
+                conn.disconnect();
+                sendJsonError(out, code, "Upstream Gemini error (" + code + "): " + err);
+                return;
+            }
+            if (isStream) {
+                writeHeaders(out, 200, "OK", "text/event-stream; charset=utf-8", -1, true);
+                BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8));
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if (!line.startsWith("data:")) continue;
+                    String data = line.substring(5).trim();
+                    if (data.isEmpty() || "[DONE]".equals(data)) continue;
+                    try {
+                        JSONObject chunk = new JSONObject(data);
+                        writeSseEvent(out, wrapResponseIfNeeded(chunk, true));
+                    } catch (Exception ignored) {
+                    }
+                }
+                out.flush();
+            } else {
+                String respStr = readStreamAsString(conn.getInputStream());
+                JSONObject resp = new JSONObject(respStr);
+                sendJson(out, 200, wrapResponseIfNeeded(resp, true).toString());
+            }
+            conn.disconnect();
+        } catch (Exception e) {
+            Log.e(TAG, "Gemini v1internal proxy failed", e);
+            sendJsonError(out, 502, "Proxy error (Gemini): " + e.getMessage());
+        }
+    }
+
+    private static JSONObject wrapResponseIfNeeded(JSONObject geminiChunk, boolean wrapV1Internal)
+            throws Exception {
+        if (!wrapV1Internal) return geminiChunk;
+        JSONObject wrapped = new JSONObject();
+        wrapped.put("response", geminiChunk);
+        return wrapped;
+    }
 
     private void forwardGeminiPassthrough(String method, String path, String query,
                                           Map<String, String> headers, byte[] bodyBytes,
@@ -285,7 +416,7 @@ public final class CustomApiProxyServer {
     // -------------------------------------------------------------------------
 
     private void handleOpenAiChat(JSONObject geminiReq, String baseUrl, String apiKey,
-                                  String model, boolean isStream, OutputStream out) throws IOException {
+                                  String model, boolean isStream, boolean wrapV1Internal, OutputStream out) throws IOException {
         try {
             JSONObject payload = buildOpenAiChatRequest(geminiReq, model, isStream);
             String endpoint = resolveOpenAiEndpoint(baseUrl, "/chat/completions");
@@ -310,12 +441,12 @@ public final class CustomApiProxyServer {
             }
 
             if (isStream) {
-                streamOpenAiChatToGemini(conn.getInputStream(), out);
+                streamOpenAiChatToGemini(conn.getInputStream(), wrapV1Internal, out);
             } else {
                 String respStr = readStreamAsString(conn.getInputStream());
                 JSONObject oai = new JSONObject(respStr);
                 JSONObject geminiResp = openAiChatResponseToGemini(oai);
-                sendJson(out, 200, geminiResp.toString());
+                sendJson(out, 200, wrapResponseIfNeeded(geminiResp, wrapV1Internal).toString());
             }
             conn.disconnect();
         } catch (Exception e) {
@@ -475,7 +606,7 @@ public final class CustomApiProxyServer {
         return req;
     }
 
-    private void streamOpenAiChatToGemini(InputStream in, OutputStream out) throws Exception {
+    private void streamOpenAiChatToGemini(InputStream in, boolean wrapV1Internal, OutputStream out) throws Exception {
         writeHeaders(out, 200, "OK", "text/event-stream; charset=utf-8", -1, true);
         BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
         Map<Integer, ToolCallAcc> toolAcc = new LinkedHashMap<>();
@@ -536,7 +667,7 @@ public final class CustomApiProxyServer {
                 }
             }
             if (outParts.length() > 0) {
-                writeSseEvent(out, buildGeminiChunk(outParts, null, null));
+                writeSseEvent(out, wrapResponseIfNeeded(buildGeminiChunk(outParts, null, null), wrapV1Internal));
             }
         }
 
@@ -549,7 +680,7 @@ public final class CustomApiProxyServer {
         String mappedFinish = mapOpenAiFinishReason(lastFinishReason);
         JSONObject usageMeta = mapOpenAiUsage(lastUsage);
         if (finalParts.length() > 0 || mappedFinish != null || usageMeta != null) {
-            writeSseEvent(out, buildGeminiChunk(finalParts, mappedFinish != null ? mappedFinish : "STOP", usageMeta));
+            writeSseEvent(out, wrapResponseIfNeeded(buildGeminiChunk(finalParts, mappedFinish != null ? mappedFinish : "STOP", usageMeta), wrapV1Internal));
         }
         out.flush();
     }
@@ -602,7 +733,7 @@ public final class CustomApiProxyServer {
     // -------------------------------------------------------------------------
 
     private void handleOpenAiResponses(JSONObject geminiReq, String baseUrl, String apiKey,
-                                       String model, boolean isStream, OutputStream out) throws IOException {
+                                       String model, boolean isStream, boolean wrapV1Internal, OutputStream out) throws IOException {
         try {
             JSONObject payload = buildOpenAiResponsesRequest(geminiReq, model, isStream);
             String endpoint = resolveOpenAiEndpoint(baseUrl, "/responses");
@@ -624,11 +755,11 @@ public final class CustomApiProxyServer {
                 return;
             }
             if (isStream) {
-                streamOpenAiResponsesToGemini(conn.getInputStream(), out);
+                streamOpenAiResponsesToGemini(conn.getInputStream(), wrapV1Internal, out);
             } else {
                 String respStr = readStreamAsString(conn.getInputStream());
                 JSONObject resp = new JSONObject(respStr);
-                sendJson(out, 200, openAiResponsesToGemini(resp).toString());
+                sendJson(out, 200, wrapResponseIfNeeded(openAiResponsesToGemini(resp), wrapV1Internal).toString());
             }
             conn.disconnect();
         } catch (Exception e) {
@@ -739,7 +870,7 @@ public final class CustomApiProxyServer {
         return req;
     }
 
-    private void streamOpenAiResponsesToGemini(InputStream in, OutputStream out) throws Exception {
+    private void streamOpenAiResponsesToGemini(InputStream in, boolean wrapV1Internal, OutputStream out) throws Exception {
         writeHeaders(out, 200, "OK", "text/event-stream; charset=utf-8", -1, true);
         BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
         JSONObject usageMeta = null;
@@ -762,7 +893,7 @@ public final class CustomApiProxyServer {
                     JSONObject p = new JSONObject();
                     p.put("text", delta);
                     parts.put(p);
-                    writeSseEvent(out, buildGeminiChunk(parts, null, null));
+                    writeSseEvent(out, wrapResponseIfNeeded(buildGeminiChunk(parts, null, null), wrapV1Internal));
                 }
             } else if ("response.reasoning_summary_text.delta".equals(type)) {
                 String delta = ev.optString("delta", "");
@@ -772,7 +903,7 @@ public final class CustomApiProxyServer {
                     p.put("text", delta);
                     p.put("thought", true);
                     parts.put(p);
-                    writeSseEvent(out, buildGeminiChunk(parts, null, null));
+                    writeSseEvent(out, wrapResponseIfNeeded(buildGeminiChunk(parts, null, null), wrapV1Internal));
                 }
             } else if ("response.output_item.done".equals(type)) {
                 JSONObject item = ev.optJSONObject("item");
@@ -782,7 +913,7 @@ public final class CustomApiProxyServer {
                             item.optString("name", "tool"),
                             item.optString("arguments", "{}"),
                             item.optString("call_id", "")));
-                    writeSseEvent(out, buildGeminiChunk(parts, null, null));
+                    writeSseEvent(out, wrapResponseIfNeeded(buildGeminiChunk(parts, null, null), wrapV1Internal));
                 }
             } else if ("response.completed".equals(type)) {
                 JSONObject resp = ev.optJSONObject("response");
@@ -791,7 +922,7 @@ public final class CustomApiProxyServer {
                 }
             }
         }
-        writeSseEvent(out, buildGeminiChunk(new JSONArray(), "STOP", usageMeta));
+        writeSseEvent(out, wrapResponseIfNeeded(buildGeminiChunk(new JSONArray(), "STOP", usageMeta), wrapV1Internal));
         out.flush();
     }
 
@@ -835,7 +966,7 @@ public final class CustomApiProxyServer {
     // -------------------------------------------------------------------------
 
     private void handleAnthropic(JSONObject geminiReq, String baseUrl, String apiKey,
-                                 String model, boolean isStream, OutputStream out) throws IOException {
+                                 String model, boolean isStream, boolean wrapV1Internal, OutputStream out) throws IOException {
         try {
             JSONObject payload = buildAnthropicRequest(geminiReq, model, isStream);
             String endpoint = resolveAnthropicEndpoint(baseUrl);
@@ -858,11 +989,11 @@ public final class CustomApiProxyServer {
                 return;
             }
             if (isStream) {
-                streamAnthropicToGemini(conn.getInputStream(), out);
+                streamAnthropicToGemini(conn.getInputStream(), wrapV1Internal, out);
             } else {
                 String respStr = readStreamAsString(conn.getInputStream());
                 JSONObject resp = new JSONObject(respStr);
-                sendJson(out, 200, anthropicResponseToGemini(resp).toString());
+                sendJson(out, 200, wrapResponseIfNeeded(anthropicResponseToGemini(resp), wrapV1Internal).toString());
             }
             conn.disconnect();
         } catch (Exception e) {
@@ -998,7 +1129,7 @@ public final class CustomApiProxyServer {
         return req;
     }
 
-    private void streamAnthropicToGemini(InputStream in, OutputStream out) throws Exception {
+    private void streamAnthropicToGemini(InputStream in, boolean wrapV1Internal, OutputStream out) throws Exception {
         writeHeaders(out, 200, "OK", "text/event-stream; charset=utf-8", -1, true);
         BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
         Map<Integer, ToolCallAcc> toolAcc = new LinkedHashMap<>();
@@ -1043,7 +1174,7 @@ public final class CustomApiProxyServer {
                         JSONObject p = new JSONObject();
                         p.put("text", text);
                         parts.put(p);
-                        writeSseEvent(out, buildGeminiChunk(parts, null, null));
+                        writeSseEvent(out, wrapResponseIfNeeded(buildGeminiChunk(parts, null, null), wrapV1Internal));
                     }
                 } else if ("thinking_delta".equals(dt)) {
                     String thinking = delta.optString("thinking", "");
@@ -1053,7 +1184,7 @@ public final class CustomApiProxyServer {
                         p.put("text", thinking);
                         p.put("thought", true);
                         parts.put(p);
-                        writeSseEvent(out, buildGeminiChunk(parts, null, null));
+                        writeSseEvent(out, wrapResponseIfNeeded(buildGeminiChunk(parts, null, null), wrapV1Internal));
                     }
                 } else if ("input_json_delta".equals(dt)) {
                     ToolCallAcc acc = toolAcc.get(idx);
@@ -1067,7 +1198,7 @@ public final class CustomApiProxyServer {
                 if (acc != null && acc.name != null && !acc.name.isEmpty()) {
                     JSONArray parts = new JSONArray();
                     parts.put(makeGeminiFunctionCallPart(acc.name, acc.args.toString(), acc.id));
-                    writeSseEvent(out, buildGeminiChunk(parts, null, null));
+                    writeSseEvent(out, wrapResponseIfNeeded(buildGeminiChunk(parts, null, null), wrapV1Internal));
                 }
             } else if ("message_delta".equals(type)) {
                 JSONObject delta = ev.optJSONObject("delta");
@@ -1084,7 +1215,7 @@ public final class CustomApiProxyServer {
         usageMeta.put("promptTokenCount", inputTokens);
         usageMeta.put("candidatesTokenCount", outputTokens);
         usageMeta.put("totalTokenCount", inputTokens + outputTokens);
-        writeSseEvent(out, buildGeminiChunk(new JSONArray(), finishReason, usageMeta));
+        writeSseEvent(out, wrapResponseIfNeeded(buildGeminiChunk(new JSONArray(), finishReason, usageMeta), wrapV1Internal));
         out.flush();
     }
 

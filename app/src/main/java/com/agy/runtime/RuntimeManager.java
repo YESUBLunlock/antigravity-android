@@ -141,7 +141,8 @@ public final class RuntimeManager {
         cmd.add(com.agy.core.CustomApiPrefs.resolveEffectiveApiServerUrl(
                 appContext, com.agy.core.CoreRuntimeState.customApiProxyUrl));
         cmd.add("--cloud_code_endpoint");
-        cmd.add("https://daily-cloudcode-pa.googleapis.com");
+        cmd.add(com.agy.core.CustomApiPrefs.resolveEffectiveCloudCodeEndpoint(
+                appContext, com.agy.core.CoreRuntimeState.customApiProxyUrl));
         cmd.add("--enable_sidecars");
 
         return cmd.toArray(new String[0]);

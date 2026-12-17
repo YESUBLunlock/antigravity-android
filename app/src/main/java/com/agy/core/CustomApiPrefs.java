@@ -16,6 +16,7 @@ import java.util.Locale;
 public final class CustomApiPrefs {
 
     public static final String DEFAULT_API_SERVER_URL = "https://generativelanguage.googleapis.com";
+    public static final String DEFAULT_CLOUD_CODE_ENDPOINT = "https://daily-cloudcode-pa.googleapis.com";
 
     public static final String PROTOCOL_AUTO = "auto";
     public static final String PROTOCOL_GEMINI = "gemini";
@@ -142,12 +143,14 @@ public final class CustomApiPrefs {
      * skips the proxy for zero latency overhead.
      */
     public static boolean needsProxy(Context context) {
-        if (!isEnabled(context)) return false;
-        String resolved = resolveProtocol(getProtocol(context), getBaseUrl(context));
-        if (!PROTOCOL_GEMINI.equals(resolved)) {
-            return true;
+        return isEnabled(context);
+    }
+
+    public static String resolveEffectiveCloudCodeEndpoint(Context context, String proxyUrl) {
+        if (isEnabled(context) && proxyUrl != null && !proxyUrl.isEmpty()) {
+            return proxyUrl;
         }
-        return !getModelOverride(context).isEmpty();
+        return DEFAULT_CLOUD_CODE_ENDPOINT;
     }
 
     /**

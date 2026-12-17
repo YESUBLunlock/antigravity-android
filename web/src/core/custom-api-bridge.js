@@ -72,13 +72,38 @@ function readNativeCustomApiModels() {
 
 function styleCustomApiSwitch(btn, on) {
   if (!btn) return;
+  var state = on ? 'checked' : 'unchecked';
+  if (btn.getAttribute('data-state') === state) return;
   btn.setAttribute('aria-checked', on ? 'true' : 'false');
-  btn.setAttribute('data-state', on ? 'checked' : 'unchecked');
+  btn.setAttribute('data-state', state);
   btn.style.cssText = 'position:relative;display:inline-flex;align-items:center;width:40px;height:22px;border-radius:9999px;border:none;cursor:pointer;flex-shrink:0;transition:background-color 150ms ease;background-color:' + (on ? 'var(--primary, #2563eb)' : 'rgba(128,128,128,0.38)') + ';';
   var thumb = btn.firstElementChild;
   if (thumb) {
     thumb.style.cssText = 'display:block;width:18px;height:18px;border-radius:9999px;background:#ffffff;box-shadow:0 1px 2px rgba(0,0,0,0.35);transition:transform 150ms ease;transform:' + (on ? 'translateX(20px)' : 'translateX(2px)') + ';';
   }
+}
+
+function protectCustomApiInput(el, sec) {
+  if (!el) return;
+  var stop = function(ev) {
+    ev.stopPropagation();
+  };
+  el.addEventListener('keydown', stop);
+  el.addEventListener('keyup', stop);
+  el.addEventListener('keypress', stop);
+  el.addEventListener('beforeinput', stop);
+  el.addEventListener('paste', stop);
+  el.addEventListener('focus', function(ev) {
+    ev.stopPropagation();
+    if (sec) sec.setAttribute('data-focused', '1');
+  });
+  el.addEventListener('blur', function() {
+    if (sec) sec.removeAttribute('data-focused');
+  });
+  el.addEventListener('input', function(ev) {
+    ev.stopPropagation();
+    if (sec) sec.setAttribute('data-dirty', '1');
+  });
 }
 
 var customApiModelPollTimer = null;
@@ -87,6 +112,11 @@ var customApiAutoFetchedUrl = '';
 function populateCustomApiModelDropdown(models, currentVal) {
   var sel = document.getElementById('agy-custom-api-model-select');
   if (!sel) return;
+  var sec = document.getElementById('agy-settings-custom-api-section');
+  if (sec && document.activeElement && sec.contains(document.activeElement) && document.activeElement !== sel) {
+    // Avoid DOM churn while another input inside the card is actively focused
+    return;
+  }
   var prev = currentVal !== undefined ? String(currentVal || '') : (document.getElementById('agy-custom-api-model') ? document.getElementById('agy-custom-api-model').value : '');
   while (sel.firstChild) sel.removeChild(sel.firstChild);
 
@@ -193,6 +223,15 @@ function renderSettingsCustomApiSection() {
   if (!container) return;
 
   var sec = document.getElementById('agy-settings-custom-api-section');
+  // Never move or re-sync the section while the user is focused inside it (prevents Android IME dismissal)
+  if (sec && sec.parentElement === container) {
+    var active = document.activeElement;
+    if ((active && sec.contains(active)) || sec.getAttribute('data-focused') === '1') {
+      return;
+    }
+  }
+
+  var permSec = document.getElementById('agy-settings-permissions-section');
   var powerSec = document.getElementById('agy-settings-power-section');
   var isNew = !sec;
 
@@ -250,7 +289,7 @@ function renderSettingsCustomApiSection() {
     enableRow.appendChild(toggleBtn);
     card.appendChild(enableRow);
 
-    // Row 2: Protocol selector (stacked cleanly for narrow mobile screens)
+    // Row 2: Protocol selector
     var protoRow = document.createElement('div');
     protoRow.className = 'py-2.5 px-3 w-full bg-transparent flex flex-col gap-2';
     var protoTitle = document.createElement('span');
@@ -283,35 +322,71 @@ function renderSettingsCustomApiSection() {
     protoRow.appendChild(protoDesc);
     card.appendChild(protoRow);
 
-    // Helper for stacked input rows
-    function makeInputRow(id, placeholder, inputType) {
-      var row = document.createElement('div');
-      row.className = 'py-2.5 px-3 w-full bg-transparent flex flex-col gap-1.5';
-      var lbl = document.createElement('label');
-      lbl.id = id + '-label';
-      lbl.htmlFor = id;
-      var inp = document.createElement('input');
-      inp.id = id;
-      inp.type = inputType || 'text';
-      inp.placeholder = placeholder;
-      inp.autocomplete = 'off';
-      inp.spellcheck = false;
-      inp.className = 'bg-secondary text-secondary-foreground border border-border';
-      inp.style.cssText = fieldStyle;
-      inp.addEventListener('input', function() {
-        sec.setAttribute('data-dirty', '1');
-      });
-      var d = document.createElement('span');
-      d.id = id + '-desc';
-      d.className = 'text-sm text-muted-foreground';
-      row.appendChild(lbl);
-      row.appendChild(inp);
-      row.appendChild(d);
-      return row;
-    }
+    // Row 3: Base URL
+    var urlRow = document.createElement('div');
+    urlRow.className = 'py-2.5 px-3 w-full bg-transparent flex flex-col gap-1.5';
+    var urlLbl = document.createElement('label');
+    urlLbl.id = 'agy-custom-api-base-url-label';
+    urlLbl.htmlFor = 'agy-custom-api-base-url';
+    var urlInp = document.createElement('input');
+    urlInp.id = 'agy-custom-api-base-url';
+    urlInp.type = 'url';
+    urlInp.placeholder = 'https://your-relay.example.com/v1';
+    urlInp.autocomplete = 'off';
+    urlInp.spellcheck = false;
+    urlInp.className = 'bg-secondary text-secondary-foreground border border-border';
+    urlInp.style.cssText = fieldStyle;
+    protectCustomApiInput(urlInp, sec);
+    var urlDesc = document.createElement('span');
+    urlDesc.id = 'agy-custom-api-base-url-desc';
+    urlDesc.className = 'text-sm text-muted-foreground';
+    urlRow.appendChild(urlLbl);
+    urlRow.appendChild(urlInp);
+    urlRow.appendChild(urlDesc);
+    card.appendChild(urlRow);
 
-    card.appendChild(makeInputRow('agy-custom-api-base-url', 'https://your-relay.example.com/v1', 'url'));
-    card.appendChild(makeInputRow('agy-custom-api-key', 'sk-... / AIza...', 'password'));
+    // Row 4: API Key (with show/hide toggle & IME-safe input)
+    var keyRow = document.createElement('div');
+    keyRow.className = 'py-2.5 px-3 w-full bg-transparent flex flex-col gap-1.5';
+    var keyTop = document.createElement('div');
+    keyTop.className = 'flex items-center justify-between gap-2';
+    var keyLbl = document.createElement('label');
+    keyLbl.id = 'agy-custom-api-key-label';
+    keyLbl.htmlFor = 'agy-custom-api-key';
+    var keyVisBtn = document.createElement('button');
+    keyVisBtn.id = 'agy-custom-api-key-vis-btn';
+    keyVisBtn.type = 'button';
+    keyVisBtn.className = 'px-2.5 py-0.5 rounded-full text-xs bg-secondary text-secondary-foreground border border-border cursor-pointer shrink-0';
+    keyVisBtn.textContent = customApiT('Show', '显示', '顯示');
+    keyTop.appendChild(keyLbl);
+    keyTop.appendChild(keyVisBtn);
+
+    var keyInp = document.createElement('input');
+    keyInp.id = 'agy-custom-api-key';
+    keyInp.type = 'password';
+    keyInp.placeholder = 'sk-... / AIza...';
+    keyInp.setAttribute('autocomplete', 'new-password');
+    keyInp.setAttribute('autocapitalize', 'off');
+    keyInp.setAttribute('autocorrect', 'off');
+    keyInp.spellcheck = false;
+    keyInp.className = 'bg-secondary text-secondary-foreground border border-border';
+    keyInp.style.cssText = fieldStyle;
+    protectCustomApiInput(keyInp, sec);
+    keyVisBtn.addEventListener('click', function(ev) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      var show = keyInp.type === 'password';
+      keyInp.type = show ? 'text' : 'password';
+      keyVisBtn.textContent = show ? customApiT('Hide', '隐藏', '隱藏') : customApiT('Show', '显示', '顯示');
+    });
+
+    var keyDesc = document.createElement('span');
+    keyDesc.id = 'agy-custom-api-key-desc';
+    keyDesc.className = 'text-sm text-muted-foreground';
+    keyRow.appendChild(keyTop);
+    keyRow.appendChild(keyInp);
+    keyRow.appendChild(keyDesc);
+    card.appendChild(keyRow);
 
     // Row 5: Model Override + Auto Fetch Models
     var modelRow = document.createElement('div');
@@ -351,9 +426,7 @@ function renderSettingsCustomApiSection() {
     modelInp.placeholder = 'gpt-4o / claude-sonnet-4-20250514 / deepseek-chat';
     modelInp.className = 'bg-secondary text-secondary-foreground border border-border';
     modelInp.style.cssText = fieldStyle;
-    modelInp.addEventListener('input', function() {
-      sec.setAttribute('data-dirty', '1');
-    });
+    protectCustomApiInput(modelInp, sec);
 
     var modelDesc = document.createElement('span');
     modelDesc.id = 'agy-custom-api-model-desc';
@@ -365,7 +438,7 @@ function renderSettingsCustomApiSection() {
     modelRow.appendChild(modelDesc);
     card.appendChild(modelRow);
 
-    // Row 6: Feedback + Action Buttons (stacked cleanly for mobile)
+    // Row 6: Feedback + Action Buttons
     var actRow = document.createElement('div');
     actRow.className = 'py-2.5 px-3 w-full bg-transparent flex flex-col gap-2.5';
     var msgEl = document.createElement('span');
@@ -437,13 +510,15 @@ function renderSettingsCustomApiSection() {
     populateCustomApiModelDropdown([], '');
   }
 
-  var prevAnchor = (powerSec && powerSec.parentElement === container) ? powerSec : null;
+  // Mount AFTER permissions section (never competing with permissions-bridge.js for powerSec.nextSibling)
+  var prevAnchor = (permSec && permSec.parentElement === container)
+    ? permSec
+    : ((powerSec && powerSec.parentElement === container) ? powerSec : null);
   var desiredNext = prevAnchor ? prevAnchor.nextSibling : null;
   if (sec.parentElement !== container || (prevAnchor && sec.previousSibling !== prevAnchor)) {
     container.insertBefore(sec, desiredNext);
   }
 
-  // Localized labels
   setTextIfChanged(document.getElementById('agy-settings-custom-api-h3'), customApiT('Custom API / Relay', '自定义 API / 中转站', '自訂 API / 中轉站'));
   setTextIfChanged(document.getElementById('agy-custom-api-enable-title'), customApiT('Enable Custom API Endpoint', '启用自定义 API 接入点', '啟用自訂 API 接入點'));
   setTextIfChanged(document.getElementById('agy-custom-api-enable-desc'), customApiT('Route requests through your own relay or provider (OpenAI, Claude, Gemini, Responses).', '通过自己的中转站或服务商转发请求（兼容 OpenAI、Claude、Gemini、Responses）。', '透過自己的中轉站或服務商轉發請求（相容 OpenAI、Claude、Gemini、Responses）。'));
@@ -465,7 +540,7 @@ function renderSettingsCustomApiSection() {
   var badgeEl = document.getElementById('agy-custom-api-status-badge');
   if (badgeEl) {
     var statusText = st.enabled
-      ? (st.resolvedProtocol.toUpperCase() + (st.proxyActive ? customApiT(' · Proxy', ' · 本地代理', ' · 本地代理') : customApiT(' · Direct', ' · 直连', ' · 直連')))
+      ? customApiT('Enabled', '已启用', '已啟用')
       : customApiT('Default', '官方默认', '官方預設');
     setTextIfChanged(badgeEl, statusText);
   }
@@ -488,7 +563,6 @@ function renderSettingsCustomApiSection() {
     if (fbEl && !fbEl.textContent) {
       fbEl.textContent = customApiT('Changes apply after relaunching the local engine.', '修改后点击“保存并重启引擎”生效。', '修改後點擊「儲存並重啟引擎」生效。');
     }
-    // Sync cached fetched models or auto-fetch once if enabled with a saved Base URL
     var cachedModels = readNativeCustomApiModels();
     if (cachedModels.ok && Array.isArray(cachedModels.models) && cachedModels.models.length > 0 && cachedModels.baseUrl === st.baseUrl) {
       populateCustomApiModelDropdown(cachedModels.models, st.modelOverride);
