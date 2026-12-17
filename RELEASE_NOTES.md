@@ -1,5 +1,13 @@
 # Release Notes
 
+## v2.41.2 (versionCode 72)
+
+Upgraded **Custom API / Relay** model selection, thinking effort, orchestrator routing, and protocol handling:
+- **Native Model Picker Fusion:** Custom API models now blend directly into the native Model Picker with matching icons, checkmarks, and refresh integration.
+- **Thinking Effort Control:** Added per-model Thinking Effort (`Off` / `Low` / `Medium` / `High`) directly inside the Model Picker and forwarded across OpenAI Responses (`reasoning.effort`), OpenAI Chat (`reasoning_effort`), Anthropic (`thinking.budget_tokens`), and Gemini (`thinkingConfig.thinkingBudget`).
+- **Custom Orchestrator (2-Choice Mode):** Added a native Orchestrator selector in the Model Picker supporting strictly two modes: either another model from your **Custom API** or an official **Subscription** model (passed directly to Google Cloud Code).
+- **Fixed Endpoint Protocol Routing:** Stopped generic relays from getting stuck on `/v1/chat/completions`—explicit protocol selection now strips conflicting URL suffixes cleanly, and Auto-Detect infers Anthropic (`/v1/messages`), Gemini (`/v1beta`), OpenAI Responses (`/v1/responses`), or Chat Completions (`/v1/chat/completions`) from both URL and model name.
+
 ## v2.41.1-fix10 (versionCode 71)
 
 Actually, I didn't really fix it in the last version either, so I'm fixing it again in this one haha.

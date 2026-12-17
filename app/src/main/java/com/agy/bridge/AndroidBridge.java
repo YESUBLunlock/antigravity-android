@@ -495,7 +495,7 @@ public final class AndroidBridge {
             String baseUrl = com.agy.core.CustomApiPrefs.getBaseUrl(appContext);
             String apiKey = com.agy.core.CustomApiPrefs.getApiKey(appContext);
             String modelOverride = com.agy.core.CustomApiPrefs.getModelOverride(appContext);
-            String resolved = com.agy.core.CustomApiPrefs.resolveProtocol(protocol, baseUrl);
+            String resolved = com.agy.core.CustomApiPrefs.resolveProtocol(protocol, baseUrl, modelOverride);
             String proxyUrl = com.agy.core.CoreRuntimeState.customApiProxyUrl;
             String effective = com.agy.core.CustomApiPrefs.resolveEffectiveApiServerUrl(appContext, proxyUrl);
             String preview = "";
@@ -512,6 +512,10 @@ public final class AndroidBridge {
             o.put("hasApiKey", !apiKey.isEmpty());
             o.put("apiKeyPreview", preview);
             o.put("modelOverride", modelOverride);
+            o.put("thinkingLevel", com.agy.core.CustomApiPrefs.getThinkingLevel(appContext));
+            o.put("orchestratorMode", com.agy.core.CustomApiPrefs.getOrchestratorMode(appContext));
+            o.put("orchestratorModel", com.agy.core.CustomApiPrefs.getOrchestratorModel(appContext));
+            o.put("orchestratorThinking", com.agy.core.CustomApiPrefs.getOrchestratorThinking(appContext));
             o.put("proxyActive", proxyUrl != null && !proxyUrl.isEmpty());
             o.put("effectiveEndpoint", effective);
             return o.toString();
@@ -536,6 +540,27 @@ public final class AndroidBridge {
     public boolean setCustomApiModelOverrideAuth(String authToken, String modelOverride) {
         if (!isAuthorized(authToken)) return false;
         com.agy.core.CustomApiPrefs.setModelOverride(appContext, modelOverride);
+        return true;
+    }
+
+    @JavascriptInterface
+    public boolean setCustomApiThinkingLevelAuth(String authToken, String thinkingLevel) {
+        if (!isAuthorized(authToken)) return false;
+        com.agy.core.CustomApiPrefs.setThinkingLevel(appContext, thinkingLevel);
+        return true;
+    }
+
+    @JavascriptInterface
+    public boolean setCustomApiProtocolAuth(String authToken, String protocol) {
+        if (!isAuthorized(authToken)) return false;
+        com.agy.core.CustomApiPrefs.setProtocol(appContext, protocol);
+        return true;
+    }
+
+    @JavascriptInterface
+    public boolean setCustomApiOrchestratorAuth(String authToken, String mode, String model, String thinkingLevel) {
+        if (!isAuthorized(authToken)) return false;
+        com.agy.core.CustomApiPrefs.setOrchestratorConfig(appContext, mode, model, thinkingLevel);
         return true;
     }
 

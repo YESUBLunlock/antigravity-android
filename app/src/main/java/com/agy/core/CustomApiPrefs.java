@@ -24,12 +24,24 @@ public final class CustomApiPrefs {
     public static final String PROTOCOL_OPENAI_RESPONSES = "openai_responses";
     public static final String PROTOCOL_ANTHROPIC = "anthropic";
 
+    public static final String THINKING_OFF = "off";
+    public static final String THINKING_LOW = "low";
+    public static final String THINKING_MEDIUM = "medium";
+    public static final String THINKING_HIGH = "high";
+
+    public static final String ORCHESTRATOR_MODE_CUSTOM_API = "custom_api";
+    public static final String ORCHESTRATOR_MODE_SUBSCRIPTION = "subscription";
+
     private static final String PREFS_NAME = "agy_custom_api_prefs";
     private static final String KEY_ENABLED = "enabled";
     private static final String KEY_PROTOCOL = "protocol";
     private static final String KEY_BASE_URL = "base_url";
     private static final String KEY_API_KEY = "api_key";
     private static final String KEY_MODEL_OVERRIDE = "model_override";
+    private static final String KEY_THINKING_LEVEL = "thinking_level";
+    private static final String KEY_ORCHESTRATOR_MODE = "orchestrator_mode";
+    private static final String KEY_ORCHESTRATOR_MODEL = "orchestrator_model";
+    private static final String KEY_ORCHESTRATOR_THINKING = "orchestrator_thinking";
 
     private CustomApiPrefs() {
     }
@@ -115,7 +127,94 @@ public final class CustomApiPrefs {
      * universal protocol supported by One-API, New-API, OpenRouter, DeepSeek,
      * Ollama, vLLM, LiteLLM, etc.
      */
+    public static String normalizeThinkingLevel(String level) {
+        if (level == null) return THINKING_MEDIUM;
+        String v = level.trim().toLowerCase(Locale.US);
+        if (THINKING_OFF.equals(v) || "none".equals(v)) return THINKING_OFF;
+        if (THINKING_LOW.equals(v)) return THINKING_LOW;
+        if (THINKING_HIGH.equals(v)) return THINKING_HIGH;
+        return THINKING_MEDIUM;
+    }
+
+    public static String normalizeOrchestratorMode(String mode) {
+        if (mode == null) return ORCHESTRATOR_MODE_CUSTOM_API;
+        String v = mode.trim().toLowerCase(Locale.US);
+        if (ORCHESTRATOR_MODE_SUBSCRIPTION.equals(v) || "official".equals(v)) {
+            return ORCHESTRATOR_MODE_SUBSCRIPTION;
+        }
+        return ORCHESTRATOR_MODE_CUSTOM_API;
+    }
+
+    public static String getThinkingLevel(Context context) {
+        if (context == null) return THINKING_MEDIUM;
+        try {
+            return normalizeThinkingLevel(prefs(context).getString(KEY_THINKING_LEVEL, THINKING_MEDIUM));
+        } catch (Throwable ignored) {
+            return THINKING_MEDIUM;
+        }
+    }
+
+    public static void setThinkingLevel(Context context, String level) {
+        if (context == null) return;
+        try {
+            prefs(context).edit().putString(KEY_THINKING_LEVEL, normalizeThinkingLevel(level)).apply();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static void setProtocol(Context context, String protocol) {
+        if (context == null) return;
+        try {
+            prefs(context).edit().putString(KEY_PROTOCOL, normalizeProtocol(protocol)).apply();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static String getOrchestratorMode(Context context) {
+        if (context == null) return ORCHESTRATOR_MODE_CUSTOM_API;
+        try {
+            return normalizeOrchestratorMode(prefs(context).getString(KEY_ORCHESTRATOR_MODE, ORCHESTRATOR_MODE_CUSTOM_API));
+        } catch (Throwable ignored) {
+            return ORCHESTRATOR_MODE_CUSTOM_API;
+        }
+    }
+
+    public static String getOrchestratorModel(Context context) {
+        if (context == null) return "";
+        try {
+            String raw = prefs(context).getString(KEY_ORCHESTRATOR_MODEL, "");
+            return raw == null ? "" : raw.trim();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    public static String getOrchestratorThinking(Context context) {
+        if (context == null) return THINKING_HIGH;
+        try {
+            return normalizeThinkingLevel(prefs(context).getString(KEY_ORCHESTRATOR_THINKING, THINKING_HIGH));
+        } catch (Throwable ignored) {
+            return THINKING_HIGH;
+        }
+    }
+
+    public static void setOrchestratorConfig(Context context, String mode, String model, String thinking) {
+        if (context == null) return;
+        try {
+            prefs(context).edit()
+                    .putString(KEY_ORCHESTRATOR_MODE, normalizeOrchestratorMode(mode))
+                    .putString(KEY_ORCHESTRATOR_MODEL, model == null ? "" : model.trim())
+                    .putString(KEY_ORCHESTRATOR_THINKING, normalizeThinkingLevel(thinking))
+                    .apply();
+        } catch (Throwable ignored) {
+        }
+    }
+
     public static String resolveProtocol(String protocol, String baseUrl) {
+        return resolveProtocol(protocol, baseUrl, "");
+    }
+
+    public static String resolveProtocol(String protocol, String baseUrl, String model) {
         String p = normalizeProtocol(protocol);
         if (!PROTOCOL_AUTO.equals(p)) {
             return p;
@@ -127,12 +226,26 @@ public final class CustomApiPrefs {
         if (u.contains("/responses")) {
             return PROTOCOL_OPENAI_RESPONSES;
         }
+        if (u.contains("/chat/completions")) {
+            return PROTOCOL_OPENAI;
+        }
         if (u.contains("generativelanguage.googleapis.com")
                 || u.contains("aiplatform.googleapis.com")
                 || u.contains("/v1beta")
                 || u.contains("/v1alpha")
                 || u.contains("/gemini")) {
             return PROTOCOL_GEMINI;
+        }
+        String m = model == null ? "" : model.trim().toLowerCase(Locale.US);
+        if (m.contains("claude")) {
+            return PROTOCOL_ANTHROPIC;
+        }
+        if (m.contains("gemini")) {
+            return PROTOCOL_GEMINI;
+        }
+        if (m.startsWith("gpt-5") || m.startsWith("o1") || m.startsWith("o3")
+                || m.startsWith("o4") || m.contains("codex")) {
+            return PROTOCOL_OPENAI_RESPONSES;
         }
         return PROTOCOL_OPENAI;
     }

@@ -30,6 +30,10 @@ function readNativeCustomApiSettings() {
     hasApiKey: false,
     apiKeyPreview: '',
     modelOverride: '',
+    thinkingLevel: 'medium',
+    orchestratorMode: 'custom_api',
+    orchestratorModel: '',
+    orchestratorThinking: 'high',
     proxyActive: false,
     effectiveEndpoint: 'https://generativelanguage.googleapis.com'
   };
@@ -46,6 +50,10 @@ function readNativeCustomApiSettings() {
           fallback.hasApiKey = !!parsed.hasApiKey;
           fallback.apiKeyPreview = String(parsed.apiKeyPreview || '');
           fallback.modelOverride = String(parsed.modelOverride || '');
+          fallback.thinkingLevel = String(parsed.thinkingLevel || 'medium');
+          fallback.orchestratorMode = String(parsed.orchestratorMode || 'custom_api');
+          fallback.orchestratorModel = String(parsed.orchestratorModel || '');
+          fallback.orchestratorThinking = String(parsed.orchestratorThinking || 'high');
           fallback.proxyActive = !!parsed.proxyActive;
           fallback.effectiveEndpoint = String(parsed.effectiveEndpoint || fallback.effectiveEndpoint);
         }
@@ -317,6 +325,11 @@ function renderSettingsCustomApiSection() {
     }
     protoSel.addEventListener('change', function() {
       sec.setAttribute('data-dirty', '1');
+      try {
+        if (window.Android && typeof window.Android.setCustomApiProtocol === 'function') {
+          window.Android.setCustomApiProtocol(protoSel.value || 'auto');
+        }
+      } catch (e) {}
     });
     protoRow.appendChild(protoTitle);
     protoRow.appendChild(protoSel);
@@ -582,32 +595,180 @@ function renderSettingsCustomApiSection() {
 
 
 // ---------------------------------------------------------------------------
-// Model Picker ("模型" / "Models") bottom-sheet integration for Custom API
+// Seamless Native Model Picker ("模型" / "Models") Fusion for Custom API
 // ---------------------------------------------------------------------------
 
 var customApiPickerAutoFetchUrl = '';
 var customApiPickerPollTimer = null;
+var customApiExpandedThinkingModel = '';
+var customApiOrchestratorExpanded = false;
 
-// Use the same panel marker as touch_model_menu, independent of UI language.
-function findOpenModelPickerContainer() {
-  var panels = document.querySelectorAll('[data-testid="model-selector-panel"]');
-  for (var i = panels.length - 1; i >= 0; --i) {
-    var panel = panels[i];
-    if (!panel.closest('[hidden],[aria-hidden="true"]')) return panel;
+var SUBSCRIPTION_ORCHESTRATOR_MODELS = [
+  'Gemini 4 Neon',
+  'Gemini 4 Carbon',
+  'Gemini 4 Hydrogen',
+  'Claude Opus 5.5',
+  'Claude Sonnet 5.5'
+];
+
+function thinkingShortLabel(level) {
+  var l = String(level || 'medium').toLowerCase();
+  if (l === 'off' || l === 'none') return customApiT('Off', '关', '關');
+  if (l === 'low') return customApiT('Low', '低', '低');
+  if (l === 'high') return customApiT('High', '高', '高');
+  return customApiT('Med', '中', '中');
+}
+
+function makeProviderIconSvg(modelId) {
+  var m = String(modelId || '').toLowerCase();
+  var svgNS = 'http://www.w3.org/2000/svg';
+  var svg = document.createElementNS(svgNS, 'svg');
+  svg.setAttribute('width', '18');
+  svg.setAttribute('height', '18');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'none');
+  svg.style.cssText = 'flex-shrink:0;display:block;';
+
+  if (m.indexOf('claude') >= 0) {
+    // Anthropic warm terracotta starburst
+    var p1 = document.createElementNS(svgNS, 'path');
+    p1.setAttribute('d', 'M12 2v20M2 12h20M4.93 4.93l14.14 14.14M19.07 4.93L4.93 19.07');
+    p1.setAttribute('stroke', '#d97757');
+    p1.setAttribute('stroke-width', '2.1');
+    p1.setAttribute('stroke-linecap', 'round');
+    svg.appendChild(p1);
+  } else if (m.indexOf('gemini') >= 0) {
+    // Gemini 4-point sparkle
+    var p2 = document.createElementNS(svgNS, 'path');
+    p2.setAttribute('d', 'M12 2C12.8 7.5 16.5 11.2 22 12C16.5 12.8 12.8 16.5 12 22C11.2 16.5 7.5 12.8 2 12C7.5 11.2 11.2 7.5 12 2Z');
+    p2.setAttribute('fill', '#60a5fa');
+    svg.appendChild(p2);
+  } else {
+    // Clean geometric API / OpenAI node icon
+    var c1 = document.createElementNS(svgNS, 'circle');
+    c1.setAttribute('cx', '12');
+    c1.setAttribute('cy', '12');
+    c1.setAttribute('r', '7.5');
+    c1.setAttribute('stroke', '#34d399');
+    c1.setAttribute('stroke-width', '2');
+    var c2 = document.createElementNS(svgNS, 'circle');
+    c2.setAttribute('cx', '12');
+    c2.setAttribute('cy', '12');
+    c2.setAttribute('r', '2.5');
+    c2.setAttribute('fill', '#34d399');
+    svg.appendChild(c1);
+    svg.appendChild(c2);
   }
+  return svg;
+}
+
+function isModelPickerHeaderText(txt) {
+  var t = String(txt || '').trim();
+  return t === '模型' || t === 'Models' || t === 'Model' || t === 'モデル' || t === '모델';
+}
+
+function findOpenModelPickerContainer() {
+  try {
+    var nodes = document.querySelectorAll('div, span, h1, h2, h3, h4, p');
+    for (var i = 0; i < nodes.length; i++) {
+      var el = nodes[i];
+      if (!el || el.childElementCount > 0) continue;
+      if (!isModelPickerHeaderText(el.textContent)) continue;
+      var cur = el.parentElement;
+      for (var depth = 0; cur && depth < 6; depth++) {
+        var txt = cur.textContent || '';
+        if (txt.indexOf('Gemini') >= 0 || txt.indexOf('Claude') >= 0 ||
+            txt.indexOf('檢視使用量') >= 0 || txt.indexOf('查看用量') >= 0 ||
+            txt.indexOf('View Usage') >= 0 || txt.indexOf('View usage') >= 0) {
+          var rect = cur.getBoundingClientRect ? cur.getBoundingClientRect() : null;
+          if (!rect || (rect.width > 160 && rect.height > 120)) {
+            return { container: cur, headerNode: el };
+          }
+        }
+        cur = cur.parentElement;
+      }
+    }
+  } catch (e) {}
   return null;
 }
 
-function renderCustomApiPickerRows(listWrap, statusEl, st, modelsState) {
-  if (!listWrap) return;
-  if (modelsState && modelsState.baseUrl && modelsState.baseUrl !== st.baseUrl) modelsState = null;
-  var signature = JSON.stringify([st.baseUrl, st.modelOverride, modelsState, customApiLang()]);
-  if (listWrap._agySignature === signature) return;
-  listWrap._agySignature = signature;
-  while (listWrap.firstChild) listWrap.removeChild(listWrap.firstChild);
+function hookNativePickerRefreshButton(headerBar) {
+  if (!headerBar) return;
+  try {
+    var btns = headerBar.querySelectorAll('button, [role="button"], svg');
+    for (var i = 0; i < btns.length; i++) {
+      var b = btns[i];
+      if (b.getAttribute('data-agy-refresh-hooked') === '1') continue;
+      b.setAttribute('data-agy-refresh-hooked', '1');
+      b.addEventListener('click', function() {
+        var curSt = readNativeCustomApiSettings();
+        if (!curSt.enabled || !curSt.baseUrl) return;
+        if (window.Android && typeof window.Android.fetchCustomApiModels === 'function') {
+          window.Android.fetchCustomApiModels(curSt.protocol || 'auto', curSt.baseUrl, '', true);
+          pollPickerCustomModels();
+        }
+      });
+    }
+  } catch (e) {}
+}
+
+function pollPickerCustomModels() {
+  if (customApiPickerPollTimer) {
+    clearInterval(customApiPickerPollTimer);
+    customApiPickerPollTimer = null;
+  }
+  var ticks = 0;
+  customApiPickerPollTimer = setInterval(function() {
+    ticks++;
+    var ms = readNativeCustomApiModels();
+    if (!ms.fetching || ticks > 60) {
+      clearInterval(customApiPickerPollTimer);
+      customApiPickerPollTimer = null;
+      var wrap = document.getElementById('agy-model-picker-fused-list');
+      if (wrap) {
+        renderFusedModelPicker(wrap, readNativeCustomApiSettings(), ms);
+      }
+    }
+  }, 250);
+}
+
+function makeEffortPillBar(currentLevel, onSelect) {
+  var bar = document.createElement('div');
+  bar.style.cssText = 'display:flex;align-items:center;gap:6px;padding:4px 16px 10px 42px;';
+  var levels = [
+    { v: 'off', t: customApiT('Off', '关闭', '關閉') },
+    { v: 'low', t: customApiT('Low', '低', '低') },
+    { v: 'medium', t: customApiT('Medium', '中', '中') },
+    { v: 'high', t: customApiT('High', '高', '高') }
+  ];
+  var norm = String(currentLevel || 'medium').toLowerCase();
+  for (var i = 0; i < levels.length; i++) {
+    (function(lv) {
+      var active = (lv.v === norm);
+      var pill = document.createElement('button');
+      pill.type = 'button';
+      pill.textContent = lv.t;
+      pill.style.cssText = 'padding:4px 10px;border-radius:9999px;font-size:12px;line-height:1.2;cursor:pointer;border:1px solid '
+        + (active ? 'rgba(96,165,250,0.75)' : 'rgba(148,163,184,0.28)')
+        + ';background:' + (active ? 'rgba(59,130,246,0.22)' : 'transparent')
+        + ';color:inherit;font-weight:' + (active ? '600' : '400') + ';';
+      pill.addEventListener('click', function(ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        onSelect(lv.v);
+      });
+      bar.appendChild(pill);
+    })(levels[i]);
+  }
+  return bar;
+}
+
+function renderFusedModelPicker(wrap, st, modelsState) {
+  if (!wrap) return;
+  while (wrap.firstChild) wrap.removeChild(wrap.firstChild);
 
   var list = [];
-  var seen = Object.create(null);
+  var seen = {};
   var activeModel = String(st.modelOverride || '').trim();
   if (activeModel) {
     seen[activeModel] = true;
@@ -622,152 +783,288 @@ function renderCustomApiPickerRows(listWrap, statusEl, st, modelsState) {
     }
   }
 
+  // 1. Custom API model rows fused directly in native row style
   if (list.length === 0) {
     var emptyRow = document.createElement('div');
-    emptyRow.style.cssText = 'padding:8px 12px;font-size:12px;opacity:0.75;';
+    emptyRow.style.cssText = 'padding:10px 16px;font-size:13px;opacity:0.65;';
     emptyRow.textContent = modelsState && modelsState.fetching
-      ? customApiT('Loading models from your Custom API...', '正在从自定义 API 拉取模型列表...', '正在從自訂 API 拉取模型列表...')
-      : customApiT('Custom API active (no model list returned; tap Settings to set model ID).', '自定义 API 已启用（接口未返回列表，可在设置中手动填写模型 ID）。', '自訂 API 已啟用（介面未回傳列表，可在設定中手動填寫模型 ID）。');
-    listWrap.appendChild(emptyRow);
-    return;
-  }
+      ? customApiT('Loading custom API models...', '正在拉取自定义 API 模型...', '正在拉取自訂 API 模型...')
+      : customApiT('No models returned from custom API (tap ↻ to retry).', '自定义 API 未返回模型列表（点击右上角刷新重试）。', '自訂 API 未回傳模型列表（點擊右上角重新整理重試）。');
+    wrap.appendChild(emptyRow);
+  } else {
+    var listScroller = document.createElement('div');
+    listScroller.style.cssText = 'max-height:260px;overflow-y:auto;';
+    for (var j = 0; j < list.length; j++) {
+      (function(modelId) {
+        var isSelected = activeModel ? (modelId === activeModel) : (j === 0);
+        var rowWrap = document.createElement('div');
+        rowWrap.style.cssText = 'display:flex;flex-direction:column;';
 
-  for (var j = 0; j < list.length; j++) {
-    (function(modelId) {
-      var isSelected = modelId === activeModel;
-      var row = document.createElement('button');
-      row.type = 'button';
-      row.setAttribute('aria-pressed', String(isSelected));
-      row.title = modelId;
-      row.setAttribute('data-agy-custom-model', modelId);
-      row.style.cssText = 'display:flex;flex:none;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:10px 12px;font-family:inherit;border:none;border-radius:10px;background:' + (isSelected ? 'rgba(59,130,246,0.16)' : 'transparent') + ';color:inherit;text-align:left;cursor:pointer;font-size:14px;line-height:1.35;';
+        var row = document.createElement('div');
+        row.setAttribute('role', 'button');
+        row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;padding:11px 16px;cursor:pointer;user-select:none;';
 
-      var left = document.createElement('div');
-      left.style.cssText = 'display:flex;align-items:center;gap:8px;min-width:0;flex:1;';
-      var dot = document.createElement('span');
-      dot.style.cssText = 'width:8px;height:8px;border-radius:9999px;flex-shrink:0;background:' + (isSelected ? '#3b82f6' : 'rgba(148,163,184,0.6)') + ';';
-      var nameEl = document.createElement('span');
-      nameEl.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:' + (isSelected ? '600' : '400') + ';';
-      nameEl.textContent = modelId;
-      left.appendChild(dot);
-      left.appendChild(nameEl);
+        var left = document.createElement('div');
+        left.style.cssText = 'display:flex;align-items:center;gap:10px;min-width:0;flex:1;';
+        left.appendChild(makeProviderIconSvg(modelId));
 
-      var right = document.createElement('span');
-      right.style.cssText = 'font-size:13px;font-weight:600;color:#3b82f6;flex-shrink:0;';
-      right.textContent = isSelected ? '✓' : '';
+        var nameSpan = document.createElement('span');
+        nameSpan.style.cssText = 'font-size:15px;line-height:1.35;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:' + (isSelected ? '500' : '400') + ';';
+        nameSpan.textContent = modelId;
+        left.appendChild(nameSpan);
 
-      row.appendChild(left);
-      row.appendChild(right);
+        var effBtn = document.createElement('button');
+        effBtn.type = 'button';
+        effBtn.textContent = thinkingShortLabel(st.thinkingLevel);
+        effBtn.style.cssText = 'padding:1px 6px;border-radius:6px;border:none;background:transparent;color:inherit;opacity:0.68;font-size:13px;cursor:pointer;flex-shrink:0;';
+        effBtn.addEventListener('click', function(ev) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          customApiExpandedThinkingModel = (customApiExpandedThinkingModel === modelId) ? '' : modelId;
+          renderFusedModelPicker(wrap, readNativeCustomApiSettings(), readNativeCustomApiModels());
+        });
+        left.appendChild(effBtn);
 
-      row.addEventListener('click', function(ev) {
-        ev.preventDefault();
-        ev.stopPropagation();
-        try {
-          if (!window.Android || !window.Android.setCustomApiModelOverride(modelId)) {
-            statusEl.textContent = customApiT('Selection failed', '模型切换失败', '模型切換失敗');
-            return;
-          }
-          var mInp = document.getElementById('agy-custom-api-model');
-          if (mInp) mInp.value = modelId;
-          var updated = readNativeCustomApiSettings();
-          updated.modelOverride = modelId;
-          renderCustomApiPickerRows(listWrap, statusEl, updated, readNativeCustomApiModels());
-          if (statusEl) {
-            statusEl.textContent = customApiT(
-              'Active: ' + modelId + ' (effective immediately)',
-              '当前生效：' + modelId + '（无需重启，立即生效）',
-              '目前生效：' + modelId + '（無需重啟，立即生效）'
-            );
-          }
-        } catch (e) {
-          warn('customApi.pickerSelect', e);
+        var right = document.createElement('div');
+        right.style.cssText = 'display:flex;align-items:center;gap:10px;flex-shrink:0;';
+        if (isSelected) {
+          var chk = document.createElement('span');
+          chk.style.cssText = 'font-size:15px;font-weight:600;opacity:0.95;';
+          chk.textContent = '✓';
+          right.appendChild(chk);
         }
-      });
+        var chev = document.createElement('span');
+        chev.style.cssText = 'font-size:16px;opacity:0.55;padding:0 2px;cursor:pointer;';
+        chev.textContent = (customApiExpandedThinkingModel === modelId) ? '⌄' : '›';
+        chev.addEventListener('click', function(ev) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          customApiExpandedThinkingModel = (customApiExpandedThinkingModel === modelId) ? '' : modelId;
+          renderFusedModelPicker(wrap, readNativeCustomApiSettings(), readNativeCustomApiModels());
+        });
+        right.appendChild(chev);
 
-      listWrap.appendChild(row);
-    })(list[j]);
+        row.appendChild(left);
+        row.appendChild(right);
+
+        row.addEventListener('click', function(ev) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          try {
+            if (window.Android && typeof window.Android.setCustomApiModelOverride === 'function') {
+              window.Android.setCustomApiModelOverride(modelId);
+            }
+            var mInp = document.getElementById('agy-custom-api-model');
+            if (mInp) mInp.value = modelId;
+            var nextSt = readNativeCustomApiSettings();
+            nextSt.modelOverride = modelId;
+            renderFusedModelPicker(wrap, nextSt, readNativeCustomApiModels());
+          } catch (e) {
+            warn('customApi.selectModel', e);
+          }
+        });
+
+        rowWrap.appendChild(row);
+
+        // Inline Thinking Effort selector when expanded
+        if (customApiExpandedThinkingModel === modelId) {
+          rowWrap.appendChild(makeEffortPillBar(st.thinkingLevel, function(newLevel) {
+            try {
+              if (window.Android && typeof window.Android.setCustomApiThinkingLevel === 'function') {
+                window.Android.setCustomApiThinkingLevel(newLevel);
+              }
+              if (window.Android && typeof window.Android.setCustomApiModelOverride === 'function') {
+                window.Android.setCustomApiModelOverride(modelId);
+              }
+              customApiExpandedThinkingModel = '';
+              var nextSt = readNativeCustomApiSettings();
+              nextSt.modelOverride = modelId;
+              nextSt.thinkingLevel = newLevel;
+              renderFusedModelPicker(wrap, nextSt, readNativeCustomApiModels());
+            } catch (e) {
+              warn('customApi.setThinking', e);
+            }
+          }));
+        }
+
+        listScroller.appendChild(rowWrap);
+      })(list[j]);
+    }
+    wrap.appendChild(listScroller);
   }
+
+  // 2. Native-styled Orchestrator row with strict 2-choice (Custom API model vs Subscription model)
+  var orchMode = st.orchestratorMode === 'subscription' ? 'subscription' : 'custom_api';
+  var orchModel = st.orchestratorModel || (orchMode === 'subscription' ? SUBSCRIPTION_ORCHESTRATOR_MODELS[0] : (activeModel || (list[0] || '')));
+  var orchThinking = st.orchestratorThinking || 'high';
+
+  var orchRow = document.createElement('div');
+  orchRow.setAttribute('role', 'button');
+  orchRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;padding:11px 16px 11px 44px;cursor:pointer;user-select:none;';
+
+  var orchLeft = document.createElement('div');
+  orchLeft.style.cssText = 'display:flex;align-items:center;gap:8px;min-width:0;flex:1;';
+  var orchTitle = document.createElement('span');
+  orchTitle.style.cssText = 'font-size:15px;opacity:0.9;white-space:nowrap;';
+  orchTitle.textContent = customApiT('Orchestrator', '编排器', '編排器');
+
+  var orchName = document.createElement('span');
+  orchName.style.cssText = 'font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+  orchName.textContent = orchModel || customApiT('Not set', '未选择', '未選擇');
+
+  var orchEff = document.createElement('span');
+  orchEff.style.cssText = 'font-size:13px;opacity:0.65;flex-shrink:0;';
+  orchEff.textContent = thinkingShortLabel(orchThinking);
+
+  var orchBadge = document.createElement('span');
+  orchBadge.style.cssText = 'font-size:11px;padding:1px 6px;border-radius:9999px;border:1px solid rgba(148,163,184,0.32);opacity:0.8;flex-shrink:0;';
+  orchBadge.textContent = orchMode === 'subscription'
+    ? customApiT('Sub', '订阅', '訂閱')
+    : 'API';
+
+  orchLeft.appendChild(orchTitle);
+  orchLeft.appendChild(orchName);
+  orchLeft.appendChild(orchEff);
+  orchLeft.appendChild(orchBadge);
+
+  var orchChev = document.createElement('span');
+  orchChev.style.cssText = 'font-size:16px;opacity:0.55;flex-shrink:0;';
+  orchChev.textContent = customApiOrchestratorExpanded ? '⌄' : '›';
+
+  orchRow.appendChild(orchLeft);
+  orchRow.appendChild(orchChev);
+  orchRow.addEventListener('click', function(ev) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    customApiOrchestratorExpanded = !customApiOrchestratorExpanded;
+    renderFusedModelPicker(wrap, readNativeCustomApiSettings(), readNativeCustomApiModels());
+  });
+  wrap.appendChild(orchRow);
+
+  // Expanded Orchestrator 2-choice (二选一) panel
+  if (customApiOrchestratorExpanded) {
+    var orchPanel = document.createElement('div');
+    orchPanel.style.cssText = 'margin:2px 16px 10px 44px;padding:10px;border-radius:10px;border:1px solid rgba(148,163,184,0.22);background:rgba(148,163,184,0.06);display:flex;flex-direction:column;gap:8px;';
+
+    // Strictly 2 mutually exclusive tabs: Custom API Models vs Subscription Models
+    var tabBar = document.createElement('div');
+    tabBar.style.cssText = 'display:flex;gap:6px;';
+    var modes = [
+      { id: 'custom_api', label: customApiT('API Models', 'API 内模型', 'API 內模型') },
+      { id: 'subscription', label: customApiT('Subscription', '订阅内模型', '訂閱內模型') }
+    ];
+    for (var mIdx = 0; mIdx < modes.length; mIdx++) {
+      (function(md) {
+        var active = (orchMode === md.id);
+        var tb = document.createElement('button');
+        tb.type = 'button';
+        tb.textContent = md.label;
+        tb.style.cssText = 'flex:1;padding:6px 8px;border-radius:8px;font-size:12px;cursor:pointer;border:1px solid '
+          + (active ? 'rgba(96,165,250,0.7)' : 'rgba(148,163,184,0.25)')
+          + ';background:' + (active ? 'rgba(59,130,246,0.2)' : 'transparent')
+          + ';color:inherit;font-weight:' + (active ? '600' : '400') + ';';
+        tb.addEventListener('click', function(ev) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          var defModel = md.id === 'subscription'
+            ? SUBSCRIPTION_ORCHESTRATOR_MODELS[0]
+            : (list[0] || activeModel || '');
+          if (window.Android && typeof window.Android.setCustomApiOrchestrator === 'function') {
+            window.Android.setCustomApiOrchestrator(md.id, defModel, orchThinking);
+          }
+          var ns = readNativeCustomApiSettings();
+          ns.orchestratorMode = md.id;
+          ns.orchestratorModel = defModel;
+          renderFusedModelPicker(wrap, ns, readNativeCustomApiModels());
+        });
+        tabBar.appendChild(tb);
+      })(modes[mIdx]);
+    }
+    orchPanel.appendChild(tabBar);
+
+    // Candidate models strictly scoped to the selected mode (2选1)
+    var candidates = (orchMode === 'subscription') ? SUBSCRIPTION_ORCHESTRATOR_MODELS : list;
+    var candWrap = document.createElement('div');
+    candWrap.style.cssText = 'display:flex;flex-direction:column;gap:2px;max-height:150px;overflow-y:auto;';
+    for (var cIdx = 0; cIdx < candidates.length; cIdx++) {
+      (function(cModel) {
+        var cSel = (cModel === orchModel);
+        var cBtn = document.createElement('button');
+        cBtn.type = 'button';
+        cBtn.style.cssText = 'display:flex;align-items:center;justify-content:space-between;width:100%;padding:7px 8px;border:none;border-radius:7px;background:'
+          + (cSel ? 'rgba(59,130,246,0.16)' : 'transparent')
+          + ';color:inherit;font-size:13px;text-align:left;cursor:pointer;';
+        var cLbl = document.createElement('span');
+        cLbl.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+        cLbl.textContent = cModel;
+        var cChk = document.createElement('span');
+        cChk.style.cssText = 'font-size:13px;font-weight:600;flex-shrink:0;';
+        cChk.textContent = cSel ? '✓' : '';
+        cBtn.appendChild(cLbl);
+        cBtn.appendChild(cChk);
+        cBtn.addEventListener('click', function(ev) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (window.Android && typeof window.Android.setCustomApiOrchestrator === 'function') {
+            window.Android.setCustomApiOrchestrator(orchMode, cModel, orchThinking);
+          }
+          var ns = readNativeCustomApiSettings();
+          ns.orchestratorMode = orchMode;
+          ns.orchestratorModel = cModel;
+          renderFusedModelPicker(wrap, ns, readNativeCustomApiModels());
+        });
+        candWrap.appendChild(cBtn);
+      })(candidates[cIdx]);
+    }
+    orchPanel.appendChild(candWrap);
+
+    // Orchestrator thinking effort selector
+    var orchEffWrap = makeEffortPillBar(orchThinking, function(newEff) {
+      if (window.Android && typeof window.Android.setCustomApiOrchestrator === 'function') {
+        window.Android.setCustomApiOrchestrator(orchMode, orchModel, newEff);
+      }
+      var ns = readNativeCustomApiSettings();
+      ns.orchestratorThinking = newEff;
+      renderFusedModelPicker(wrap, ns, readNativeCustomApiModels());
+    });
+    orchEffWrap.style.padding = '2px 0 0 0';
+    orchPanel.appendChild(orchEffWrap);
+
+    wrap.appendChild(orchPanel);
+  }
+
+  // Subtle native separator between Custom API models and official subscription models below
+  var sep = document.createElement('div');
+  sep.style.cssText = 'height:1px;margin:4px 16px;background:rgba(148,163,184,0.18);';
+  wrap.appendChild(sep);
 }
 
 function injectCustomApiIntoModelPicker() {
   try {
-    if (!document.querySelector('[data-testid="model-selector-panel"],#agy-model-picker-custom-api-block')) return;
     var st = readNativeCustomApiSettings();
-    var existing = document.getElementById('agy-model-picker-custom-api-block');
+    var existing = document.getElementById('agy-model-picker-fused-list');
     if (!st.enabled || !st.baseUrl) {
       if (existing && existing.parentElement) existing.parentElement.removeChild(existing);
       return;
     }
 
-    var container = findOpenModelPickerContainer();
-    if (existing && !container?.contains(existing)) existing.remove();
-    if (!container) return;
-    var block = container.querySelector('#agy-model-picker-custom-api-block');
-    var listWrap, statusEl, refreshBtn;
+    var found = findOpenModelPickerContainer();
+    if (!found || !found.container) return;
 
-    if (!block) {
-      block = document.createElement('div');
-      block.id = 'agy-model-picker-custom-api-block';
-      block.style.cssText = 'display:flex;flex-direction:column;min-height:0;max-height:36dvh;padding:6px 8px;border-bottom:1px solid rgba(148,163,184,.25);overflow-wrap:anywhere;';
+    var container = found.container;
+    var headerBar = found.headerNode.parentElement;
+    hookNativePickerRefreshButton(headerBar);
 
-      var hdr = document.createElement('div');
-      hdr.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;padding:0 2px;';
-
-      var titleWrap = document.createElement('div');
-      titleWrap.style.cssText = 'display:flex;align-items:center;gap:6px;min-width:0;';
-      var title = document.createElement('span');
-      title.style.cssText = 'font-size:12px;font-weight:600;letter-spacing:0.02em;color:inherit;';
-      title.textContent = customApiT('Custom API Models', '自定义 API 模型', '自訂 API 模型');
-      titleWrap.appendChild(title);
-
-      refreshBtn = document.createElement('button');
-      refreshBtn.id = 'agy-picker-custom-api-refresh';
-      refreshBtn.type = 'button';
-      refreshBtn.style.cssText = 'padding:2px 8px;border-radius:9999px;border:1px solid rgba(148,163,184,0.35);background:transparent;color:inherit;font-size:11px;cursor:pointer;flex-shrink:0;';
-      refreshBtn.textContent = customApiT('Refresh', '刷新列表', '重新整理');
-      refreshBtn.addEventListener('click', function(ev) {
-        ev.preventDefault();
-        ev.stopPropagation();
-        var curSt = readNativeCustomApiSettings();
-        if (!curSt.baseUrl || !window.Android || typeof window.Android.fetchCustomApiModels !== 'function') return;
-        refreshBtn.disabled = true;
-        refreshBtn.textContent = customApiT('Loading...', '拉取中...', '載入中...');
-        window.Android.fetchCustomApiModels(curSt.protocol || 'auto', curSt.baseUrl, '', true);
-        if (customApiPickerPollTimer) clearInterval(customApiPickerPollTimer);
-        var ticks = 0;
-        customApiPickerPollTimer = setInterval(function() {
-          ticks++;
-          var ms = readNativeCustomApiModels();
-          if (!ms.fetching || ticks > 60) {
-            clearInterval(customApiPickerPollTimer);
-            customApiPickerPollTimer = null;
-            refreshBtn.disabled = false;
-            refreshBtn.textContent = customApiT('Refresh', '刷新列表', '重新整理');
-            renderCustomApiPickerRows(listWrap, statusEl, readNativeCustomApiSettings(), ms);
-          }
-        }, 250);
-      });
-
-      hdr.appendChild(titleWrap);
-      hdr.appendChild(refreshBtn);
-
-      listWrap = document.createElement('div');
-      listWrap.id = 'agy-picker-custom-api-list';
-      listWrap.style.cssText = 'display:flex;flex-direction:column;gap:2px;max-height:220px;overflow-y:auto;overscroll-behavior:contain;';
-
-      statusEl = document.createElement('div');
-      statusEl.id = 'agy-picker-custom-api-status';
-      statusEl.style.cssText = 'margin-top:6px;padding:0 4px;font-size:11px;opacity:0.78;';
-
-      block.appendChild(hdr);
-      block.appendChild(listWrap);
-      block.appendChild(statusEl);
-
-      container.insertBefore(block, container.firstChild);
-    } else {
-      listWrap = block.querySelector('#agy-picker-custom-api-list');
-      statusEl = block.querySelector('#agy-picker-custom-api-status');
-      refreshBtn = block.querySelector('#agy-picker-custom-api-refresh');
+    var wrap = container.querySelector('#agy-model-picker-fused-list');
+    if (!wrap) {
+      wrap = document.createElement('div');
+      wrap.id = 'agy-model-picker-fused-list';
+      wrap.style.cssText = 'display:flex;flex-direction:column;';
+      if (headerBar && headerBar.parentElement && container.contains(headerBar)) {
+        headerBar.parentElement.insertBefore(wrap, headerBar.nextSibling);
+      } else {
+        container.insertBefore(wrap, container.firstChild);
+      }
     }
 
     var modelsState = readNativeCustomApiModels();
@@ -776,31 +1073,11 @@ function injectCustomApiIntoModelPicker() {
       customApiPickerAutoFetchUrl = st.baseUrl;
       if (window.Android && typeof window.Android.fetchCustomApiModels === 'function') {
         window.Android.fetchCustomApiModels(st.protocol || 'auto', st.baseUrl, '', true);
-        if (customApiPickerPollTimer) clearInterval(customApiPickerPollTimer);
-        var autoTicks = 0;
-        customApiPickerPollTimer = setInterval(function() {
-          autoTicks++;
-          var ms = readNativeCustomApiModels();
-          if (!ms.fetching || autoTicks > 60) {
-            clearInterval(customApiPickerPollTimer);
-            customApiPickerPollTimer = null;
-            var lw = document.getElementById('agy-picker-custom-api-list');
-            var se = document.getElementById('agy-picker-custom-api-status');
-            if (lw) renderCustomApiPickerRows(lw, se, readNativeCustomApiSettings(), ms);
-          }
-        }, 250);
+        pollPickerCustomModels();
       }
     }
 
-    renderCustomApiPickerRows(listWrap, statusEl, st, readNativeCustomApiModels());
-    if (statusEl) {
-      var activeLabel = st.modelOverride || customApiT('default relay model', '中转站默认模型', '中轉站預設模型');
-      statusEl.textContent = customApiT(
-        'All chats route to Custom API (' + activeLabel + ')',
-        '所有对话将路由至自定义 API（' + activeLabel + '）',
-        '所有對話將路由至自訂 API（' + activeLabel + '）'
-      );
-    }
+    renderFusedModelPicker(wrap, st, readNativeCustomApiModels());
   } catch (e) {
     warn('customApi.modelPicker', e);
   }
@@ -821,15 +1098,12 @@ function injectCustomApiIntoModelPicker() {
   try {
     var obs = new MutationObserver(function(mutations) {
       for (var i = 0; i < mutations.length; i++) {
-        var change = mutations[i];
-        if (change.target.closest && change.target.closest('#agy-model-picker-custom-api-block')) continue;
-        if (change.addedNodes.length || change.removedNodes.length) {
+        if (mutations[i].addedNodes && mutations[i].addedNodes.length > 0) {
           scheduleCheck();
           return;
         }
       }
     });
-    scheduleCheck();
     if (document.body) {
       obs.observe(document.body, { childList: true, subtree: true });
     } else {
