@@ -2,7 +2,8 @@
 
 Strategy (adaptive, pclntab + signature based, no fixed offsets):
 
-  1. CLI gate     : `ldrb w1, [x0, #8]` + `tbnz w1, #0` -> `mov w1, #1`.
+  1. Free-tier    : `authclient.checkFreeTierEligibility` (resolved via Go pclntab)
+                    -> `mov x0, xzr ; ret` (nil *ValidationResult = eligible).
   2. Manager auth : `authclient.(*PersonalAuthValidator).Validate` (resolved via
                     Go pclntab, register-agnostic across x0/w3 and x3/w4)
                     -> `mov w<rval>, #1 ; strb w<rval>, [x<rbase>, #8]`.
@@ -27,10 +28,10 @@ GROUP = "eligibility"
 FILE = "gates"
 DESCRIPTION = (
     "Force eligibility/auth/voice gate bits "
-    "(CLI + PersonalAuthValidator + VoiceRelay + VoiceConfig)."
+    "(checkFreeTierEligibility + PersonalAuthValidator + VoiceRelay + VoiceConfig)."
 )
 EXPECTED_COUNTS = {
-    "cli": 2,
+    "free_tier": 1,
     "manager": 1,
     "voice_relay": 1,
     "voice_allowed": 1,
@@ -53,7 +54,7 @@ def run(target_path, verify=False, dry_run=False, allow_missing=False, log=print
     st = analyze(data)
     vc2_to_patch = st["raw_vc2"] + st["stale_vc2"]
     summary = {
-        "cli": len(st["raw_cli"]) + len(st["pat_cli"]),
+        "free_tier": len(st["raw_free_tier"]) + len(st["pat_free_tier"]),
         "manager": len(st["raw_mgr"]) + len(st["pat_mgr"]),
         "voice_relay": len(st["raw_vrel"]) + len(st["pat_vrel"]),
         "voice_allowed": len(st["raw_vall"]) + len(st["pat_vall"]),
@@ -61,7 +62,7 @@ def run(target_path, verify=False, dry_run=False, allow_missing=False, log=print
         "voice_cfg_s2": len(vc2_to_patch) + len(st["pat_vc2"]),
     }
     report["observed_counts"] = {
-        "cli": {"raw": len(st["raw_cli"]), "patched": len(st["pat_cli"])},
+        "free_tier": {"raw": len(st["raw_free_tier"]), "patched": len(st["pat_free_tier"])},
         "manager": {"raw": len(st["raw_mgr"]), "patched": len(st["pat_mgr"])},
         "voice_relay": {"raw": len(st["raw_vrel"]), "patched": len(st["pat_vrel"])},
         "voice_allowed": {"raw": len(st["raw_vall"]), "patched": len(st["pat_vall"])},
@@ -69,8 +70,8 @@ def run(target_path, verify=False, dry_run=False, allow_missing=False, log=print
         "voice_cfg_s2": {"raw": len(vc2_to_patch), "patched": len(st["pat_vc2"])},
     }
     report["offsets"] = {
-        "cli_raw": hex_list(st["raw_cli"]),
-        "cli_patched": hex_list(st["pat_cli"]),
+        "free_tier_raw": hex_list(st["raw_free_tier"]),
+        "free_tier_patched": hex_list(st["pat_free_tier"]),
         "manager_raw": hex_list(st["raw_mgr"]),
         "manager_patched": hex_list(st["pat_mgr"]),
         "voice_relay_raw": hex_list(st["raw_vrel"]),
@@ -89,7 +90,7 @@ def run(target_path, verify=False, dry_run=False, allow_missing=False, log=print
         if not base.run_missing(report, allow_missing, TAG, log, msg):
             return False, report
 
-    for shape in ("cli", "manager", "voice_relay", "voice_allowed", "voice_cfg_s1", "voice_cfg_s2"):
+    for shape in ("free_tier", "manager", "voice_relay", "voice_allowed", "voice_cfg_s1", "voice_cfg_s2"):
         total = summary[shape]
         exp = EXPECTED_COUNTS[shape]
         if total == 0:
@@ -105,8 +106,8 @@ def run(target_path, verify=False, dry_run=False, allow_missing=False, log=print
 
     if verify:
         ok = (
-            len(st["raw_cli"]) == 0
-            and len(st["pat_cli"]) == EXPECTED_COUNTS["cli"]
+            len(st["raw_free_tier"]) == 0
+            and len(st["pat_free_tier"]) == EXPECTED_COUNTS["free_tier"]
             and len(st["raw_mgr"]) == 0
             and len(st["pat_mgr"]) == EXPECTED_COUNTS["manager"]
             and len(st["raw_vrel"]) == 0
@@ -121,7 +122,7 @@ def run(target_path, verify=False, dry_run=False, allow_missing=False, log=print
         return base.run_verify(report, ok, TAG, log), report
 
     n_changes = (
-        len(st["raw_cli"])
+        len(st["raw_free_tier"])
         + len(st["raw_mgr_pairs"])
         + len(st["raw_vrel"])
         + len(st["raw_vall"])
@@ -133,12 +134,12 @@ def run(target_path, verify=False, dry_run=False, allow_missing=False, log=print
             report, TAG, log,
             message="already patched, nothing to do",
             log_message="already patched",
-            detail=" (cli=%d, manager=%d, vrel=%d, vall=%d, vc1=%d, vc2=%d)" %
-            (len(st["pat_cli"]), len(st["pat_mgr"]), len(st["pat_vrel"]), len(st["pat_vall"]),
+            detail=" (free_tier=%d, manager=%d, vrel=%d, vall=%d, vc1=%d, vc2=%d)" %
+            (len(st["pat_free_tier"]), len(st["pat_mgr"]), len(st["pat_vrel"]), len(st["pat_vall"]),
              len(st["pat_vc1"]), len(st["pat_vc2"]))), report
 
-    for off in st["raw_cli"]:
-        data[off:off + 4] = sig.REPL_CLI
+    for off in st["raw_free_tier"]:
+        data[off:off + len(sig.RET_NIL)] = sig.RET_NIL
     for off, repl in st["raw_mgr_pairs"]:
         data[off:off + len(repl)] = repl
     for off in st["raw_vrel"]:
@@ -160,8 +161,8 @@ def run(target_path, verify=False, dry_run=False, allow_missing=False, log=print
 
     base.commit_write(
         target_path, data, log, TAG,
-        "patched cli=%d manager=%d vrel=%d vall=%d vc1=%d vc2=%d" % (
-            len(st["raw_cli"]), len(st["raw_mgr_pairs"]), len(st["raw_vrel"]),
+        "patched free_tier=%d manager=%d vrel=%d vall=%d vc1=%d vc2=%d" % (
+            len(st["raw_free_tier"]), len(st["raw_mgr_pairs"]), len(st["raw_vrel"]),
             len(st["raw_vall"]), len(st["raw_vc1"]), len(vc2_to_patch)))
     return True, report
 

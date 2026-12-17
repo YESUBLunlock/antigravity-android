@@ -65,10 +65,10 @@ patches/
 ### D. Optional Eligibility & Voice Gates (`groups/gates`)
 - **Activation:** Skipped in standard releases (`--skip-gates` in `02-patch.sh`); enabled only when building with `bash build.sh --region-bypass`.
 - **Coverage:**
-  1. **CLI Gate (2 sites):** `ldrb w1, [x0, #8]` + `tbnz w1, #0` $\to$ `mov w1, #1` (`21 00 80 52`).
+  1. **Free-Tier Eligibility Gate (1 site):** Located dynamically via Go `pclntab` at `authclient.checkFreeTierEligibility` $\to$ `mov x0, xzr ; ret` (`e0 03 1f aa c0 03 5f d6`), returning `nil` `*ValidationResult` (eligible).
   2. **Manager / PersonalAuthValidator Gate (1 site):** Located dynamically via Go `pclntab` inside `authclient.(*PersonalAuthValidator).Validate` (register-agnostic across `x0/w3` and `x3/w4`): `ldrb w<rval>, [x<rbase>, #8]` + `tbz w<rval>, #0` $\to$ `mov w<rval>, #1 ; strb w<rval>, [x<rbase>, #8]`.
   3. **Voice Gates & Config:** `(*Server).isVoiceRelayEnabled` & `(*Server).isVoiceAllowedIn` (resolved via Go `pclntab` $\to$ `orr x0, xzr, #1 ; ret`), plus `ResolveRequestAgentConfig` Sites 1 & 2 with dynamic `BL buildProductAPICustomAgentSpec` resolution.
-- **Safety Invariant:** Channelz gRPC structures use register `w2` and are strictly excluded.
+- **Safety Invariant:** Eligibility and voice entry patches are scoped strictly via Go `pclntab`; unscoped byte regexes must never match gRPC `buffer.(*Unbounded).Load` or channelz structures.
 
 ### E. Legacy OAuth Deep Link Rewrite (`groups/auth`, inactive)
 - Retained in `patches/groups/auth/` for reference but intentionally omitted from `GROUP_MODULES` in `patches/patch_lib/runner.py` so the browser shows the unmodified OAuth success page before handing off to Android.

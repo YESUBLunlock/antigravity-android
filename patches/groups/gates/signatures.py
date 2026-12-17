@@ -1,20 +1,22 @@
 """Byte signatures and pclntab targets for eligibility and voice gate patches.
 
-HARD RULE: never touch the `w2` shape (channelz `(*ChannelTrace).clear`).
-CLI gate matches w1 specifically; Manager auth gate is scoped strictly inside
-`authclient.(*PersonalAuthValidator).Validate` via Go pclntab (register-agnostic
-across Go compiler versions, handling both x0/w3 and x3/w4).
+HARD RULE: never touch the `w2` shape (channelz `(*ChannelTrace).clear`) and
+never apply unscoped register/branch byte regexes outside Go pclntab bounds.
+Both free-tier eligibility (`checkFreeTierEligibility`) and Manager auth
+(`(*PersonalAuthValidator).Validate`) as well as Voice relay/allowed gates
+are resolved strictly by symbol name via Go pclntab.
 """
 
 import re
 import struct
 
-# --- CLI gate -------------------------------------------------------------
-# ldrb w1, [x0, #8] ; tbnz w1, #0 ; orr x1, xzr, x1 ; strb w1, [x0, #8]
-_CLI_TAIL = rb"\xe1\x03\x40\xb2\x01\x20\x00\x39"
-SIG_CLI = re.compile(rb"(\x01\x20\x40\x39)(.{3}\x37)" + _CLI_TAIL, re.S)
-PATCHED_CLI = re.compile(rb"(\x21\x00\x80\x52)(.{3}\x37)" + _CLI_TAIL, re.S)
-REPL_CLI = b"\x21\x00\x80\x52"  # mov w1, #1
+# --- Free-tier eligibility gate (pclntab entry -> return nil) --------------
+# checkFreeTierEligibility returns *ValidationResult in x0 (nil = eligible).
+FREE_TIER_FUNC = (
+    "google3/third_party/jetski/language_server/auth_client/authclient."
+    "checkFreeTierEligibility"
+)
+RET_NIL = bytes.fromhex("e0031faac0035fd6")  # mov x0, xzr ; ret
 
 # --- Manager / PersonalAuthValidator gate ---------------------------------
 MANAGER_FUNC = (

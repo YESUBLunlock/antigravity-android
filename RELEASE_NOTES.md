@@ -1,5 +1,9 @@
 # Release Notes
 
+## v2.41.1-fix7 (versionCode 68)
+
+Fixed the `--region-bypass` edition (`antigravity-region-bypass.apk`) on core `2.41.1`: removed the unscoped `SIG_CLI` regex that corrupted gRPC `buffer.(*Unbounded).Load` and `DocumentCacheState`, and replaced it with a Go `pclntab`-scoped `authclient.checkFreeTierEligibility` bypass alongside `PersonalAuthValidator.Validate` and voice gate patches.
+
 ## v2.41.1-fix6 (versionCode 67)
 
 Added a full-screen multi-language Permissions Setup page shown on first launch and once after updating (covering All Files Access, Notifications, Battery Optimization, Install Unknown Apps, Microphone, Camera, Root `su`, and Shizuku/Sui, with one-tap Grant All, language switching, and an Enter Antigravity button at the bottom), and integrated a live Permissions section into Settings → Application to grant permissions or reopen the guide anytime.

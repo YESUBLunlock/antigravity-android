@@ -76,18 +76,18 @@ def _analyze_manager(data, ctx):
     return raw_pairs, pat_offs
 
 
-def _analyze_ret_true_func(data, ctx, func_name):
-    """Check whether func_name entry is raw Go stack prologue or already patched to RET_TRUE."""
+def _analyze_entry_func(data, ctx, func_name, repl_bytes):
+    """Check whether func_name entry is raw Go stack prologue or already patched."""
     raw = []
     pat = []
     fn = _resolve_func(data, ctx, func_name)
     if fn is None:
         return raw, pat
     start, size = fn
-    if size < 8 or start + 8 > len(data):
+    if size < len(repl_bytes) or start + len(repl_bytes) > len(data):
         return raw, pat
-    head = bytes(data[start:start + 8])
-    if head == sig.RET_TRUE:
+    head = bytes(data[start:start + len(repl_bytes)])
+    if head == repl_bytes:
         pat.append(start)
     elif head[:4] == sig.GO_STACK_PROLOGUE_FIRST:
         raw.append(start)
@@ -98,12 +98,14 @@ def analyze(data):
     """Return a dict with raw/patched site offsets. Pure, no IO."""
     ctx = _pcln_context(data)
 
-    raw_cli = [m.start() for m in sig.SIG_CLI.finditer(data)]
-    pat_cli = [m.start() for m in sig.PATCHED_CLI.finditer(data)]
+    raw_free_tier, pat_free_tier = _analyze_entry_func(
+        data, ctx, sig.FREE_TIER_FUNC, sig.RET_NIL)
 
     raw_mgr_pairs, pat_mgr = _analyze_manager(data, ctx)
-    raw_vrel, pat_vrel = _analyze_ret_true_func(data, ctx, sig.VOICE_RELAY_FUNC)
-    raw_vall, pat_vall = _analyze_ret_true_func(data, ctx, sig.VOICE_ALLOWED_FUNC)
+    raw_vrel, pat_vrel = _analyze_entry_func(
+        data, ctx, sig.VOICE_RELAY_FUNC, sig.RET_TRUE)
+    raw_vall, pat_vall = _analyze_entry_func(
+        data, ctx, sig.VOICE_ALLOWED_FUNC, sig.RET_TRUE)
 
     raw_vc1 = [m.start() for m in sig.SIG_VOICE_CFG_S1.finditer(data)]
     pat_vc1 = [m.start() for m in sig.PATCHED_VOICE_CFG_S1.finditer(data)]
@@ -125,8 +127,8 @@ def analyze(data):
             pat_vc2.append(off)
 
     return {
-        "raw_cli": raw_cli,
-        "pat_cli": pat_cli,
+        "raw_free_tier": raw_free_tier,
+        "pat_free_tier": pat_free_tier,
         "raw_mgr_pairs": raw_mgr_pairs,
         "raw_mgr": [off for off, _ in raw_mgr_pairs],
         "pat_mgr": pat_mgr,

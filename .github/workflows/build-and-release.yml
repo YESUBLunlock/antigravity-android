@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Release Tag (e.g. v2.41.1-fix6)'
+        description: 'Release Tag (e.g. v2.41.1-fix7)'
         required: false
-        default: 'v2.41.1-fix6'
+        default: 'v2.41.1-fix7'
       draft:
         description: 'Create Draft Release'
         type: boolean
@@ -92,7 +92,7 @@ jobs:
             dist/antigravity-region-bypass.apk
             dist/SHA256SUMS.txt
           body: |
-            Added a full-screen multi-language Permissions Setup page shown on first launch and once after updating (with live status checks, one-tap Grant All, individual grants for All Files Access, Notifications, Battery Optimization, Install Unknown Apps, Microphone, Camera, Root `su`, and Shizuku/Sui, plus an Enter Antigravity button at the bottom), and integrated the same live Permissions manager directly into Settings → Application so permissions can be granted or revisited anytime.
+            Fixed the `--region-bypass` edition (`antigravity-region-bypass.apk`) on core `2.41.1`: removed the unscoped `SIG_CLI` regex that corrupted gRPC `buffer.(*Unbounded).Load` and `DocumentCacheState`, and replaced it with a Go `pclntab`-scoped `authclient.checkFreeTierEligibility` bypass alongside `PersonalAuthValidator.Validate` and voice gate patches.
 
             | File | Description |
             | :--- | :--- |
