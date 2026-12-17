@@ -28,8 +28,7 @@ src/core/updater-bridge.js
 src/core/backup-bridge.js
 src/core/toolbar-prefs-bridge.js
 src/core/power-bridge.js
-src/core/custom-api-bridge.js
-src/core/permissions-bridge.js
+src/core/notification-bridge.js
 src/core/public-api.js
 
 bundle iife patches/web_optimizations.js
@@ -69,9 +68,6 @@ src/patches/ui_i18n/patterns.js
 src/patches/ui_i18n/engine.js
 src/patches/ui_i18n/settings-ui.js
 src/patches/ui_i18n/public-api.js
-
-bundle iife patches/desktop_mode.js
-src/patches/desktop_mode/desktop_mode.js
 
 bundle iife patches/startup_ready.js
 src/patches/startup_ready/signal.js

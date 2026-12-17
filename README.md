@@ -14,7 +14,7 @@
 
   [![Android](https://img.shields.io/badge/Android-7.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](https://android.com)
   [![Arch](https://img.shields.io/badge/ARM64-v8.0--A%2B-blue?style=flat-square)](https://arm.com)
-  [![Release](https://img.shields.io/badge/Version-2.41.1--fix7-blueviolet?style=flat-square)](https://github.com/YESUBLunlock/antigravity-android/releases)
+  [![Release](https://img.shields.io/badge/Version-2.41.2-blueviolet?style=flat-square)](https://github.com/YESUBLunlock/antigravity-android/releases)
   [![Core](https://img.shields.io/badge/Core-2.41.1-0ea5e9?style=flat-square)](https://antigravity.google)
   [![License](https://img.shields.io/badge/License-BY--NC%20%2F%20Apache_2.0-orange?style=flat-square)](LICENSE)
 
@@ -26,7 +26,7 @@
 
 **Antigravity for Android** packages official Google Antigravity (Linux ARM64 `2.41.1`) as a standalone Android APK running directly in Android userspace (Bionic + bundled glibc loader) without PRoot, chroot, or virtualization.
 
-This repository integrates features from both [werdio325-png/antigravity-android](https://github.com/werdio325-png/antigravity-android) and [Yhoanes/antigravity-android](https://github.com/Yhoanes/antigravity-android), keeping a consistent debug signing key for in-place upgrades, a Desktop Mode toggle, and working `2.41.1` builds for both standard and `--region-bypass` editions.
+This repository integrates features from both [werdio325-png/antigravity-android](https://github.com/werdio325-png/antigravity-android) and [Yhoanes/antigravity-android](https://github.com/Yhoanes/antigravity-android), keeping a consistent debug signing key for in-place upgrades, a Desktop Mode toggle, and working `2.41.2` builds for both standard and `--region-bypass` editions.
 
 ---
 

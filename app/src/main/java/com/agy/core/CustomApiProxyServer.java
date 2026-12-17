@@ -249,15 +249,16 @@ public final class CustomApiProxyServer {
         Log.i(TAG, "routing " + path + " -> protocol=" + protocol + " model=" + effectiveModel
                 + " stream=" + isStream + " v1internal=" + isV1InternalGen);
 
-        if (CustomApiPrefs.PROTOCOL_GEMINI.equals(protocol)) {
-            handleGeminiFromV1Internal(geminiReq, baseUrl, apiKey, effectiveModel, isStream, out);
-        } else if (CustomApiPrefs.PROTOCOL_ANTHROPIC.equals(protocol)) {
-            handleAnthropic(geminiReq, baseUrl, apiKey, effectiveModel, isStream, isV1InternalGen, out);
-        } else if (CustomApiPrefs.PROTOCOL_OPENAI_RESPONSES.equals(protocol)) {
-            handleOpenAiResponses(geminiReq, baseUrl, apiKey, effectiveModel, isStream, isV1InternalGen, out);
-        } else {
-            handleOpenAiChat(geminiReq, baseUrl, apiKey, effectiveModel, isStream, isV1InternalGen, out);
-        }
+            String model = effectiveModel;
+            if (CustomApiPrefs.PROTOCOL_GEMINI.equals(protocol)) {
+                handleGeminiFromV1Internal(geminiReq, baseUrl, apiKey, model, isStream, out);
+            } else if (CustomApiPrefs.PROTOCOL_ANTHROPIC.equals(protocol)) {
+                handleAnthropic(geminiReq, baseUrl, apiKey, model, isStream, isV1InternalGen, out);
+            } else if (CustomApiPrefs.PROTOCOL_OPENAI_RESPONSES.equals(protocol)) {
+                handleOpenAiResponses(geminiReq, baseUrl, apiKey, model, isStream, isV1InternalGen, out);
+            } else {
+                handleOpenAiChat(geminiReq, baseUrl, apiKey, model, isStream, isV1InternalGen, out);
+            }
     }
 
     // -------------------------------------------------------------------------
@@ -670,12 +671,18 @@ public final class CustomApiProxyServer {
 
         JSONObject genCfg = geminiReq.optJSONObject("generationConfig");
         if (genCfg == null) genCfg = geminiReq.optJSONObject("generation_config");
-        if (genCfg != null) {
+        // Reasoning-style OpenAI models (o1/o3/o4/gpt-5*) reject sampling params and
+        // require max_completion_tokens instead of max_tokens; strip them up front
+        // so requests do not fail (and the orchestrator does not stall on 400s).
+        boolean reasoningModel = model != null && model.matches("(?i).*(o1|o3|o4|gpt-5|reasoning).*");
+        if (genCfg != null && !reasoningModel) {
             if (genCfg.has("temperature")) req.put("temperature", genCfg.optDouble("temperature"));
             if (genCfg.has("topP")) req.put("top_p", genCfg.optDouble("topP"));
             if (genCfg.has("maxOutputTokens")) req.put("max_tokens", genCfg.optInt("maxOutputTokens"));
             JSONArray stop = genCfg.optJSONArray("stopSequences");
             if (stop != null && stop.length() > 0) req.put("stop", stop);
+        } else if (genCfg != null && reasoningModel) {
+            if (genCfg.has("maxOutputTokens")) req.put("max_completion_tokens", genCfg.optInt("maxOutputTokens"));
         }
         return req;
     }
@@ -1094,6 +1101,19 @@ public final class CustomApiProxyServer {
             if (stop != null && stop.length() > 0) req.put("stop_sequences", stop);
         }
         req.put("max_tokens", maxTokens);
+        // Mirror the client's thinking preference when explicitly requested;
+        // never force a thinking block on relays that reject it.
+        JSONObject thinkingCfg = geminiReq.optJSONObject("thinkingConfig");
+        if (thinkingCfg == null) thinkingCfg = geminiReq.optJSONObject("thinking_config");
+        if (thinkingCfg != null && thinkingCfg.has("includeThoughts")) {
+            boolean includeThoughts = thinkingCfg.optBoolean("includeThoughts", false);
+            JSONObject thinking = new JSONObject();
+            try {
+                thinking.put("type", includeThoughts ? "enabled" : "disabled");
+                req.put("thinking", thinking);
+            } catch (Exception ignored) {
+            }
+        }
 
         String sys = extractSystemInstruction(geminiReq);
         if (!sys.isEmpty()) {
@@ -1773,6 +1793,7 @@ public final class CustomApiProxyServer {
         conn.setRequestMethod(method);
         conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
         conn.setReadTimeout(READ_TIMEOUT_MS);
+        conn.setInstanceFollowRedirects(true);
         conn.setUseCaches(false);
         return conn;
     }

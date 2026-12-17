@@ -162,9 +162,9 @@ var PATTERNS_ES = [
 
   // App, OTA & Backup
   [/^Manage (.+) app settings\.$/, 'Administra los ajustes de la aplicación $1.'],
-  [/^New version v([0-9A-Za-z._-]+)$/, 'Nueva versión v$1'],
-  [/^Downloading v([0-9A-Za-z._-]+)…$/, 'Descargando v$1…'],
-  [/^v([0-9A-Za-z._-]+) is ready to install\.$/, 'v$1 está lista para instalar.'],
+  [/^Update v([0-9A-Za-z._-]+) is ready$/, 'La actualización v$1 está lista'],
+  [/^Update v([0-9A-Za-z._-]+) ready$/, 'Actualización v$1 lista'],
+  [/^Update v([0-9A-Za-z._-]+) is downloaded and ready to install\.$/, 'La actualización v$1 está descargada y lista para instalar.'],
   [/^Downloading update(?: v([0-9A-Za-z._-]+))? in background…$/, function(_, v) {
     return 'Descargando actualización' + (v ? ' v' + v : '') + ' en segundo plano…';
   }],
@@ -327,9 +327,9 @@ var PATTERNS_AR = [
 
   // App, OTA & Backup
   [/^Manage (.+) app settings\.$/, 'إدارة إعدادات تطبيق $1.'],
-  [/^New version v([0-9A-Za-z._-]+)$/, 'إصدار جديد v$1'],
-  [/^Downloading v([0-9A-Za-z._-]+)…$/, 'جارٍ تنزيل v$1…'],
-  [/^v([0-9A-Za-z._-]+) is ready to install\.$/, 'الإصدار v$1 جاهز للتثبيت.'],
+  [/^Update v([0-9A-Za-z._-]+) is ready$/, 'التحديث v$1 جاهز'],
+  [/^Update v([0-9A-Za-z._-]+) ready$/, 'التحديث v$1 جاهز'],
+  [/^Update v([0-9A-Za-z._-]+) is downloaded and ready to install\.$/, 'تم تنزيل التحديث v$1 وهو جاهز للتثبيت.'],
   [/^Downloading update(?: v([0-9A-Za-z._-]+))? in background…$/, function(_, v) {
     return 'جارٍ تنزيل التحديث' + (v ? ' v' + v : '') + ' في الخلفية…';
   }],
@@ -492,9 +492,9 @@ var PATTERNS_ZH_CN = [
 
   // App, OTA & Backup
   [/^Manage (.+) app settings\.$/, '管理 $1 应用设置。'],
-  [/^New version v([0-9A-Za-z._-]+)$/, '新版本 v$1'],
-  [/^Downloading v([0-9A-Za-z._-]+)…$/, '正在下载 v$1…'],
-  [/^v([0-9A-Za-z._-]+) is ready to install\.$/, '新版本 v$1 已下载，点击安装。'],
+  [/^Update v([0-9A-Za-z._-]+) is ready$/, '更新 v$1 已就绪'],
+  [/^Update v([0-9A-Za-z._-]+) ready$/, '更新 v$1 已就绪'],
+  [/^Update v([0-9A-Za-z._-]+) is downloaded and ready to install\.$/, '更新 v$1 已下载完成，随时可安装。'],
   [/^Downloading update(?: v([0-9A-Za-z._-]+))? in background…$/, function(_, v) {
     return '正在后台下载更新' + (v ? ' v' + v : '') + '…';
   }],
@@ -657,9 +657,9 @@ var PATTERNS_ZH_TW = [
 
   // App, OTA & Backup
   [/^Manage (.+) app settings\.$/, '管理 $1 應用程式設定。'],
-  [/^New version v([0-9A-Za-z._-]+)$/, '新版本 v$1'],
-  [/^Downloading v([0-9A-Za-z._-]+)…$/, '正在下載 v$1…'],
-  [/^v([0-9A-Za-z._-]+) is ready to install\.$/, '新版本 v$1 已下載，點擊安裝。'],
+  [/^Update v([0-9A-Za-z._-]+) is ready$/, '更新 v$1 已就緒'],
+  [/^Update v([0-9A-Za-z._-]+) ready$/, '更新 v$1 已就緒'],
+  [/^Update v([0-9A-Za-z._-]+) is downloaded and ready to install\.$/, '更新 v$1 已下載完成，隨時可安裝。'],
   [/^Downloading update(?: v([0-9A-Za-z._-]+))? in background…$/, function(_, v) {
     return '正在背景下載更新' + (v ? ' v' + v : '') + '…';
   }],
@@ -822,9 +822,9 @@ var PATTERNS_RU = [
 
   // App, OTA & Backup
   [/^Manage (.+) app settings\.$/, 'Управление настройками приложения $1.'],
-  [/^New version v([0-9A-Za-z._-]+)$/, 'Новая версия v$1'],
-  [/^Downloading v([0-9A-Za-z._-]+)…$/, 'Загрузка v$1…'],
-  [/^v([0-9A-Za-z._-]+) is ready to install\.$/, 'Версия v$1 готова к установке.'],
+  [/^Update v([0-9A-Za-z._-]+) is ready$/, 'Обновление v$1 готово'],
+  [/^Update v([0-9A-Za-z._-]+) ready$/, 'Обновление v$1 готово'],
+  [/^Update v([0-9A-Za-z._-]+) is downloaded and ready to install\.$/, 'Обновление v$1 загружено и готово к установке.'],
   [/^Downloading update(?: v([0-9A-Za-z._-]+))? in background…$/, function(_, v) {
     return 'Загрузка обновления' + (v ? ' v' + v : '') + ' в фоне…';
   }],

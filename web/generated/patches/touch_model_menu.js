@@ -14,16 +14,16 @@ var CONFIG = {
   // selectors
   trigger: '[data-testid="model-selector-trigger"]',
   panel: '[data-testid="model-selector-panel"]',
-  effortGroup: '[data-testid="model-selector-effort-group"],[data-testid="model-selector-orchestrator"],[data-testid="orchestrator-picker-row"][data-model-base]',
-  effortOption: '[data-testid="model-selector-effort-option"],[data-testid="orchestrator-picker-row"]',
+  effortGroup: '[data-testid="model-selector-effort-group"],[data-testid="model-selector-effort-group-row"],[data-testid="model-selector-orchestrator"],[data-testid="orchestrator-picker-row"][data-model-base]',
+  effortOption: '[data-testid="model-selector-effort-option"],[data-testid="orchestrator-picker-effort"]',
   modelItem: '[data-testid="model-selector-item"]',
   menuItemRole: '[role="menuitem"]',
-  // observer root
-  root: '#root',
+  // observer root (Base UI portals menu popups under document.body outside #root)
+  root: 'body',
   // behaviour
-  fallbackDelayMs: 70,
-  retryDelayMs: 260,
-  reopenGuardMs: 400
+  fallbackDelayMs: 60,
+  retryDelayMs: 220,
+  reopenGuardMs: 140
 };
 
 /**
@@ -34,6 +34,7 @@ var state = {
   hasTouch: false,
   rows: 0,
   groups: 0,
+  lastRow: null,
   lastOpenAt: 0,
   opens: 0,
   observer: null,
@@ -61,6 +62,17 @@ function optionsOpen() {
   }
 }
 
+function rowSubmenuOpen(row) {
+  if (!row) return optionsOpen();
+  try {
+    if (row.getAttribute('aria-expanded') === 'true') return true;
+    if (row.hasAttribute('data-popup-open')) return true;
+    var ctrl = row.getAttribute('aria-controls');
+    if (ctrl && document.getElementById(ctrl)) return true;
+  } catch (_) {}
+  return false;
+}
+
 function focusQuietly(el) {
   try { el.focus({ preventScroll: true }); } catch (_) {}
 }
@@ -74,14 +86,23 @@ function dispatchPointerSequence(el) {
   var cx = rect ? rect.left + rect.width / 2 : 0;
   var cy = rect ? rect.top + rect.height / 2 : 0;
 
-  var pointerInit = {
+  var hoverMouseInit = {
+    bubbles: true, cancelable: true, composed: true,
+    clientX: cx, clientY: cy, button: 0, buttons: 0
+  };
+  var touchDownInit = {
+    bubbles: true, cancelable: true, composed: true,
+    clientX: cx, clientY: cy, pointerId: 1, pointerType: 'touch',
+    isPrimary: true, button: 0, buttons: 1
+  };
+  var mouseDownInit = {
+    bubbles: true, cancelable: true, composed: true,
+    clientX: cx, clientY: cy, button: 0, buttons: 1
+  };
+  var touchUpInit = {
     bubbles: true, cancelable: true, composed: true,
     clientX: cx, clientY: cy, pointerId: 1, pointerType: 'touch',
     isPrimary: true, button: 0, buttons: 0
-  };
-  var mouseInit = {
-    bubbles: true, cancelable: true, composed: true,
-    clientX: cx, clientY: cy, button: 0, buttons: 0
   };
 
   function fire(make) {
@@ -92,12 +113,14 @@ function dispatchPointerSequence(el) {
     } catch (_) { /* PointerEvent may be unavailable */ }
   }
 
-  fire(function () { return new PointerEvent('pointerover', pointerInit); });
-  fire(function () { return new PointerEvent('pointerenter', pointerInit); });
-  fire(function () { return new PointerEvent('pointermove', pointerInit); });
-  fire(function () { return new MouseEvent('mouseover', mouseInit); });
-  fire(function () { return new MouseEvent('mouseenter', mouseInit); });
-  fire(function () { return new MouseEvent('mousemove', mouseInit); });
+  // Highlight the row in Base UI's parent menu (sets activeIndex)
+  fire(function () { return new MouseEvent('mouseover', hoverMouseInit); });
+  fire(function () { return new MouseEvent('mouseenter', hoverMouseInit); });
+  fire(function () { return new MouseEvent('mousemove', hoverMouseInit); });
+  // Open and pin the submenu via Base UI's touch press handler (without firing click/onDesktopClick)
+  fire(function () { return new PointerEvent('pointerdown', touchDownInit); });
+  fire(function () { return new MouseEvent('mousedown', mouseDownInit); });
+  fire(function () { return new PointerEvent('pointerup', touchUpInit); });
 }
 
 function arrowRight(el) {
@@ -115,20 +138,31 @@ function arrowRight(el) {
  * patches/touch_model_menu/open.js - open the effort submenu on tap.
  */
 function openSubmenu(row) {
+  if (!row) return;
+  if (row.hasAttribute('disabled') || row.getAttribute('aria-disabled') === 'true') return;
   var now = Date.now();
-  if (now - state.lastOpenAt < CONFIG.reopenGuardMs) return;
+  if (state.lastRow === row && now - state.lastOpenAt < CONFIG.reopenGuardMs) return;
+  state.lastRow = row;
   state.lastOpenAt = now;
   state.opens++;
 
   focusQuietly(row);
-  dispatchPointerSequence(row);
+  if (!rowSubmenuOpen(row)) {
+    dispatchPointerSequence(row);
+  }
 
   // Fallback: ArrowRight opens a focused Base UI submenu trigger.
   setTimeout(function () {
-    if (!optionsOpen()) arrowRight(row);
+    if (row.isConnected && !rowSubmenuOpen(row)) {
+      focusQuietly(row);
+      arrowRight(row);
+    }
   }, CONFIG.fallbackDelayMs);
   setTimeout(function () {
-    if (!optionsOpen()) arrowRight(row);
+    if (row.isConnected && !rowSubmenuOpen(row)) {
+      focusQuietly(row);
+      arrowRight(row);
+    }
   }, CONFIG.retryDelayMs);
 }
 
@@ -139,6 +173,7 @@ function makeHandler(row) {
   return function (event) {
     if (event.__agTouchSynthetic) return;
     if (typeof event.button === 'number' && event.button !== 0) return;
+    if (row.hasAttribute('disabled') || row.getAttribute('aria-disabled') === 'true') return;
     // Cancel the select-default in the capture phase, before React sees it.
     event.preventDefault();
     event.stopPropagation();
@@ -192,6 +227,23 @@ function scheduleScan() {
 /**
  * patches/touch_model_menu/install.js - arm the observer on touch devices.
  */
+function onDelegatedCapture(event) {
+  if (!event || event.__agTouchSynthetic) return;
+  if (typeof event.button === 'number' && event.button !== 0) return;
+  var target = event.target;
+  if (!target || typeof target.closest !== 'function') return;
+  var group = target.closest(CONFIG.effortGroup);
+  if (!group || typeof group.closest !== 'function') return;
+  var row = group.closest(CONFIG.menuItemRole);
+  if (!row || row.__agTouchManaged) return;
+  registerRow(row);
+  if (row.hasAttribute('disabled') || row.getAttribute('aria-disabled') === 'true') return;
+  event.preventDefault();
+  event.stopPropagation();
+  event.stopImmediatePropagation();
+  openSubmenu(row);
+}
+
 function install() {
   if (state.installed) return;
   state.hasTouch = detectTouch();
@@ -202,9 +254,13 @@ function install() {
     return;
   }
 
+  document.addEventListener('pointerdown', onDelegatedCapture, true);
+  document.addEventListener('mousedown', onDelegatedCapture, true);
+  document.addEventListener('click', onDelegatedCapture, true);
+
   scan();
 
-  var root = document.querySelector(CONFIG.root) || document.body || document.documentElement;
+  var root = document.body || document.querySelector(CONFIG.root) || document.documentElement;
   if (window.MutationObserver && root) {
     state.observer = new MutationObserver(scheduleScan);
     state.observer.observe(root, { childList: true, subtree: true });

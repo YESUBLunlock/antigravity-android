@@ -65,3 +65,31 @@ Android ARM64 port based on official Google Antigravity 2.41.1.
 ### Attribution & Disclaimer
 
 Combines work from [werdio325-png/antigravity-android](https://github.com/werdio325-png/antigravity-android) (Apache-2.0) and [Yhoanes/antigravity-android](https://github.com/Yhoanes/antigravity-android) (Non-Commercial & Mandatory Attribution / Apache-2.0), using official Linux ARM64 core binaries from [Google Antigravity](https://antigravity.google) (2.41.1). See [LICENSE](LICENSE) and [NOTICE](NOTICE). Unofficial build for personal, educational, and non-commercial use only; provided as-is without warranty.
+
+## v2.41.2 (versionCode 72)
+
+Aligned with upstream [Yhoanes/antigravity-android](https://github.com/Yhoanes/antigravity-android) v2.41.2 and fixed client-side request handling.
+
+### What's Changed
+
+- **Upstream Alignment (v2.41.2):**
+  - Port 45157 orphan-core reaper and atomic runtime verification (`CoreProcessSupervisor`, `CoreInstaller` RUNTIME_LOCK), plus splash retry with forced runtime re-extract on integrity failures.
+  - Background agent completion notifications (`NotificationBridge` + web `notification-bridge.js`).
+  - Touch/tablet Executor & Planner model submenu rework (upstream `touch_model_menu`).
+  - Web UI restored to the upstream original (`index.html`, `main.js`, i18n dictionaries).
+- **Custom API Proxy Fixes:**
+  - Reasoning-style OpenAI models (`o1` / `o3` / `o4` / `gpt-5*`) no longer receive `temperature` / `top_p` / `stop` / `max_tokens`; they get `max_completion_tokens` instead, so requests don't fail with 400s and stall the orchestrator.
+  - Anthropic requests now follow redirects and mirror the client's explicit thinking preference without forcing a thinking block on relays that reject it.
+  - Upstream error bodies are surfaced verbatim in 4xx/5xx responses so relay-side failures are visible instead of looking like silent hangs.
+
+### Downloads
+
+| File | Description |
+| :--- | :--- |
+| `antigravity.apk` | Standard build with original Google account and region checks (`com.agy`, port 45157) |
+| `antigravity-region-bypass.apk` | Region bypass build with account eligibility and voice gate patches (`com.agy`, port 45157) |
+| `SHA256SUMS.txt` | SHA-256 checksums for both APK files |
+
+### Attribution & Disclaimer
+
+Combines work from [werdio325-png/antigravity-android](https://github.com/werdio325-png/antigravity-android) (Apache-2.0) and [Yhoanes/antigravity-android](https://github.com/Yhoanes/antigravity-android) (Non-Commercial & Mandatory Attribution / Apache-2.0), using official Linux ARM64 core binaries from [Google Antigravity](https://antigravity.google) (core 2.41.1, `go1.28-20261207-RC00`). See [LICENSE](LICENSE) and [NOTICE](NOTICE). Unofficial build for personal, educational, and non-commercial use only; provided as-is without warranty.
