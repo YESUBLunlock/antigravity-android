@@ -29,4 +29,6 @@ public final class CoreRuntimeState {
 
     /** Loopback URL of CustomApiProxyServer when active, null otherwise. */
     public static volatile String customApiProxyUrl = null;
+    public static volatile boolean customApiModelsFetching = false;
+    public static volatile String customApiModelsJson = null;
 }

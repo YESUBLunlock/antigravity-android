@@ -526,6 +526,42 @@ public final class AndroidBridge {
     public boolean resetCustomApiSettingsAuth(String authToken) {
         if (!isAuthorized(authToken)) return false;
         com.agy.core.CustomApiPrefs.reset(appContext);
+        com.agy.core.CoreRuntimeState.customApiModelsJson = null;
+        return true;
+    }
+
+    @JavascriptInterface
+    public String getCustomApiModelsJson() {
+        if (com.agy.core.CoreRuntimeState.customApiModelsFetching) {
+            return "{\"fetching\":true,\"ok\":false,\"models\":[]}";
+        }
+        String cached = com.agy.core.CoreRuntimeState.customApiModelsJson;
+        return (cached != null && !cached.isEmpty())
+                ? cached
+                : "{\"fetching\":false,\"ok\":false,\"models\":[]}";
+    }
+
+    @JavascriptInterface
+    public boolean fetchCustomApiModelsAuth(String authToken, String protocol, String baseUrl,
+                                            String apiKey, boolean keepExistingApiKey) {
+        if (!isAuthorized(authToken)) return false;
+        final String finalKey = keepExistingApiKey
+                ? com.agy.core.CustomApiPrefs.getApiKey(appContext)
+                : (apiKey == null ? "" : apiKey.trim());
+        com.agy.core.CoreRuntimeState.customApiModelsFetching = true;
+        Thread t = new Thread(() -> {
+            try {
+                com.agy.core.CoreRuntimeState.customApiModelsJson =
+                        com.agy.core.CustomApiProxyServer.fetchUpstreamModelsJson(protocol, baseUrl, finalKey);
+            } catch (Throwable ex) {
+                com.agy.core.CoreRuntimeState.customApiModelsJson =
+                        "{\"fetching\":false,\"ok\":false,\"models\":[],\"error\":\"Fetch error\"}";
+            } finally {
+                com.agy.core.CoreRuntimeState.customApiModelsFetching = false;
+            }
+        }, "AgyFetchCustomModels");
+        t.setDaemon(true);
+        t.start();
         return true;
     }
 }

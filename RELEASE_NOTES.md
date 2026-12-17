@@ -1,5 +1,11 @@
 # Release Notes
 
+## v2.41.1-fix9 (versionCode 70)
+
+Improved the **Custom API / Relay** settings card in **Settings → Application**:
+- Aligned card container, spacing, switches, and stacked mobile-friendly controls with native Application settings (plus Traditional Chinese, Simplified Chinese, and English localization).
+- Added automatic upstream model list fetching (**Fetch Models** / auto-load on open) across OpenAI (`/v1/models`), Anthropic (`/v1/models`), and Gemini (`/v1beta/models`) with a dropdown model picker synced with manual model input.
+
 ## v2.41.1-fix8 (versionCode 69)
 
 Also fixed in-app updater `GitHub API HTTP 403` rate-limit errors by adding an automatic `releases/latest` web redirect fallback.

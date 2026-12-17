@@ -1178,6 +1178,146 @@ public final class CustomApiProxyServer {
         }
     }
 
+    /**
+     * Queries the configured relay/provider for available model IDs across
+     * OpenAI (/v1/models), Anthropic (/v1/models), and Gemini (/v1beta/models),
+     * with automatic cross-protocol fallback.
+     */
+    public static String fetchUpstreamModelsJson(String protocol, String rawBaseUrl, String apiKey) {
+        JSONObject out = new JSONObject();
+        try {
+            String baseUrl = CustomApiPrefs.normalizeBaseUrl(rawBaseUrl);
+            out.put("fetching", false);
+            out.put("baseUrl", baseUrl);
+            if (baseUrl.isEmpty()) {
+                out.put("ok", false);
+                out.put("error", "Empty base URL");
+                out.put("models", new JSONArray());
+                return out.toString();
+            }
+            String resolved = CustomApiPrefs.resolveProtocol(protocol, baseUrl);
+            java.util.TreeSet<String> ids = new java.util.TreeSet<>();
+            String lastErr = "";
+
+            List<String> attempts = new ArrayList<>();
+            if (CustomApiPrefs.PROTOCOL_GEMINI.equals(resolved)) {
+                attempts.add("gemini");
+                attempts.add("openai");
+            } else if (CustomApiPrefs.PROTOCOL_ANTHROPIC.equals(resolved)) {
+                attempts.add("anthropic");
+                attempts.add("openai");
+            } else {
+                attempts.add("openai");
+                attempts.add("gemini");
+                attempts.add("anthropic");
+            }
+
+            for (String mode : attempts) {
+                try {
+                    if ("gemini".equals(mode)) {
+                        String url = joinGeminiUrl(baseUrl, "/v1beta/models", "");
+                        HttpURLConnection conn = openConnection(url, "GET");
+                        conn.setConnectTimeout(10_000);
+                        conn.setReadTimeout(15_000);
+                        if (apiKey != null && !apiKey.isEmpty()) {
+                            conn.setRequestProperty("x-goog-api-key", apiKey);
+                        }
+                        int code = conn.getResponseCode();
+                        if (code == 200) {
+                            JSONObject raw = new JSONObject(readStreamAsString(conn.getInputStream()));
+                            JSONArray arr = raw.optJSONArray("models");
+                            if (arr != null) {
+                                for (int i = 0; i < arr.length(); i++) {
+                                    JSONObject m = arr.optJSONObject(i);
+                                    if (m == null) continue;
+                                    String name = m.optString("name", "");
+                                    if (name.startsWith("models/")) name = name.substring("models/".length());
+                                    if (!name.isEmpty()) ids.add(name);
+                                }
+                            }
+                        } else {
+                            lastErr = "HTTP " + code;
+                        }
+                        conn.disconnect();
+                    } else if ("anthropic".equals(mode)) {
+                        String clean = baseUrl;
+                        String lower = clean.toLowerCase(Locale.US);
+                        String url;
+                        if (lower.endsWith("/messages")) {
+                            url = clean.substring(0, clean.length() - "/messages".length()) + "/models";
+                        } else if (lower.matches(".*/v\\d+([a-z0-9]*)?$")) {
+                            url = clean + "/models";
+                        } else {
+                            url = clean + "/v1/models";
+                        }
+                        HttpURLConnection conn = openConnection(url, "GET");
+                        conn.setConnectTimeout(10_000);
+                        conn.setReadTimeout(15_000);
+                        conn.setRequestProperty("anthropic-version", "2023-06-01");
+                        if (apiKey != null && !apiKey.isEmpty()) {
+                            String ck = apiKey.startsWith("Bearer ") ? apiKey.substring(7).trim() : apiKey;
+                            conn.setRequestProperty("x-api-key", ck);
+                            conn.setRequestProperty("Authorization", formatBearer(apiKey));
+                        }
+                        int code = conn.getResponseCode();
+                        if (code == 200) {
+                            JSONObject raw = new JSONObject(readStreamAsString(conn.getInputStream()));
+                            JSONArray arr = raw.optJSONArray("data");
+                            if (arr != null) {
+                                for (int i = 0; i < arr.length(); i++) {
+                                    JSONObject m = arr.optJSONObject(i);
+                                    if (m != null && !m.optString("id", "").isEmpty()) {
+                                        ids.add(m.optString("id"));
+                                    }
+                                }
+                            }
+                        } else {
+                            lastErr = "HTTP " + code;
+                        }
+                        conn.disconnect();
+                    } else {
+                        String url = resolveOpenAiEndpoint(baseUrl, "/models");
+                        HttpURLConnection conn = openConnection(url, "GET");
+                        conn.setConnectTimeout(10_000);
+                        conn.setReadTimeout(15_000);
+                        if (apiKey != null && !apiKey.isEmpty()) {
+                            conn.setRequestProperty("Authorization", formatBearer(apiKey));
+                            conn.setRequestProperty("api-key", apiKey);
+                        }
+                        int code = conn.getResponseCode();
+                        if (code == 200) {
+                            JSONObject raw = new JSONObject(readStreamAsString(conn.getInputStream()));
+                            JSONArray arr = raw.optJSONArray("data");
+                            if (arr != null) {
+                                for (int i = 0; i < arr.length(); i++) {
+                                    JSONObject m = arr.optJSONObject(i);
+                                    if (m != null && !m.optString("id", "").isEmpty()) {
+                                        ids.add(m.optString("id"));
+                                    }
+                                }
+                            }
+                        } else {
+                            lastErr = "HTTP " + code;
+                        }
+                        conn.disconnect();
+                    }
+                    if (!ids.isEmpty()) break;
+                } catch (Throwable t) {
+                    lastErr = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
+                }
+            }
+
+            JSONArray modelArr = new JSONArray();
+            for (String id : ids) modelArr.put(id);
+            out.put("ok", modelArr.length() > 0);
+            out.put("models", modelArr);
+            out.put("error", modelArr.length() > 0 ? "" : (lastErr.isEmpty() ? "No models returned" : lastErr));
+            return out.toString();
+        } catch (Throwable t) {
+            return "{\"fetching\":false,\"ok\":false,\"models\":[],\"error\":\"Fetch failed\"}";
+        }
+    }
+
     private static JSONObject makeGeminiModelEntry(String id) throws Exception {
         JSONObject m = new JSONObject();
         m.put("name", id.startsWith("models/") ? id : "models/" + id);
