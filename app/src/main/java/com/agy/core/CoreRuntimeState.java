@@ -26,4 +26,7 @@ public final class CoreRuntimeState {
     public static volatile boolean uiInForeground = false;
     public static volatile boolean wakeLockHeld = false;
     public static volatile long lastAgentActivityMs = 0L;
+
+    /** Loopback URL of CustomApiProxyServer when active, null otherwise. */
+    public static volatile String customApiProxyUrl = null;
 }

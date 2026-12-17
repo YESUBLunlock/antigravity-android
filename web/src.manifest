@@ -28,6 +28,7 @@ src/core/updater-bridge.js
 src/core/backup-bridge.js
 src/core/toolbar-prefs-bridge.js
 src/core/power-bridge.js
+src/core/custom-api-bridge.js
 src/core/permissions-bridge.js
 src/core/public-api.js
 

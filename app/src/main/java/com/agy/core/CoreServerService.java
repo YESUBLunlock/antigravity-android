@@ -46,6 +46,7 @@ public final class CoreServerService extends Service {
     private OpenUrlWatcher openUrlWatcher;
     private CoreProcessSupervisor supervisor;
     private UsbOtgBridgeServer usbOtgBridge;
+    private CustomApiProxyServer customApiProxy;
 
     private final Handler powerHandler = new Handler(Looper.getMainLooper());
     private long idleSinceMs = 0L;
@@ -175,6 +176,13 @@ public final class CoreServerService extends Service {
         usbOtgBridge = new UsbOtgBridgeServer(this);
         usbOtgBridge.start();
 
+        if (CustomApiPrefs.needsProxy(this)) {
+            customApiProxy = new CustomApiProxyServer(this);
+            CoreRuntimeState.customApiProxyUrl = customApiProxy.start();
+        } else {
+            CoreRuntimeState.customApiProxyUrl = null;
+        }
+
         supervisor = new CoreProcessSupervisor(this, runtime, openUrlWatcher);
         supervisor.start();
 
@@ -201,6 +209,11 @@ public final class CoreServerService extends Service {
         if (supervisor != null) {
             supervisor.stop();
         }
+        if (customApiProxy != null) {
+            customApiProxy.stop();
+            customApiProxy = null;
+        }
+        CoreRuntimeState.customApiProxyUrl = null;
         if (usbOtgBridge != null) {
             usbOtgBridge.stop();
         }

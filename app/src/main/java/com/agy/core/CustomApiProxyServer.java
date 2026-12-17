@@ -1,0 +1,1563 @@
+package com.agy.core;
+
+import android.content.Context;
+import android.util.Log;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedInputStream;
+import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.URL;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * Local loopback HTTP proxy that translates Gemini REST/SSE requests from
+ * Antigravity's language_server into OpenAI Chat Completions, OpenAI Responses,
+ * Anthropic Messages, or Gemini-compatible relay endpoints.
+ */
+public final class CustomApiProxyServer {
+
+    private static final String TAG = "CustomApiProxy";
+    private static final int CONNECT_TIMEOUT_MS = 30_000;
+    private static final int READ_TIMEOUT_MS = 300_000;
+
+    private final Context appContext;
+    private final AtomicBoolean running = new AtomicBoolean(false);
+    private ServerSocket serverSocket;
+    private ExecutorService executor;
+    private volatile int boundPort = -1;
+
+    public CustomApiProxyServer(Context context) {
+        this.appContext = context.getApplicationContext();
+    }
+
+    public synchronized String start() {
+        if (running.get() && boundPort > 0) {
+            return getBaseUrl();
+        }
+        try {
+            serverSocket = new ServerSocket(0, 32, InetAddress.getByName("127.0.0.1"));
+            boundPort = serverSocket.getLocalPort();
+            running.set(true);
+            executor = Executors.newCachedThreadPool();
+            Thread acceptThread = new Thread(this::acceptLoop, "AgyCustomApiProxy");
+            acceptThread.setDaemon(true);
+            acceptThread.start();
+            Log.i(TAG, "started on " + getBaseUrl());
+            return getBaseUrl();
+        } catch (IOException e) {
+            Log.e(TAG, "failed to start custom API proxy", e);
+            stop();
+            return null;
+        }
+    }
+
+    public String getBaseUrl() {
+        return boundPort > 0 ? "http://127.0.0.1:" + boundPort : null;
+    }
+
+    public synchronized void stop() {
+        running.set(false);
+        boundPort = -1;
+        if (serverSocket != null) {
+            try {
+                serverSocket.close();
+            } catch (IOException ignored) {
+            }
+            serverSocket = null;
+        }
+        if (executor != null) {
+            executor.shutdownNow();
+            executor = null;
+        }
+    }
+
+    private void acceptLoop() {
+        while (running.get()) {
+            try {
+                Socket client = serverSocket.accept();
+                if (executor != null && !executor.isShutdown()) {
+                    executor.execute(() -> handleClient(client));
+                } else {
+                    client.close();
+                }
+            } catch (IOException e) {
+                if (running.get()) {
+                    Log.w(TAG, "accept error", e);
+                }
+            }
+        }
+    }
+
+    private void handleClient(Socket socket) {
+        try (Socket s = socket) {
+            s.setSoTimeout(READ_TIMEOUT_MS);
+            BufferedInputStream in = new BufferedInputStream(s.getInputStream());
+            OutputStream out = s.getOutputStream();
+
+            String requestLine = readLine(in);
+            if (requestLine == null || requestLine.isEmpty()) {
+                return;
+            }
+            String[] parts = requestLine.split(" ");
+            if (parts.length < 2) {
+                sendJsonError(out, 400, "Malformed HTTP request line");
+                return;
+            }
+            String method = parts[0].toUpperCase(Locale.US);
+            String fullTarget = parts[1];
+
+            Map<String, String> headers = new LinkedHashMap<>();
+            String line;
+            while ((line = readLine(in)) != null && !line.isEmpty()) {
+                int idx = line.indexOf(':');
+                if (idx > 0) {
+                    headers.put(line.substring(0, idx).trim().toLowerCase(Locale.US),
+                            line.substring(idx + 1).trim());
+                }
+            }
+
+            byte[] bodyBytes = readRequestBody(in, headers);
+            dispatch(method, fullTarget, headers, bodyBytes, out);
+        } catch (Throwable t) {
+            Log.w(TAG, "client handling error: " + t.getMessage());
+        }
+    }
+
+    private void dispatch(String method, String fullTarget, Map<String, String> headers,
+                          byte[] bodyBytes, OutputStream out) throws IOException {
+        String path = fullTarget;
+        String query = "";
+        int qIdx = fullTarget.indexOf('?');
+        if (qIdx >= 0) {
+            path = fullTarget.substring(0, qIdx);
+            query = fullTarget.substring(qIdx + 1);
+        }
+
+        String baseUrl = CustomApiPrefs.getBaseUrl(appContext);
+        String protocol = CustomApiPrefs.resolveProtocol(CustomApiPrefs.getProtocol(appContext), baseUrl);
+        String apiKey = resolveApiKey(headers, query);
+        String modelOverride = CustomApiPrefs.getModelOverride(appContext);
+
+        if (baseUrl.isEmpty()) {
+            sendJsonError(out, 503, "Custom API base URL is not configured");
+            return;
+        }
+
+        if ("OPTIONS".equals(method)) {
+            writeHeaders(out, 204, "No Content", "text/plain", -1, false);
+            out.flush();
+            return;
+        }
+
+        if (CustomApiPrefs.PROTOCOL_GEMINI.equals(protocol)) {
+            forwardGeminiPassthrough(method, path, query, headers, bodyBytes, baseUrl, apiKey, modelOverride, out);
+            return;
+        }
+
+        // Model list & model info endpoints
+        if ("GET".equals(method) && isModelsEndpoint(path)) {
+            handleModelsList(protocol, baseUrl, apiKey, modelOverride, path, out);
+            return;
+        }
+
+        // Token counting fallback
+        if ("POST".equals(method) && path.endsWith(":countTokens")) {
+            int estTokens = Math.max(1, bodyBytes.length / 4);
+            JSONObject resp = new JSONObject();
+            try {
+                resp.put("totalTokens", estTokens);
+            } catch (Exception ignored) {
+            }
+            sendJson(out, 200, resp.toString());
+            return;
+        }
+
+        // GenerateContent / StreamGenerateContent
+        String requestedModel = extractModelFromGeminiPath(path);
+        String effectiveModel = !modelOverride.isEmpty() ? modelOverride : requestedModel;
+        if (effectiveModel.isEmpty()) {
+            effectiveModel = "gpt-4o";
+        }
+        boolean isStream = path.contains(":streamGenerateContent")
+                || query.toLowerCase(Locale.US).contains("alt=sse");
+
+        JSONObject geminiReq;
+        try {
+            String rawJson = bodyBytes.length > 0
+                    ? new String(bodyBytes, StandardCharsets.UTF_8)
+                    : "{}";
+            geminiReq = new JSONObject(rawJson);
+        } catch (Exception e) {
+            sendJsonError(out, 400, "Invalid JSON body: " + e.getMessage());
+            return;
+        }
+
+        if (CustomApiPrefs.PROTOCOL_ANTHROPIC.equals(protocol)) {
+            handleAnthropic(geminiReq, baseUrl, apiKey, effectiveModel, isStream, out);
+        } else if (CustomApiPrefs.PROTOCOL_OPENAI_RESPONSES.equals(protocol)) {
+            handleOpenAiResponses(geminiReq, baseUrl, apiKey, effectiveModel, isStream, out);
+        } else {
+            handleOpenAiChat(geminiReq, baseUrl, apiKey, effectiveModel, isStream, out);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 1. Gemini Passthrough (with optional Model Override & API Key injection)
+    // -------------------------------------------------------------------------
+
+    private void forwardGeminiPassthrough(String method, String path, String query,
+                                          Map<String, String> headers, byte[] bodyBytes,
+                                          String baseUrl, String apiKey, String modelOverride,
+                                          OutputStream out) throws IOException {
+        String effectivePath = path;
+        if (!modelOverride.isEmpty()) {
+            String requestedModel = extractModelFromGeminiPath(path);
+            if (!requestedModel.isEmpty()) {
+                effectivePath = path.replace("/models/" + requestedModel, "/models/" + modelOverride);
+            }
+        }
+        String targetUrl = joinGeminiUrl(baseUrl, effectivePath, query);
+        HttpURLConnection conn = openConnection(targetUrl, method);
+        conn.setRequestProperty("Content-Type",
+                headers.getOrDefault("content-type", "application/json; charset=utf-8"));
+        if (!apiKey.isEmpty()) {
+            conn.setRequestProperty("x-goog-api-key", apiKey);
+        }
+        String accept = headers.get("accept");
+        if (accept != null && !accept.isEmpty()) {
+            conn.setRequestProperty("Accept", accept);
+        }
+        if (bodyBytes.length > 0 && ("POST".equals(method) || "PUT".equals(method) || "PATCH".equals(method))) {
+            conn.setDoOutput(true);
+            try (OutputStream cos = conn.getOutputStream()) {
+                cos.write(bodyBytes);
+            }
+        }
+        int code = conn.getResponseCode();
+        String ct = conn.getContentType();
+        if (ct == null || ct.isEmpty()) ct = "application/json; charset=utf-8";
+        boolean sse = ct.toLowerCase(Locale.US).contains("text/event-stream");
+        InputStream respIn = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+        if (sse) {
+            writeHeaders(out, code, statusText(code), ct, -1, true);
+            if (respIn != null) {
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = respIn.read(buf)) != -1) {
+                    out.write(buf, 0, n);
+                    out.flush();
+                }
+            }
+        } else {
+            byte[] respBytes = respIn != null ? readAllBytes(respIn) : new byte[0];
+            writeHeaders(out, code, statusText(code), ct, respBytes.length, false);
+            out.write(respBytes);
+            out.flush();
+        }
+        conn.disconnect();
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. OpenAI Chat Completions (/v1/chat/completions)
+    // -------------------------------------------------------------------------
+
+    private void handleOpenAiChat(JSONObject geminiReq, String baseUrl, String apiKey,
+                                  String model, boolean isStream, OutputStream out) throws IOException {
+        try {
+            JSONObject payload = buildOpenAiChatRequest(geminiReq, model, isStream);
+            String endpoint = resolveOpenAiEndpoint(baseUrl, "/chat/completions");
+            HttpURLConnection conn = openConnection(endpoint, "POST");
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            if (!apiKey.isEmpty()) {
+                conn.setRequestProperty("Authorization", formatBearer(apiKey));
+                conn.setRequestProperty("api-key", apiKey);
+            }
+            conn.setDoOutput(true);
+            byte[] reqBytes = payload.toString().getBytes(StandardCharsets.UTF_8);
+            try (OutputStream cos = conn.getOutputStream()) {
+                cos.write(reqBytes);
+            }
+
+            int code = conn.getResponseCode();
+            if (code >= 400) {
+                String err = readStreamAsString(conn.getErrorStream());
+                conn.disconnect();
+                sendJsonError(out, code, "Upstream OpenAI error (" + code + "): " + err);
+                return;
+            }
+
+            if (isStream) {
+                streamOpenAiChatToGemini(conn.getInputStream(), out);
+            } else {
+                String respStr = readStreamAsString(conn.getInputStream());
+                JSONObject oai = new JSONObject(respStr);
+                JSONObject geminiResp = openAiChatResponseToGemini(oai);
+                sendJson(out, 200, geminiResp.toString());
+            }
+            conn.disconnect();
+        } catch (Exception e) {
+            Log.e(TAG, "OpenAI chat proxy failed", e);
+            sendJsonError(out, 502, "Proxy error (OpenAI): " + e.getMessage());
+        }
+    }
+
+    static JSONObject buildOpenAiChatRequest(JSONObject geminiReq, String model, boolean isStream)
+            throws Exception {
+        JSONObject req = new JSONObject();
+        req.put("model", model);
+        req.put("stream", isStream);
+        if (isStream) {
+            JSONObject streamOpts = new JSONObject();
+            streamOpts.put("include_usage", true);
+            req.put("stream_options", streamOpts);
+        }
+
+        JSONArray messages = new JSONArray();
+        String systemText = extractSystemInstruction(geminiReq);
+        if (!systemText.isEmpty()) {
+            JSONObject sysMsg = new JSONObject();
+            sysMsg.put("role", "system");
+            sysMsg.put("content", systemText);
+            messages.put(sysMsg);
+        }
+
+        Map<String, String> lastCallIdByName = new HashMap<>();
+        JSONArray contents = geminiReq.optJSONArray("contents");
+        if (contents != null) {
+            for (int i = 0; i < contents.length(); i++) {
+                JSONObject item = contents.optJSONObject(i);
+                if (item == null) continue;
+                String role = item.optString("role", "user");
+                JSONArray parts = item.optJSONArray("parts");
+                if (parts == null) continue;
+
+                if ("model".equals(role) || "assistant".equals(role)) {
+                    StringBuilder textBuf = new StringBuilder();
+                    JSONArray toolCalls = new JSONArray();
+                    for (int p = 0; p < parts.length(); p++) {
+                        JSONObject part = parts.optJSONObject(p);
+                        if (part == null) continue;
+                        if (part.optBoolean("thought", false)) continue;
+                        if (part.has("text")) {
+                            textBuf.append(part.optString("text", ""));
+                        }
+                        JSONObject fc = part.optJSONObject("functionCall");
+                        if (fc == null) fc = part.optJSONObject("function_call");
+                        if (fc != null) {
+                            String name = fc.optString("name", "tool");
+                            String callId = fc.optString("id", "");
+                            if (callId.isEmpty()) {
+                                callId = "call_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+                            }
+                            lastCallIdByName.put(name, callId);
+                            JSONObject fn = new JSONObject();
+                            fn.put("name", name);
+                            Object argsObj = fc.opt("args");
+                            fn.put("arguments", argsObj != null ? argsObj.toString() : "{}");
+                            JSONObject tc = new JSONObject();
+                            tc.put("id", callId);
+                            tc.put("type", "function");
+                            tc.put("function", fn);
+                            toolCalls.put(tc);
+                        }
+                    }
+                    JSONObject msg = new JSONObject();
+                    msg.put("role", "assistant");
+                    if (textBuf.length() > 0) {
+                        msg.put("content", textBuf.toString());
+                    } else if (toolCalls.length() == 0) {
+                        msg.put("content", "");
+                    }
+                    if (toolCalls.length() > 0) {
+                        msg.put("tool_calls", toolCalls);
+                    }
+                    messages.put(msg);
+                } else {
+                    JSONArray contentParts = new JSONArray();
+                    boolean hasMedia = false;
+                    StringBuilder textBuf = new StringBuilder();
+                    List<JSONObject> toolResultMsgs = new ArrayList<>();
+                    for (int p = 0; p < parts.length(); p++) {
+                        JSONObject part = parts.optJSONObject(p);
+                        if (part == null) continue;
+                        if (part.has("text")) {
+                            String t = part.optString("text", "");
+                            textBuf.append(t);
+                            JSONObject tp = new JSONObject();
+                            tp.put("type", "text");
+                            tp.put("text", t);
+                            contentParts.put(tp);
+                        }
+                        JSONObject inline = part.optJSONObject("inlineData");
+                        if (inline == null) inline = part.optJSONObject("inline_data");
+                        if (inline != null) {
+                            String mime = inline.optString("mimeType", inline.optString("mime_type", "image/png"));
+                            String data = inline.optString("data", "");
+                            if (!data.isEmpty() && mime.startsWith("image/")) {
+                                hasMedia = true;
+                                JSONObject imgUrl = new JSONObject();
+                                imgUrl.put("url", "data:" + mime + ";base64," + data);
+                                JSONObject ip = new JSONObject();
+                                ip.put("type", "image_url");
+                                ip.put("image_url", imgUrl);
+                                contentParts.put(ip);
+                            }
+                        }
+                        JSONObject fr = part.optJSONObject("functionResponse");
+                        if (fr == null) fr = part.optJSONObject("function_response");
+                        if (fr != null) {
+                            String name = fr.optString("name", "tool");
+                            String callId = fr.optString("id", lastCallIdByName.getOrDefault(name, "call_" + name));
+                            Object respObj = fr.opt("response");
+                            JSONObject tm = new JSONObject();
+                            tm.put("role", "tool");
+                            tm.put("tool_call_id", callId);
+                            tm.put("content", respObj != null ? respObj.toString() : "{}");
+                            toolResultMsgs.add(tm);
+                        }
+                    }
+                    for (JSONObject tm : toolResultMsgs) {
+                        messages.put(tm);
+                    }
+                    if (hasMedia) {
+                        JSONObject msg = new JSONObject();
+                        msg.put("role", "user");
+                        msg.put("content", contentParts);
+                        messages.put(msg);
+                    } else if (textBuf.length() > 0 || toolResultMsgs.isEmpty()) {
+                        JSONObject msg = new JSONObject();
+                        msg.put("role", "user");
+                        msg.put("content", textBuf.toString());
+                        messages.put(msg);
+                    }
+                }
+            }
+        }
+        req.put("messages", messages);
+
+        JSONArray oaiTools = convertGeminiToolsToOpenAi(geminiReq.optJSONArray("tools"));
+        if (oaiTools.length() > 0) {
+            req.put("tools", oaiTools);
+        }
+
+        JSONObject genCfg = geminiReq.optJSONObject("generationConfig");
+        if (genCfg == null) genCfg = geminiReq.optJSONObject("generation_config");
+        if (genCfg != null) {
+            if (genCfg.has("temperature")) req.put("temperature", genCfg.optDouble("temperature"));
+            if (genCfg.has("topP")) req.put("top_p", genCfg.optDouble("topP"));
+            if (genCfg.has("maxOutputTokens")) req.put("max_tokens", genCfg.optInt("maxOutputTokens"));
+            JSONArray stop = genCfg.optJSONArray("stopSequences");
+            if (stop != null && stop.length() > 0) req.put("stop", stop);
+        }
+        return req;
+    }
+
+    private void streamOpenAiChatToGemini(InputStream in, OutputStream out) throws Exception {
+        writeHeaders(out, 200, "OK", "text/event-stream; charset=utf-8", -1, true);
+        BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
+        Map<Integer, ToolCallAcc> toolAcc = new LinkedHashMap<>();
+        String lastFinishReason = null;
+        JSONObject lastUsage = null;
+        String line;
+        while ((line = reader.readLine()) != null) {
+            if (!line.startsWith("data:")) continue;
+            String data = line.substring(5).trim();
+            if (data.isEmpty() || "[DONE]".equals(data)) continue;
+            JSONObject chunk;
+            try {
+                chunk = new JSONObject(data);
+            } catch (Exception ignored) {
+                continue;
+            }
+            if (chunk.has("usage") && !chunk.isNull("usage")) {
+                lastUsage = chunk.optJSONObject("usage");
+            }
+            JSONArray choices = chunk.optJSONArray("choices");
+            if (choices == null || choices.length() == 0) continue;
+            JSONObject choice = choices.optJSONObject(0);
+            if (choice == null) continue;
+            String fr = choice.optString("finish_reason", "");
+            if (!fr.isEmpty() && !"null".equals(fr)) {
+                lastFinishReason = fr;
+            }
+            JSONObject delta = choice.optJSONObject("delta");
+            if (delta == null) continue;
+
+            JSONArray outParts = new JSONArray();
+            String reasoning = delta.optString("reasoning_content", delta.optString("reasoning", ""));
+            if (!reasoning.isEmpty() && !"null".equals(reasoning)) {
+                JSONObject tp = new JSONObject();
+                tp.put("text", reasoning);
+                tp.put("thought", true);
+                outParts.put(tp);
+            }
+            String content = delta.optString("content", "");
+            if (!content.isEmpty() && !"null".equals(content)) {
+                JSONObject tp = new JSONObject();
+                tp.put("text", content);
+                outParts.put(tp);
+            }
+            JSONArray tcs = delta.optJSONArray("tool_calls");
+            if (tcs != null) {
+                for (int i = 0; i < tcs.length(); i++) {
+                    JSONObject tc = tcs.optJSONObject(i);
+                    if (tc == null) continue;
+                    int idx = tc.optInt("index", i);
+                    ToolCallAcc acc = toolAcc.computeIfAbsent(idx, k -> new ToolCallAcc());
+                    if (!tc.optString("id", "").isEmpty()) acc.id = tc.optString("id");
+                    JSONObject fn = tc.optJSONObject("function");
+                    if (fn != null) {
+                        if (!fn.optString("name", "").isEmpty()) acc.name = fn.optString("name");
+                        if (!fn.optString("arguments", "").isEmpty()) acc.args.append(fn.optString("arguments"));
+                    }
+                }
+            }
+            if (outParts.length() > 0) {
+                writeSseEvent(out, buildGeminiChunk(outParts, null, null));
+            }
+        }
+
+        // Flush accumulated tool calls & final finishReason / usage
+        JSONArray finalParts = new JSONArray();
+        for (ToolCallAcc acc : toolAcc.values()) {
+            if (acc.name == null || acc.name.isEmpty()) continue;
+            finalParts.put(makeGeminiFunctionCallPart(acc.name, acc.args.toString(), acc.id));
+        }
+        String mappedFinish = mapOpenAiFinishReason(lastFinishReason);
+        JSONObject usageMeta = mapOpenAiUsage(lastUsage);
+        if (finalParts.length() > 0 || mappedFinish != null || usageMeta != null) {
+            writeSseEvent(out, buildGeminiChunk(finalParts, mappedFinish != null ? mappedFinish : "STOP", usageMeta));
+        }
+        out.flush();
+    }
+
+    static JSONObject openAiChatResponseToGemini(JSONObject oai) throws Exception {
+        JSONArray parts = new JSONArray();
+        String finishReason = "STOP";
+        JSONArray choices = oai.optJSONArray("choices");
+        if (choices != null && choices.length() > 0) {
+            JSONObject choice = choices.optJSONObject(0);
+            if (choice != null) {
+                finishReason = mapOpenAiFinishReason(choice.optString("finish_reason", "stop"));
+                JSONObject msg = choice.optJSONObject("message");
+                if (msg != null) {
+                    String reasoning = msg.optString("reasoning_content", msg.optString("reasoning", ""));
+                    if (!reasoning.isEmpty() && !"null".equals(reasoning)) {
+                        JSONObject tp = new JSONObject();
+                        tp.put("text", reasoning);
+                        tp.put("thought", true);
+                        parts.put(tp);
+                    }
+                    String content = msg.optString("content", "");
+                    if (!content.isEmpty() && !"null".equals(content)) {
+                        JSONObject tp = new JSONObject();
+                        tp.put("text", content);
+                        parts.put(tp);
+                    }
+                    JSONArray tcs = msg.optJSONArray("tool_calls");
+                    if (tcs != null) {
+                        for (int i = 0; i < tcs.length(); i++) {
+                            JSONObject tc = tcs.optJSONObject(i);
+                            if (tc == null) continue;
+                            JSONObject fn = tc.optJSONObject("function");
+                            if (fn != null) {
+                                parts.put(makeGeminiFunctionCallPart(
+                                        fn.optString("name", "tool"),
+                                        fn.optString("arguments", "{}"),
+                                        tc.optString("id", "")));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return buildGeminiChunk(parts, finishReason, mapOpenAiUsage(oai.optJSONObject("usage")));
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. OpenAI Responses API (/v1/responses)
+    // -------------------------------------------------------------------------
+
+    private void handleOpenAiResponses(JSONObject geminiReq, String baseUrl, String apiKey,
+                                       String model, boolean isStream, OutputStream out) throws IOException {
+        try {
+            JSONObject payload = buildOpenAiResponsesRequest(geminiReq, model, isStream);
+            String endpoint = resolveOpenAiEndpoint(baseUrl, "/responses");
+            HttpURLConnection conn = openConnection(endpoint, "POST");
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            if (!apiKey.isEmpty()) {
+                conn.setRequestProperty("Authorization", formatBearer(apiKey));
+                conn.setRequestProperty("api-key", apiKey);
+            }
+            conn.setDoOutput(true);
+            try (OutputStream cos = conn.getOutputStream()) {
+                cos.write(payload.toString().getBytes(StandardCharsets.UTF_8));
+            }
+            int code = conn.getResponseCode();
+            if (code >= 400) {
+                String err = readStreamAsString(conn.getErrorStream());
+                conn.disconnect();
+                sendJsonError(out, code, "Upstream Responses API error (" + code + "): " + err);
+                return;
+            }
+            if (isStream) {
+                streamOpenAiResponsesToGemini(conn.getInputStream(), out);
+            } else {
+                String respStr = readStreamAsString(conn.getInputStream());
+                JSONObject resp = new JSONObject(respStr);
+                sendJson(out, 200, openAiResponsesToGemini(resp).toString());
+            }
+            conn.disconnect();
+        } catch (Exception e) {
+            Log.e(TAG, "OpenAI Responses proxy failed", e);
+            sendJsonError(out, 502, "Proxy error (OpenAI Responses): " + e.getMessage());
+        }
+    }
+
+    static JSONObject buildOpenAiResponsesRequest(JSONObject geminiReq, String model, boolean isStream)
+            throws Exception {
+        JSONObject req = new JSONObject();
+        req.put("model", model);
+        req.put("stream", isStream);
+
+        String sys = extractSystemInstruction(geminiReq);
+        if (!sys.isEmpty()) {
+            req.put("instructions", sys);
+        }
+
+        JSONArray input = new JSONArray();
+        Map<String, String> lastCallIdByName = new HashMap<>();
+        JSONArray contents = geminiReq.optJSONArray("contents");
+        if (contents != null) {
+            for (int i = 0; i < contents.length(); i++) {
+                JSONObject item = contents.optJSONObject(i);
+                if (item == null) continue;
+                String role = item.optString("role", "user");
+                boolean isAssistant = "model".equals(role) || "assistant".equals(role);
+                JSONArray parts = item.optJSONArray("parts");
+                if (parts == null) continue;
+                StringBuilder textBuf = new StringBuilder();
+                for (int p = 0; p < parts.length(); p++) {
+                    JSONObject part = parts.optJSONObject(p);
+                    if (part == null || part.optBoolean("thought", false)) continue;
+                    if (part.has("text")) {
+                        textBuf.append(part.optString("text", ""));
+                    }
+                    JSONObject fc = part.optJSONObject("functionCall");
+                    if (fc == null) fc = part.optJSONObject("function_call");
+                    if (fc != null) {
+                        String name = fc.optString("name", "tool");
+                        String callId = fc.optString("id", "call_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12));
+                        lastCallIdByName.put(name, callId);
+                        JSONObject callItem = new JSONObject();
+                        callItem.put("type", "function_call");
+                        callItem.put("call_id", callId);
+                        callItem.put("name", name);
+                        Object args = fc.opt("args");
+                        callItem.put("arguments", args != null ? args.toString() : "{}");
+                        input.put(callItem);
+                    }
+                    JSONObject fr = part.optJSONObject("functionResponse");
+                    if (fr == null) fr = part.optJSONObject("function_response");
+                    if (fr != null) {
+                        String name = fr.optString("name", "tool");
+                        String callId = fr.optString("id", lastCallIdByName.getOrDefault(name, "call_" + name));
+                        Object respObj = fr.opt("response");
+                        JSONObject outItem = new JSONObject();
+                        outItem.put("type", "function_call_output");
+                        outItem.put("call_id", callId);
+                        outItem.put("output", respObj != null ? respObj.toString() : "{}");
+                        input.put(outItem);
+                    }
+                }
+                if (textBuf.length() > 0) {
+                    JSONObject msg = new JSONObject();
+                    msg.put("role", isAssistant ? "assistant" : "user");
+                    msg.put("content", textBuf.toString());
+                    input.put(msg);
+                }
+            }
+        }
+        req.put("input", input);
+
+        // Tools
+        JSONArray tools = geminiReq.optJSONArray("tools");
+        JSONArray respTools = new JSONArray();
+        if (tools != null) {
+            for (int i = 0; i < tools.length(); i++) {
+                JSONObject tool = tools.optJSONObject(i);
+                if (tool == null) continue;
+                JSONArray decls = tool.optJSONArray("functionDeclarations");
+                if (decls == null) decls = tool.optJSONArray("function_declarations");
+                if (decls == null) continue;
+                for (int j = 0; j < decls.length(); j++) {
+                    JSONObject decl = decls.optJSONObject(j);
+                    if (decl == null) continue;
+                    JSONObject t = new JSONObject();
+                    t.put("type", "function");
+                    t.put("name", decl.optString("name", "tool"));
+                    if (decl.has("description")) t.put("description", decl.optString("description"));
+                    JSONObject params = decl.optJSONObject("parameters");
+                    t.put("parameters", params != null ? normalizeSchemaTypes(params) : defaultEmptySchema());
+                    respTools.put(t);
+                }
+            }
+        }
+        if (respTools.length() > 0) {
+            req.put("tools", respTools);
+        }
+
+        JSONObject genCfg = geminiReq.optJSONObject("generationConfig");
+        if (genCfg == null) genCfg = geminiReq.optJSONObject("generation_config");
+        if (genCfg != null) {
+            if (genCfg.has("temperature")) req.put("temperature", genCfg.optDouble("temperature"));
+            if (genCfg.has("maxOutputTokens")) req.put("max_output_tokens", genCfg.optInt("maxOutputTokens"));
+        }
+        return req;
+    }
+
+    private void streamOpenAiResponsesToGemini(InputStream in, OutputStream out) throws Exception {
+        writeHeaders(out, 200, "OK", "text/event-stream; charset=utf-8", -1, true);
+        BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
+        JSONObject usageMeta = null;
+        String line;
+        while ((line = reader.readLine()) != null) {
+            if (!line.startsWith("data:")) continue;
+            String data = line.substring(5).trim();
+            if (data.isEmpty() || "[DONE]".equals(data)) continue;
+            JSONObject ev;
+            try {
+                ev = new JSONObject(data);
+            } catch (Exception ignored) {
+                continue;
+            }
+            String type = ev.optString("type", "");
+            if ("response.output_text.delta".equals(type)) {
+                String delta = ev.optString("delta", "");
+                if (!delta.isEmpty()) {
+                    JSONArray parts = new JSONArray();
+                    JSONObject p = new JSONObject();
+                    p.put("text", delta);
+                    parts.put(p);
+                    writeSseEvent(out, buildGeminiChunk(parts, null, null));
+                }
+            } else if ("response.reasoning_summary_text.delta".equals(type)) {
+                String delta = ev.optString("delta", "");
+                if (!delta.isEmpty()) {
+                    JSONArray parts = new JSONArray();
+                    JSONObject p = new JSONObject();
+                    p.put("text", delta);
+                    p.put("thought", true);
+                    parts.put(p);
+                    writeSseEvent(out, buildGeminiChunk(parts, null, null));
+                }
+            } else if ("response.output_item.done".equals(type)) {
+                JSONObject item = ev.optJSONObject("item");
+                if (item != null && "function_call".equals(item.optString("type"))) {
+                    JSONArray parts = new JSONArray();
+                    parts.put(makeGeminiFunctionCallPart(
+                            item.optString("name", "tool"),
+                            item.optString("arguments", "{}"),
+                            item.optString("call_id", "")));
+                    writeSseEvent(out, buildGeminiChunk(parts, null, null));
+                }
+            } else if ("response.completed".equals(type)) {
+                JSONObject resp = ev.optJSONObject("response");
+                if (resp != null && resp.has("usage")) {
+                    usageMeta = mapOpenAiUsage(resp.optJSONObject("usage"));
+                }
+            }
+        }
+        writeSseEvent(out, buildGeminiChunk(new JSONArray(), "STOP", usageMeta));
+        out.flush();
+    }
+
+    static JSONObject openAiResponsesToGemini(JSONObject resp) throws Exception {
+        JSONArray parts = new JSONArray();
+        JSONArray output = resp.optJSONArray("output");
+        if (output != null) {
+            for (int i = 0; i < output.length(); i++) {
+                JSONObject item = output.optJSONObject(i);
+                if (item == null) continue;
+                String type = item.optString("type", "");
+                if ("message".equals(type)) {
+                    JSONArray content = item.optJSONArray("content");
+                    if (content != null) {
+                        for (int j = 0; j < content.length(); j++) {
+                            JSONObject c = content.optJSONObject(j);
+                            if (c != null && c.has("text")) {
+                                JSONObject p = new JSONObject();
+                                p.put("text", c.optString("text", ""));
+                                parts.put(p);
+                            }
+                        }
+                    }
+                } else if ("function_call".equals(type)) {
+                    parts.put(makeGeminiFunctionCallPart(
+                            item.optString("name", "tool"),
+                            item.optString("arguments", "{}"),
+                            item.optString("call_id", "")));
+                }
+            }
+        } else if (resp.has("output_text")) {
+            JSONObject p = new JSONObject();
+            p.put("text", resp.optString("output_text", ""));
+            parts.put(p);
+        }
+        return buildGeminiChunk(parts, "STOP", mapOpenAiUsage(resp.optJSONObject("usage")));
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. Anthropic Messages API (/v1/messages)
+    // -------------------------------------------------------------------------
+
+    private void handleAnthropic(JSONObject geminiReq, String baseUrl, String apiKey,
+                                 String model, boolean isStream, OutputStream out) throws IOException {
+        try {
+            JSONObject payload = buildAnthropicRequest(geminiReq, model, isStream);
+            String endpoint = resolveAnthropicEndpoint(baseUrl);
+            HttpURLConnection conn = openConnection(endpoint, "POST");
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            conn.setRequestProperty("anthropic-version", "2023-06-01");
+            if (!apiKey.isEmpty()) {
+                String cleanKey = apiKey.startsWith("Bearer ") ? apiKey.substring(7).trim() : apiKey;
+                conn.setRequestProperty("x-api-key", cleanKey);
+            }
+            conn.setDoOutput(true);
+            try (OutputStream cos = conn.getOutputStream()) {
+                cos.write(payload.toString().getBytes(StandardCharsets.UTF_8));
+            }
+            int code = conn.getResponseCode();
+            if (code >= 400) {
+                String err = readStreamAsString(conn.getErrorStream());
+                conn.disconnect();
+                sendJsonError(out, code, "Upstream Anthropic error (" + code + "): " + err);
+                return;
+            }
+            if (isStream) {
+                streamAnthropicToGemini(conn.getInputStream(), out);
+            } else {
+                String respStr = readStreamAsString(conn.getInputStream());
+                JSONObject resp = new JSONObject(respStr);
+                sendJson(out, 200, anthropicResponseToGemini(resp).toString());
+            }
+            conn.disconnect();
+        } catch (Exception e) {
+            Log.e(TAG, "Anthropic proxy failed", e);
+            sendJsonError(out, 502, "Proxy error (Anthropic): " + e.getMessage());
+        }
+    }
+
+    static JSONObject buildAnthropicRequest(JSONObject geminiReq, String model, boolean isStream)
+            throws Exception {
+        JSONObject req = new JSONObject();
+        req.put("model", model);
+        req.put("stream", isStream);
+        int maxTokens = 8192;
+        JSONObject genCfg = geminiReq.optJSONObject("generationConfig");
+        if (genCfg == null) genCfg = geminiReq.optJSONObject("generation_config");
+        if (genCfg != null) {
+            if (genCfg.has("maxOutputTokens")) {
+                maxTokens = Math.max(1, genCfg.optInt("maxOutputTokens", 8192));
+            }
+            if (genCfg.has("temperature")) req.put("temperature", genCfg.optDouble("temperature"));
+            if (genCfg.has("topP")) req.put("top_p", genCfg.optDouble("topP"));
+            JSONArray stop = genCfg.optJSONArray("stopSequences");
+            if (stop != null && stop.length() > 0) req.put("stop_sequences", stop);
+        }
+        req.put("max_tokens", maxTokens);
+
+        String sys = extractSystemInstruction(geminiReq);
+        if (!sys.isEmpty()) {
+            req.put("system", sys);
+        }
+
+        JSONArray messages = new JSONArray();
+        Map<String, String> lastCallIdByName = new HashMap<>();
+        JSONArray contents = geminiReq.optJSONArray("contents");
+        if (contents != null) {
+            for (int i = 0; i < contents.length(); i++) {
+                JSONObject item = contents.optJSONObject(i);
+                if (item == null) continue;
+                String role = "model".equals(item.optString("role", "user")) ? "assistant" : "user";
+                JSONArray parts = item.optJSONArray("parts");
+                if (parts == null) continue;
+                JSONArray blocks = new JSONArray();
+                for (int p = 0; p < parts.length(); p++) {
+                    JSONObject part = parts.optJSONObject(p);
+                    if (part == null || part.optBoolean("thought", false)) continue;
+                    if (part.has("text")) {
+                        String t = part.optString("text", "");
+                        if (!t.isEmpty()) {
+                            JSONObject tb = new JSONObject();
+                            tb.put("type", "text");
+                            tb.put("text", t);
+                            blocks.put(tb);
+                        }
+                    }
+                    JSONObject inline = part.optJSONObject("inlineData");
+                    if (inline == null) inline = part.optJSONObject("inline_data");
+                    if (inline != null) {
+                        String mime = inline.optString("mimeType", inline.optString("mime_type", "image/png"));
+                        String data = inline.optString("data", "");
+                        if (!data.isEmpty() && mime.startsWith("image/")) {
+                            JSONObject src = new JSONObject();
+                            src.put("type", "base64");
+                            src.put("media_type", mime);
+                            src.put("data", data);
+                            JSONObject ib = new JSONObject();
+                            ib.put("type", "image");
+                            ib.put("source", src);
+                            blocks.put(ib);
+                        }
+                    }
+                    JSONObject fc = part.optJSONObject("functionCall");
+                    if (fc == null) fc = part.optJSONObject("function_call");
+                    if (fc != null) {
+                        String name = fc.optString("name", "tool");
+                        String callId = fc.optString("id", "toolu_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12));
+                        lastCallIdByName.put(name, callId);
+                        JSONObject tu = new JSONObject();
+                        tu.put("type", "tool_use");
+                        tu.put("id", callId);
+                        tu.put("name", name);
+                        JSONObject args = fc.optJSONObject("args");
+                        tu.put("input", args != null ? args : new JSONObject());
+                        blocks.put(tu);
+                    }
+                    JSONObject fr = part.optJSONObject("functionResponse");
+                    if (fr == null) fr = part.optJSONObject("function_response");
+                    if (fr != null) {
+                        String name = fr.optString("name", "tool");
+                        String callId = fr.optString("id", lastCallIdByName.getOrDefault(name, "toolu_" + name));
+                        Object respObj = fr.opt("response");
+                        JSONObject tr = new JSONObject();
+                        tr.put("type", "tool_result");
+                        tr.put("tool_use_id", callId);
+                        tr.put("content", respObj != null ? respObj.toString() : "{}");
+                        blocks.put(tr);
+                    }
+                }
+                if (blocks.length() > 0) {
+                    JSONObject msg = new JSONObject();
+                    msg.put("role", role);
+                    msg.put("content", blocks);
+                    messages.put(msg);
+                }
+            }
+        }
+        req.put("messages", messages);
+
+        JSONArray tools = geminiReq.optJSONArray("tools");
+        JSONArray claudeTools = new JSONArray();
+        if (tools != null) {
+            for (int i = 0; i < tools.length(); i++) {
+                JSONObject tool = tools.optJSONObject(i);
+                if (tool == null) continue;
+                JSONArray decls = tool.optJSONArray("functionDeclarations");
+                if (decls == null) decls = tool.optJSONArray("function_declarations");
+                if (decls == null) continue;
+                for (int j = 0; j < decls.length(); j++) {
+                    JSONObject decl = decls.optJSONObject(j);
+                    if (decl == null) continue;
+                    JSONObject ct = new JSONObject();
+                    ct.put("name", decl.optString("name", "tool"));
+                    if (decl.has("description")) ct.put("description", decl.optString("description"));
+                    JSONObject params = decl.optJSONObject("parameters");
+                    ct.put("input_schema", params != null ? normalizeSchemaTypes(params) : defaultEmptySchema());
+                    claudeTools.put(ct);
+                }
+            }
+        }
+        if (claudeTools.length() > 0) {
+            req.put("tools", claudeTools);
+        }
+        return req;
+    }
+
+    private void streamAnthropicToGemini(InputStream in, OutputStream out) throws Exception {
+        writeHeaders(out, 200, "OK", "text/event-stream; charset=utf-8", -1, true);
+        BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
+        Map<Integer, ToolCallAcc> toolAcc = new LinkedHashMap<>();
+        int inputTokens = 0;
+        int outputTokens = 0;
+        String finishReason = "STOP";
+        String line;
+        while ((line = reader.readLine()) != null) {
+            if (!line.startsWith("data:")) continue;
+            String data = line.substring(5).trim();
+            if (data.isEmpty()) continue;
+            JSONObject ev;
+            try {
+                ev = new JSONObject(data);
+            } catch (Exception ignored) {
+                continue;
+            }
+            String type = ev.optString("type", "");
+            if ("message_start".equals(type)) {
+                JSONObject msg = ev.optJSONObject("message");
+                if (msg != null && msg.has("usage")) {
+                    inputTokens = msg.optJSONObject("usage").optInt("input_tokens", 0);
+                }
+            } else if ("content_block_start".equals(type)) {
+                int idx = ev.optInt("index", 0);
+                JSONObject block = ev.optJSONObject("content_block");
+                if (block != null && "tool_use".equals(block.optString("type"))) {
+                    ToolCallAcc acc = new ToolCallAcc();
+                    acc.id = block.optString("id", "");
+                    acc.name = block.optString("name", "tool");
+                    toolAcc.put(idx, acc);
+                }
+            } else if ("content_block_delta".equals(type)) {
+                int idx = ev.optInt("index", 0);
+                JSONObject delta = ev.optJSONObject("delta");
+                if (delta == null) continue;
+                String dt = delta.optString("type", "");
+                if ("text_delta".equals(dt)) {
+                    String text = delta.optString("text", "");
+                    if (!text.isEmpty()) {
+                        JSONArray parts = new JSONArray();
+                        JSONObject p = new JSONObject();
+                        p.put("text", text);
+                        parts.put(p);
+                        writeSseEvent(out, buildGeminiChunk(parts, null, null));
+                    }
+                } else if ("thinking_delta".equals(dt)) {
+                    String thinking = delta.optString("thinking", "");
+                    if (!thinking.isEmpty()) {
+                        JSONArray parts = new JSONArray();
+                        JSONObject p = new JSONObject();
+                        p.put("text", thinking);
+                        p.put("thought", true);
+                        parts.put(p);
+                        writeSseEvent(out, buildGeminiChunk(parts, null, null));
+                    }
+                } else if ("input_json_delta".equals(dt)) {
+                    ToolCallAcc acc = toolAcc.get(idx);
+                    if (acc != null) {
+                        acc.args.append(delta.optString("partial_json", ""));
+                    }
+                }
+            } else if ("content_block_stop".equals(type)) {
+                int idx = ev.optInt("index", 0);
+                ToolCallAcc acc = toolAcc.remove(idx);
+                if (acc != null && acc.name != null && !acc.name.isEmpty()) {
+                    JSONArray parts = new JSONArray();
+                    parts.put(makeGeminiFunctionCallPart(acc.name, acc.args.toString(), acc.id));
+                    writeSseEvent(out, buildGeminiChunk(parts, null, null));
+                }
+            } else if ("message_delta".equals(type)) {
+                JSONObject delta = ev.optJSONObject("delta");
+                if (delta != null && "max_tokens".equals(delta.optString("stop_reason"))) {
+                    finishReason = "MAX_TOKENS";
+                }
+                JSONObject usage = ev.optJSONObject("usage");
+                if (usage != null) {
+                    outputTokens = usage.optInt("output_tokens", outputTokens);
+                }
+            }
+        }
+        JSONObject usageMeta = new JSONObject();
+        usageMeta.put("promptTokenCount", inputTokens);
+        usageMeta.put("candidatesTokenCount", outputTokens);
+        usageMeta.put("totalTokenCount", inputTokens + outputTokens);
+        writeSseEvent(out, buildGeminiChunk(new JSONArray(), finishReason, usageMeta));
+        out.flush();
+    }
+
+    static JSONObject anthropicResponseToGemini(JSONObject resp) throws Exception {
+        JSONArray parts = new JSONArray();
+        JSONArray content = resp.optJSONArray("content");
+        if (content != null) {
+            for (int i = 0; i < content.length(); i++) {
+                JSONObject b = content.optJSONObject(i);
+                if (b == null) continue;
+                String t = b.optString("type", "");
+                if ("text".equals(t)) {
+                    JSONObject p = new JSONObject();
+                    p.put("text", b.optString("text", ""));
+                    parts.put(p);
+                } else if ("thinking".equals(t)) {
+                    JSONObject p = new JSONObject();
+                    p.put("text", b.optString("thinking", ""));
+                    p.put("thought", true);
+                    parts.put(p);
+                } else if ("tool_use".equals(t)) {
+                    Object input = b.opt("input");
+                    parts.put(makeGeminiFunctionCallPart(
+                            b.optString("name", "tool"),
+                            input != null ? input.toString() : "{}",
+                            b.optString("id", "")));
+                }
+            }
+        }
+        String fr = "max_tokens".equals(resp.optString("stop_reason")) ? "MAX_TOKENS" : "STOP";
+        JSONObject usageMeta = null;
+        JSONObject usage = resp.optJSONObject("usage");
+        if (usage != null) {
+            int inTok = usage.optInt("input_tokens", 0);
+            int outTok = usage.optInt("output_tokens", 0);
+            usageMeta = new JSONObject();
+            usageMeta.put("promptTokenCount", inTok);
+            usageMeta.put("candidatesTokenCount", outTok);
+            usageMeta.put("totalTokenCount", inTok + outTok);
+        }
+        return buildGeminiChunk(parts, fr, usageMeta);
+    }
+
+    // -------------------------------------------------------------------------
+    // Models discovery
+    // -------------------------------------------------------------------------
+
+    private void handleModelsList(String protocol, String baseUrl, String apiKey,
+                                  String modelOverride, String path, OutputStream out) throws IOException {
+        try {
+            String singleModel = extractModelFromGeminiPath(path);
+            if (!singleModel.isEmpty()) {
+                sendJson(out, 200, makeGeminiModelEntry(!modelOverride.isEmpty() ? modelOverride : singleModel).toString());
+                return;
+            }
+            JSONArray models = new JSONArray();
+            if (!modelOverride.isEmpty()) {
+                models.put(makeGeminiModelEntry(modelOverride));
+            } else if (!CustomApiPrefs.PROTOCOL_ANTHROPIC.equals(protocol)) {
+                try {
+                    String modelsUrl = resolveOpenAiEndpoint(baseUrl, "/models");
+                    HttpURLConnection conn = openConnection(modelsUrl, "GET");
+                    if (!apiKey.isEmpty()) {
+                        conn.setRequestProperty("Authorization", formatBearer(apiKey));
+                    }
+                    if (conn.getResponseCode() == 200) {
+                        JSONObject raw = new JSONObject(readStreamAsString(conn.getInputStream()));
+                        JSONArray data = raw.optJSONArray("data");
+                        if (data != null) {
+                            for (int i = 0; i < data.length(); i++) {
+                                JSONObject m = data.optJSONObject(i);
+                                if (m != null && !m.optString("id", "").isEmpty()) {
+                                    models.put(makeGeminiModelEntry(m.optString("id")));
+                                }
+                            }
+                        }
+                    }
+                    conn.disconnect();
+                } catch (Throwable ignored) {
+                }
+            }
+            if (models.length() == 0) {
+                models.put(makeGeminiModelEntry("gemini-2.5-pro"));
+                models.put(makeGeminiModelEntry("gemini-2.5-flash"));
+            }
+            JSONObject resp = new JSONObject();
+            resp.put("models", models);
+            sendJson(out, 200, resp.toString());
+        } catch (Exception e) {
+            sendJsonError(out, 500, "Failed to list models: " + e.getMessage());
+        }
+    }
+
+    private static JSONObject makeGeminiModelEntry(String id) throws Exception {
+        JSONObject m = new JSONObject();
+        m.put("name", id.startsWith("models/") ? id : "models/" + id);
+        m.put("displayName", id);
+        JSONArray methods = new JSONArray();
+        methods.put("generateContent");
+        methods.put("streamGenerateContent");
+        m.put("supportedGenerationMethods", methods);
+        return m;
+    }
+
+    // -------------------------------------------------------------------------
+    // Shared conversion & HTTP helpers
+    // -------------------------------------------------------------------------
+
+    private static final class ToolCallAcc {
+        String id = "";
+        String name = "";
+        final StringBuilder args = new StringBuilder();
+    }
+
+    private static String extractSystemInstruction(JSONObject geminiReq) {
+        JSONObject sys = geminiReq.optJSONObject("systemInstruction");
+        if (sys == null) sys = geminiReq.optJSONObject("system_instruction");
+        if (sys == null) return "";
+        JSONArray parts = sys.optJSONArray("parts");
+        if (parts == null) return "";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < parts.length(); i++) {
+            JSONObject p = parts.optJSONObject(i);
+            if (p != null && p.has("text")) {
+                if (sb.length() > 0) sb.append("\n");
+                sb.append(p.optString("text", ""));
+            }
+        }
+        return sb.toString();
+    }
+
+    private static JSONArray convertGeminiToolsToOpenAi(JSONArray tools) throws Exception {
+        JSONArray out = new JSONArray();
+        if (tools == null) return out;
+        for (int i = 0; i < tools.length(); i++) {
+            JSONObject tool = tools.optJSONObject(i);
+            if (tool == null) continue;
+            JSONArray decls = tool.optJSONArray("functionDeclarations");
+            if (decls == null) decls = tool.optJSONArray("function_declarations");
+            if (decls == null) continue;
+            for (int j = 0; j < decls.length(); j++) {
+                JSONObject decl = decls.optJSONObject(j);
+                if (decl == null) continue;
+                JSONObject fn = new JSONObject();
+                fn.put("name", decl.optString("name", "tool"));
+                if (decl.has("description")) fn.put("description", decl.optString("description"));
+                JSONObject params = decl.optJSONObject("parameters");
+                fn.put("parameters", params != null ? normalizeSchemaTypes(params) : defaultEmptySchema());
+                JSONObject wrapper = new JSONObject();
+                wrapper.put("type", "function");
+                wrapper.put("function", fn);
+                out.put(wrapper);
+            }
+        }
+        return out;
+    }
+
+    private static JSONObject defaultEmptySchema() throws Exception {
+        JSONObject s = new JSONObject();
+        s.put("type", "object");
+        s.put("properties", new JSONObject());
+        return s;
+    }
+
+    private static JSONObject normalizeSchemaTypes(JSONObject schema) throws Exception {
+        JSONObject copy = new JSONObject();
+        Iterator<String> keys = schema.keys();
+        while (keys.hasNext()) {
+            String k = keys.next();
+            Object v = schema.opt(k);
+            if ("type".equals(k) && v instanceof String) {
+                copy.put(k, ((String) v).toLowerCase(Locale.US));
+            } else if (v instanceof JSONObject) {
+                copy.put(k, normalizeSchemaTypes((JSONObject) v));
+            } else if (v instanceof JSONArray) {
+                JSONArray arr = (JSONArray) v;
+                JSONArray arrCopy = new JSONArray();
+                for (int i = 0; i < arr.length(); i++) {
+                    Object elem = arr.opt(i);
+                    arrCopy.put(elem instanceof JSONObject ? normalizeSchemaTypes((JSONObject) elem) : elem);
+                }
+                copy.put(k, arrCopy);
+            } else {
+                copy.put(k, v);
+            }
+        }
+        return copy;
+    }
+
+    private static JSONObject makeGeminiFunctionCallPart(String name, String rawArgs, String id)
+            throws Exception {
+        JSONObject argsObj;
+        try {
+            argsObj = (rawArgs != null && !rawArgs.trim().isEmpty())
+                    ? new JSONObject(rawArgs) : new JSONObject();
+        } catch (Exception e) {
+            argsObj = new JSONObject();
+            argsObj.put("raw", rawArgs != null ? rawArgs : "");
+        }
+        JSONObject fc = new JSONObject();
+        fc.put("name", name);
+        fc.put("args", argsObj);
+        if (id != null && !id.isEmpty()) {
+            fc.put("id", id);
+        }
+        JSONObject part = new JSONObject();
+        part.put("functionCall", fc);
+        return part;
+    }
+
+    private static JSONObject buildGeminiChunk(JSONArray parts, String finishReason, JSONObject usageMeta)
+            throws Exception {
+        JSONObject content = new JSONObject();
+        content.put("role", "model");
+        content.put("parts", parts);
+        JSONObject candidate = new JSONObject();
+        candidate.put("index", 0);
+        candidate.put("content", content);
+        if (finishReason != null && !finishReason.isEmpty()) {
+            candidate.put("finishReason", finishReason);
+        }
+        JSONArray candidates = new JSONArray();
+        candidates.put(candidate);
+        JSONObject root = new JSONObject();
+        root.put("candidates", candidates);
+        if (usageMeta != null) {
+            root.put("usageMetadata", usageMeta);
+        }
+        return root;
+    }
+
+    private static String mapOpenAiFinishReason(String reason) {
+        if (reason == null || reason.isEmpty() || "null".equals(reason)) return null;
+        if ("length".equals(reason)) return "MAX_TOKENS";
+        if ("content_filter".equals(reason)) return "SAFETY";
+        return "STOP";
+    }
+
+    private static JSONObject mapOpenAiUsage(JSONObject usage) throws Exception {
+        if (usage == null) return null;
+        int prompt = usage.optInt("prompt_tokens", usage.optInt("input_tokens", 0));
+        int comp = usage.optInt("completion_tokens", usage.optInt("output_tokens", 0));
+        int total = usage.optInt("total_tokens", prompt + comp);
+        JSONObject u = new JSONObject();
+        u.put("promptTokenCount", prompt);
+        u.put("candidatesTokenCount", comp);
+        u.put("totalTokenCount", total);
+        return u;
+    }
+
+    private String resolveApiKey(Map<String, String> headers, String query) {
+        String configured = CustomApiPrefs.getApiKey(appContext);
+        if (!configured.isEmpty()) return configured;
+        String goog = headers.get("x-goog-api-key");
+        if (goog != null && !goog.isEmpty()) return goog;
+        String auth = headers.get("authorization");
+        if (auth != null && !auth.isEmpty()) {
+            return auth.startsWith("Bearer ") ? auth.substring(7).trim() : auth.trim();
+        }
+        if (query != null && !query.isEmpty()) {
+            for (String pair : query.split("&")) {
+                int eq = pair.indexOf('=');
+                if (eq > 0 && "key".equals(pair.substring(0, eq))) {
+                    try {
+                        return URLDecoder.decode(pair.substring(eq + 1), "UTF-8");
+                    } catch (Exception ignored) {
+                        return pair.substring(eq + 1);
+                    }
+                }
+            }
+        }
+        return "";
+    }
+
+    private static String formatBearer(String key) {
+        return key.startsWith("Bearer ") ? key : "Bearer " + key;
+    }
+
+    static String resolveOpenAiEndpoint(String baseUrl, String suffix) {
+        String clean = CustomApiPrefs.normalizeBaseUrl(baseUrl);
+        String lower = clean.toLowerCase(Locale.US);
+        if (lower.endsWith(suffix) || lower.contains(suffix + "?")) {
+            return clean;
+        }
+        if ("/models".equals(suffix)) {
+            if (lower.endsWith("/chat/completions")) {
+                return clean.substring(0, clean.length() - "/chat/completions".length()) + "/models";
+            }
+            if (lower.endsWith("/responses")) {
+                return clean.substring(0, clean.length() - "/responses".length()) + "/models";
+            }
+        }
+        if (lower.matches(".*/v\\d+([a-z0-9]*)?$") || lower.endsWith("/openai")) {
+            return clean + suffix;
+        }
+        return clean + "/v1" + suffix;
+    }
+
+    static String resolveAnthropicEndpoint(String baseUrl) {
+        String clean = CustomApiPrefs.normalizeBaseUrl(baseUrl);
+        String lower = clean.toLowerCase(Locale.US);
+        if (lower.endsWith("/messages") || lower.contains("/messages?")) {
+            return clean;
+        }
+        if (lower.matches(".*/v\\d+([a-z0-9]*)?$")) {
+            return clean + "/messages";
+        }
+        return clean + "/v1/messages";
+    }
+
+    private static String joinGeminiUrl(String baseUrl, String path, String query) {
+        String clean = CustomApiPrefs.normalizeBaseUrl(baseUrl);
+        String p = path;
+        if (clean.endsWith("/v1beta") && p.startsWith("/v1beta")) {
+            p = p.substring("/v1beta".length());
+        } else if (clean.endsWith("/v1") && p.startsWith("/v1/")) {
+            p = p.substring("/v1".length());
+        }
+        return clean + p + (query == null || query.isEmpty() ? "" : "?" + query);
+    }
+
+    private static boolean isModelsEndpoint(String path) {
+        return path.endsWith("/models") || path.endsWith("/models/")
+                || (path.contains("/models/") && !path.contains(":"));
+    }
+
+    static String extractModelFromGeminiPath(String path) {
+        if (path == null) return "";
+        int idx = path.indexOf("/models/");
+        if (idx < 0) return "";
+        String rest = path.substring(idx + "/models/".length());
+        int colon = rest.indexOf(':');
+        if (colon >= 0) rest = rest.substring(0, colon);
+        int slash = rest.indexOf('/');
+        if (slash >= 0) rest = rest.substring(0, slash);
+        return rest.trim();
+    }
+
+    private static HttpURLConnection openConnection(String urlStr, String method) throws IOException {
+        HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+        conn.setRequestMethod(method);
+        conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+        conn.setReadTimeout(READ_TIMEOUT_MS);
+        conn.setUseCaches(false);
+        return conn;
+    }
+
+    private static void writeSseEvent(OutputStream out, JSONObject payload) throws IOException {
+        byte[] bytes = ("data: " + payload.toString() + "\n\n").getBytes(StandardCharsets.UTF_8);
+        out.write(bytes);
+        out.flush();
+    }
+
+    private static void sendJson(OutputStream out, int code, String json) throws IOException {
+        byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
+        writeHeaders(out, code, statusText(code), "application/json; charset=utf-8", bytes.length, false);
+        out.write(bytes);
+        out.flush();
+    }
+
+    private static void sendJsonError(OutputStream out, int code, String message) throws IOException {
+        JSONObject err = new JSONObject();
+        JSONObject inner = new JSONObject();
+        try {
+            inner.put("code", code);
+            inner.put("message", message != null ? message : "Unknown error");
+            inner.put("status", code >= 500 ? "INTERNAL" : "INVALID_ARGUMENT");
+            err.put("error", inner);
+        } catch (Exception ignored) {
+        }
+        sendJson(out, code, err.toString());
+    }
+
+    private static void writeHeaders(OutputStream out, int code, String reason, String contentType,
+                                     int contentLength, boolean sse) throws IOException {
+        StringBuilder sb = new StringBuilder();
+        sb.append("HTTP/1.1 ").append(code).append(' ').append(reason).append("\r\n");
+        sb.append("Content-Type: ").append(contentType).append("\r\n");
+        sb.append("Connection: close\r\n");
+        if (sse) {
+            sb.append("Cache-Control: no-cache\r\n");
+        } else if (contentLength >= 0) {
+            sb.append("Content-Length: ").append(contentLength).append("\r\n");
+        }
+        sb.append("\r\n");
+        out.write(sb.toString().getBytes(StandardCharsets.US_ASCII));
+    }
+
+    private static String statusText(int code) {
+        switch (code) {
+            case 200: return "OK";
+            case 204: return "No Content";
+            case 400: return "Bad Request";
+            case 401: return "Unauthorized";
+            case 403: return "Forbidden";
+            case 404: return "Not Found";
+            case 429: return "Too Many Requests";
+            case 502: return "Bad Gateway";
+            case 503: return "Service Unavailable";
+            default: return code >= 500 ? "Internal Server Error" : "Error";
+        }
+    }
+
+    private static String readLine(InputStream in) throws IOException {
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        int prev = -1;
+        int b;
+        while ((b = in.read()) != -1) {
+            if (b == '\n') {
+                byte[] arr = buf.toByteArray();
+                int len = arr.length;
+                if (len > 0 && arr[len - 1] == '\r') len--;
+                return new String(arr, 0, len, StandardCharsets.US_ASCII);
+            }
+            buf.write(b);
+            prev = b;
+        }
+        if (buf.size() == 0 && prev == -1) return null;
+        return new String(buf.toByteArray(), StandardCharsets.US_ASCII);
+    }
+
+    private static byte[] readRequestBody(InputStream in, Map<String, String> headers) throws IOException {
+        String te = headers.get("transfer-encoding");
+        if (te != null && te.toLowerCase(Locale.US).contains("chunked")) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            while (true) {
+                String sizeLine = readLine(in);
+                if (sizeLine == null) break;
+                int semi = sizeLine.indexOf(';');
+                if (semi >= 0) sizeLine = sizeLine.substring(0, semi);
+                int chunkSize = Integer.parseInt(sizeLine.trim(), 16);
+                if (chunkSize == 0) {
+                    readLine(in);
+                    break;
+                }
+                byte[] chunk = new byte[chunkSize];
+                int read = 0;
+                while (read < chunkSize) {
+                    int n = in.read(chunk, read, chunkSize - read);
+                    if (n == -1) break;
+                    read += n;
+                }
+                out.write(chunk, 0, read);
+                readLine(in);
+            }
+            return out.toByteArray();
+        }
+        String cl = headers.get("content-length");
+        if (cl == null) return new byte[0];
+        int len = Integer.parseInt(cl.trim());
+        if (len <= 0) return new byte[0];
+        byte[] buf = new byte[len];
+        int read = 0;
+        while (read < len) {
+            int n = in.read(buf, read, len - read);
+            if (n == -1) break;
+            read += n;
+        }
+        return buf;
+    }
+
+    private static byte[] readAllBytes(InputStream in) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        while ((n = in.read(buf)) != -1) {
+            out.write(buf, 0, n);
+        }
+        return out.toByteArray();
+    }
+
+    private static String readStreamAsString(InputStream in) throws IOException {
+        if (in == null) return "";
+        return new String(readAllBytes(in), StandardCharsets.UTF_8);
+    }
+}

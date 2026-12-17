@@ -476,4 +476,56 @@ public final class AndroidBridge {
             com.agy.core.CoreServerService.notifyPowerStateChanged();
         }
     }
+
+    @JavascriptInterface
+    public String getCustomApiSettingsJson() {
+        try {
+            boolean enabled = com.agy.core.CustomApiPrefs.isEnabled(appContext);
+            String protocol = com.agy.core.CustomApiPrefs.getProtocol(appContext);
+            String baseUrl = com.agy.core.CustomApiPrefs.getBaseUrl(appContext);
+            String apiKey = com.agy.core.CustomApiPrefs.getApiKey(appContext);
+            String modelOverride = com.agy.core.CustomApiPrefs.getModelOverride(appContext);
+            String resolved = com.agy.core.CustomApiPrefs.resolveProtocol(protocol, baseUrl);
+            String proxyUrl = com.agy.core.CoreRuntimeState.customApiProxyUrl;
+            String effective = com.agy.core.CustomApiPrefs.resolveEffectiveApiServerUrl(appContext, proxyUrl);
+            String preview = "";
+            if (!apiKey.isEmpty()) {
+                preview = apiKey.length() <= 8
+                        ? "****"
+                        : apiKey.substring(0, 4) + "..." + apiKey.substring(apiKey.length() - 4);
+            }
+            org.json.JSONObject o = new org.json.JSONObject();
+            o.put("enabled", enabled);
+            o.put("protocol", protocol);
+            o.put("resolvedProtocol", resolved);
+            o.put("baseUrl", baseUrl);
+            o.put("hasApiKey", !apiKey.isEmpty());
+            o.put("apiKeyPreview", preview);
+            o.put("modelOverride", modelOverride);
+            o.put("proxyActive", proxyUrl != null && !proxyUrl.isEmpty());
+            o.put("effectiveEndpoint", effective);
+            return o.toString();
+        } catch (Throwable t) {
+            return "{\"enabled\":false,\"protocol\":\"auto\",\"baseUrl\":\"\"}";
+        }
+    }
+
+    @JavascriptInterface
+    public boolean setCustomApiSettingsAuth(String authToken, boolean enabled, String protocol,
+                                            String baseUrl, String apiKey, boolean keepExistingApiKey,
+                                            String modelOverride) {
+        if (!isAuthorized(authToken)) return false;
+        String finalKey = keepExistingApiKey
+                ? com.agy.core.CustomApiPrefs.getApiKey(appContext)
+                : (apiKey == null ? "" : apiKey);
+        com.agy.core.CustomApiPrefs.save(appContext, enabled, protocol, baseUrl, finalKey, modelOverride);
+        return true;
+    }
+
+    @JavascriptInterface
+    public boolean resetCustomApiSettingsAuth(String authToken) {
+        if (!isAuthorized(authToken)) return false;
+        com.agy.core.CustomApiPrefs.reset(appContext);
+        return true;
+    }
 }
