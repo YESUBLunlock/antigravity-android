@@ -1,5 +1,9 @@
 # Release Notes
 
+## v2.41.1-custom-api (versionCode 69)
+
+Added multi-protocol **Custom API / Relay** support in **Settings → Application → Custom API / Relay** with an in-process local translation proxy (`CustomApiProxyServer`), supporting **Auto-Detect**, **OpenAI Chat Completions (`/v1/chat/completions`)**, **OpenAI Responses (`/v1/responses`)**, **Anthropic Messages (`/v1/messages`)**, and **Gemini Native (`/v1beta`)**, plus optional API Key and Model Override with one-tap Save & Relaunch and Reset.
+
 ## v2.41.1-fix7 (versionCode 68)
 
 Fixed the `--region-bypass` edition (`antigravity-region-bypass.apk`) on core `2.41.1`: removed the unscoped `SIG_CLI` regex that corrupted gRPC `buffer.(*Unbounded).Load` and `DocumentCacheState`, and replaced it with a Go `pclntab`-scoped `authclient.checkFreeTierEligibility` bypass alongside `PersonalAuthValidator.Validate` and voice gate patches.
