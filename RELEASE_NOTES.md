@@ -101,3 +101,20 @@ Aligned with upstream [Yhoanes/antigravity-android](https://github.com/Yhoanes/a
 ### Attribution & Disclaimer
 
 Combines work from [werdio325-png/antigravity-android](https://github.com/werdio325-png/antigravity-android) (Apache-2.0) and [Yhoanes/antigravity-android](https://github.com/Yhoanes/antigravity-android) (Non-Commercial & Mandatory Attribution / Apache-2.0), using official Linux ARM64 core binaries from [Google Antigravity](https://antigravity.google) (core 2.41.1, `go1.28-20261207-RC00`). See [LICENSE](LICENSE) and [NOTICE](NOTICE). Unofficial build for personal, educational, and non-commercial use only; provided as-is without warranty.
+
+## v2.41.2-fix1 (versionCode 73)
+
+Restored the Custom API & Permissions UI entries and optimized proxy latency, protocol formatting, and thinking depth handling for DeepSeek, GPT, Claude, and Gemini relays.
+
+### What's Changed
+
+- **Restored Custom API & Permissions UI:** Re-added `src/core/custom-api-bridge.js` and `src/core/permissions-bridge.js` to `web/src.manifest` so Settings and the fused model picker show Custom API configuration, model list, thinking depth pills, and orchestrator routing.
+- **Faster Time-To-First-Token (TTFT):**
+  - Disabled upstream gzip buffering (`Accept-Encoding: identity`) and added `X-Accel-Buffering: no` on SSE streams so relays/CDNs flush the first token immediately instead of buffering 4–16 KB.
+  - Enabled HTTP Keep-Alive connection reuse (closing streams cleanly instead of tearing down TCP+TLS sockets via `conn.disconnect()` on normal responses).
+  - Enabled `TCP_NODELAY` on local loopback sockets and shrunk SSE reader buffer to 1 KB.
+  - Reduced control-plane fallback timeout to 5s connect / 10s read so unreachable Google endpoints fail fast.
+- **Protocol & Thinking Depth Compatibility (DeepSeek / GPT / Claude / Gemini):**
+  - **Claude (Anthropic):** Removed duplicate `thinking` block overwrite that dropped `budget_tokens` and caused 400 errors; cleanly sends `thinking: {type: "enabled", budget_tokens}` and strips `temperature`/`top_p` only when thinking is enabled.
+  - **OpenAI & DeepSeek:** Sends `reasoning_effort` only to reasoning-capable models (preventing 400s on `gpt-4o` / `deepseek-chat`); strips incompatible sampling params for both OpenAI reasoning models (`o1`/`o3`/`o4`/`gpt-5*`) and DeepSeek Reasoner (`deepseek-reasoner`/`r1`).
+  - **Gemini:** Injects `thinkingConfig` (`thinkingBudget` + `includeThoughts: true`) only on Gemini 2.5+/3+ thinking models so thought tokens stream immediately and older models don't reject the field.

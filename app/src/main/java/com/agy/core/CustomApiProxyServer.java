@@ -40,8 +40,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class CustomApiProxyServer {
 
     private static final String TAG = "CustomApiProxy";
-    private static final int CONNECT_TIMEOUT_MS = 30_000;
+    private static final int CONNECT_TIMEOUT_MS = 15_000;
     private static final int READ_TIMEOUT_MS = 300_000;
+    private static final int CONTROL_PLANE_CONNECT_TIMEOUT_MS = 5_000;
+    private static final int CONTROL_PLANE_READ_TIMEOUT_MS = 10_000;
 
     private final Context appContext;
     private final AtomicBoolean running = new AtomicBoolean(false);
@@ -114,6 +116,7 @@ public final class CustomApiProxyServer {
     private void handleClient(Socket socket) {
         try (Socket s = socket) {
             s.setSoTimeout(READ_TIMEOUT_MS);
+            s.setTcpNoDelay(true);
             BufferedInputStream in = new BufferedInputStream(s.getInputStream());
             OutputStream out = s.getOutputStream();
 
@@ -291,6 +294,8 @@ public final class CustomApiProxyServer {
         String targetUrl = CustomApiPrefs.DEFAULT_CLOUD_CODE_ENDPOINT + path
                 + (query == null || query.isEmpty() ? "" : "?" + query);
         HttpURLConnection conn = openConnection(targetUrl, method);
+        conn.setConnectTimeout(CONTROL_PLANE_CONNECT_TIMEOUT_MS);
+        conn.setReadTimeout(CONTROL_PLANE_READ_TIMEOUT_MS);
         for (Map.Entry<String, String> e : headers.entrySet()) {
             String k = e.getKey();
             if ("host".equals(k) || "content-length".equals(k) || "transfer-encoding".equals(k)
@@ -358,6 +363,8 @@ public final class CustomApiProxyServer {
         String targetUrl = CustomApiPrefs.DEFAULT_CLOUD_CODE_ENDPOINT + path
                 + (query == null || query.isEmpty() ? "" : "?" + query);
         HttpURLConnection conn = openConnection(targetUrl, method);
+        conn.setConnectTimeout(CONTROL_PLANE_CONNECT_TIMEOUT_MS);
+        conn.setReadTimeout(CONTROL_PLANE_READ_TIMEOUT_MS);
         for (Map.Entry<String, String> e : headers.entrySet()) {
             String k = e.getKey();
             if ("host".equals(k) || "content-length".equals(k) || "transfer-encoding".equals(k)
@@ -414,26 +421,63 @@ public final class CustomApiProxyServer {
     private static int thinkingBudgetForLevel(String level) {
         String l = CustomApiPrefs.normalizeThinkingLevel(level);
         if (CustomApiPrefs.THINKING_OFF.equals(l)) return 0;
-        if (CustomApiPrefs.THINKING_LOW.equals(l)) return 4096;
+        if (CustomApiPrefs.THINKING_LOW.equals(l)) return 2048;
         if (CustomApiPrefs.THINKING_HIGH.equals(l)) return 24576;
-        return 10240;
+        return 8192;
+    }
+
+    private static boolean isOpenAiReasoningModel(String model) {
+        if (model == null) return false;
+        String m = model.toLowerCase(Locale.US);
+        if (m.contains("gpt-5-chat")) return false;
+        return m.matches(".*(^|[-_/])(o1|o3|o4|gpt-5|codex|reasoning).*");
+    }
+
+    private static boolean isDeepSeekReasonerModel(String model) {
+        if (model == null) return false;
+        String m = model.toLowerCase(Locale.US);
+        return m.contains("deepseek-reasoner") || m.contains("deepseek-r1")
+                || m.matches(".*(^|[-_/])r1($|[-_.0-9]).*");
+    }
+
+    private static boolean supportsReasoningEffort(String model) {
+        if (model == null) return false;
+        if (isOpenAiReasoningModel(model) || isDeepSeekReasonerModel(model)) return true;
+        String m = model.toLowerCase(Locale.US);
+        return m.contains("gemini-2.5") || m.contains("gemini-3")
+                || m.contains("grok-3-mini") || m.contains("qwq") || m.contains("qwen3")
+                || m.contains("claude-3-7") || m.contains("claude-sonnet-4")
+                || m.contains("claude-opus-4") || m.contains("claude-4")
+                || m.contains("thinking");
+    }
+
+    private static boolean supportsGeminiThinking(String model) {
+        if (model == null) return false;
+        String m = model.toLowerCase(Locale.US);
+        return m.contains("gemini-2.5") || m.contains("gemini-3") || m.contains("thinking");
     }
 
     private void handleGeminiFromV1Internal(JSONObject geminiReq, String baseUrl, String apiKey,
                                             String model, String thinkingLevel, boolean isStream, OutputStream out) throws IOException {
         try {
             JSONObject payload = new JSONObject(geminiReq.toString());
-            JSONObject genCfg = payload.optJSONObject("generationConfig");
-            if (genCfg == null) {
-                genCfg = new JSONObject();
-                payload.put("generationConfig", genCfg);
+            if (supportsGeminiThinking(model)) {
+                JSONObject genCfg = payload.optJSONObject("generationConfig");
+                if (genCfg == null) {
+                    genCfg = new JSONObject();
+                    payload.put("generationConfig", genCfg);
+                }
+                JSONObject tc = genCfg.optJSONObject("thinkingConfig");
+                if (tc == null) {
+                    tc = new JSONObject();
+                    genCfg.put("thinkingConfig", tc);
+                }
+                int budget = thinkingBudgetForLevel(thinkingLevel);
+                tc.put("thinkingBudget", budget);
+                if (budget > 0) {
+                    tc.put("includeThoughts", true);
+                }
             }
-            JSONObject tc = genCfg.optJSONObject("thinkingConfig");
-            if (tc == null) {
-                tc = new JSONObject();
-                genCfg.put("thinkingConfig", tc);
-            }
-            tc.put("thinkingBudget", thinkingBudgetForLevel(thinkingLevel));
             String geminiPath = "/v1beta/models/" + model + (isStream ? ":streamGenerateContent" : ":generateContent");
             String query = isStream ? "alt=sse" : "";
             String targetUrl = joinGeminiUrl(baseUrl, geminiPath, query);
@@ -454,27 +498,28 @@ public final class CustomApiProxyServer {
                 sendJsonError(out, code, "Upstream Gemini error (" + code + "): " + err);
                 return;
             }
-            if (isStream) {
-                writeHeaders(out, 200, "OK", "text/event-stream; charset=utf-8", -1, true);
-                BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8));
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    if (!line.startsWith("data:")) continue;
-                    String data = line.substring(5).trim();
-                    if (data.isEmpty() || "[DONE]".equals(data)) continue;
-                    try {
-                        JSONObject chunk = new JSONObject(data);
-                        writeSseEvent(out, wrapResponseIfNeeded(chunk, true));
-                    } catch (Exception ignored) {
+            try (InputStream respIn = conn.getInputStream()) {
+                if (isStream) {
+                    writeHeaders(out, 200, "OK", "text/event-stream; charset=utf-8", -1, true);
+                    BufferedReader reader = new BufferedReader(new InputStreamReader(respIn, StandardCharsets.UTF_8), 1024);
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        if (!line.startsWith("data:")) continue;
+                        String data = line.substring(5).trim();
+                        if (data.isEmpty() || "[DONE]".equals(data)) continue;
+                        try {
+                            JSONObject chunk = new JSONObject(data);
+                            writeSseEvent(out, wrapResponseIfNeeded(chunk, true));
+                        } catch (Exception ignored) {
+                        }
                     }
+                    out.flush();
+                } else {
+                    String respStr = readStreamAsString(respIn);
+                    JSONObject resp = new JSONObject(respStr);
+                    sendJson(out, 200, wrapResponseIfNeeded(resp, true).toString());
                 }
-                out.flush();
-            } else {
-                String respStr = readStreamAsString(conn.getInputStream());
-                JSONObject resp = new JSONObject(respStr);
-                sendJson(out, 200, wrapResponseIfNeeded(resp, true).toString());
             }
-            conn.disconnect();
         } catch (Exception e) {
             Log.e(TAG, "Gemini v1internal proxy failed", e);
             sendJsonError(out, 502, "Proxy error (Gemini): " + e.getMessage());
@@ -570,15 +615,16 @@ public final class CustomApiProxyServer {
                 return;
             }
 
-            if (isStream) {
-                streamOpenAiChatToGemini(conn.getInputStream(), wrapV1Internal, out);
-            } else {
-                String respStr = readStreamAsString(conn.getInputStream());
-                JSONObject oai = new JSONObject(respStr);
-                JSONObject geminiResp = openAiChatResponseToGemini(oai);
-                sendJson(out, 200, wrapResponseIfNeeded(geminiResp, wrapV1Internal).toString());
+            try (InputStream respIn = conn.getInputStream()) {
+                if (isStream) {
+                    streamOpenAiChatToGemini(respIn, wrapV1Internal, out);
+                } else {
+                    String respStr = readStreamAsString(respIn);
+                    JSONObject oai = new JSONObject(respStr);
+                    JSONObject geminiResp = openAiChatResponseToGemini(oai);
+                    sendJson(out, 200, wrapResponseIfNeeded(geminiResp, wrapV1Internal).toString());
+                }
             }
-            conn.disconnect();
         } catch (Exception e) {
             Log.e(TAG, "OpenAI chat proxy failed", e);
             sendJsonError(out, 502, "Proxy error (OpenAI): " + e.getMessage());
@@ -591,7 +637,7 @@ public final class CustomApiProxyServer {
         req.put("model", model);
         req.put("stream", isStream);
         String normThink = CustomApiPrefs.normalizeThinkingLevel(thinkingLevel);
-        if (!CustomApiPrefs.THINKING_OFF.equals(normThink)) {
+        if (!CustomApiPrefs.THINKING_OFF.equals(normThink) && supportsReasoningEffort(model)) {
             req.put("reasoning_effort", normThink);
         }
         if (isStream) {
@@ -733,22 +779,25 @@ public final class CustomApiProxyServer {
         // Reasoning-style OpenAI models (o1/o3/o4/gpt-5*) reject sampling params and
         // require max_completion_tokens instead of max_tokens; strip them up front
         // so requests do not fail (and the orchestrator does not stall on 400s).
-        boolean reasoningModel = model != null && model.matches("(?i).*(o1|o3|o4|gpt-5|reasoning).*");
-        if (genCfg != null && !reasoningModel) {
+        boolean oaiReasoning = isOpenAiReasoningModel(model);
+        boolean dsReasoner = isDeepSeekReasonerModel(model);
+        if (genCfg != null && !oaiReasoning && !dsReasoner) {
             if (genCfg.has("temperature")) req.put("temperature", genCfg.optDouble("temperature"));
             if (genCfg.has("topP")) req.put("top_p", genCfg.optDouble("topP"));
             if (genCfg.has("maxOutputTokens")) req.put("max_tokens", genCfg.optInt("maxOutputTokens"));
             JSONArray stop = genCfg.optJSONArray("stopSequences");
             if (stop != null && stop.length() > 0) req.put("stop", stop);
-        } else if (genCfg != null && reasoningModel) {
+        } else if (genCfg != null && oaiReasoning) {
             if (genCfg.has("maxOutputTokens")) req.put("max_completion_tokens", genCfg.optInt("maxOutputTokens"));
+        } else if (genCfg != null && dsReasoner) {
+            if (genCfg.has("maxOutputTokens")) req.put("max_tokens", genCfg.optInt("maxOutputTokens"));
         }
         return req;
     }
 
     private void streamOpenAiChatToGemini(InputStream in, boolean wrapV1Internal, OutputStream out) throws Exception {
         writeHeaders(out, 200, "OK", "text/event-stream; charset=utf-8", -1, true);
-        BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
+        BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8), 1024);
         Map<Integer, ToolCallAcc> toolAcc = new LinkedHashMap<>();
         String lastFinishReason = null;
         JSONObject lastUsage = null;
@@ -894,14 +943,15 @@ public final class CustomApiProxyServer {
                 sendJsonError(out, code, "Upstream Responses API error (" + code + "): " + err);
                 return;
             }
-            if (isStream) {
-                streamOpenAiResponsesToGemini(conn.getInputStream(), wrapV1Internal, out);
-            } else {
-                String respStr = readStreamAsString(conn.getInputStream());
-                JSONObject resp = new JSONObject(respStr);
-                sendJson(out, 200, wrapResponseIfNeeded(openAiResponsesToGemini(resp), wrapV1Internal).toString());
+            try (InputStream respIn = conn.getInputStream()) {
+                if (isStream) {
+                    streamOpenAiResponsesToGemini(respIn, wrapV1Internal, out);
+                } else {
+                    String respStr = readStreamAsString(respIn);
+                    JSONObject resp = new JSONObject(respStr);
+                    sendJson(out, 200, wrapResponseIfNeeded(openAiResponsesToGemini(resp), wrapV1Internal).toString());
+                }
             }
-            conn.disconnect();
         } catch (Exception e) {
             Log.e(TAG, "OpenAI Responses proxy failed", e);
             sendJsonError(out, 502, "Proxy error (OpenAI Responses): " + e.getMessage());
@@ -914,7 +964,7 @@ public final class CustomApiProxyServer {
         req.put("model", model);
         req.put("stream", isStream);
         String normThink = CustomApiPrefs.normalizeThinkingLevel(thinkingLevel);
-        if (!CustomApiPrefs.THINKING_OFF.equals(normThink)) {
+        if (!CustomApiPrefs.THINKING_OFF.equals(normThink) && supportsReasoningEffort(model)) {
             JSONObject reasoning = new JSONObject();
             reasoning.put("effort", normThink);
             req.put("reasoning", reasoning);
@@ -1010,7 +1060,9 @@ public final class CustomApiProxyServer {
         JSONObject genCfg = geminiReq.optJSONObject("generationConfig");
         if (genCfg == null) genCfg = geminiReq.optJSONObject("generation_config");
         if (genCfg != null) {
-            if (genCfg.has("temperature")) req.put("temperature", genCfg.optDouble("temperature"));
+            if (genCfg.has("temperature") && !isOpenAiReasoningModel(model)) {
+                req.put("temperature", genCfg.optDouble("temperature"));
+            }
             if (genCfg.has("maxOutputTokens")) req.put("max_output_tokens", genCfg.optInt("maxOutputTokens"));
         }
         return req;
@@ -1018,7 +1070,7 @@ public final class CustomApiProxyServer {
 
     private void streamOpenAiResponsesToGemini(InputStream in, boolean wrapV1Internal, OutputStream out) throws Exception {
         writeHeaders(out, 200, "OK", "text/event-stream; charset=utf-8", -1, true);
-        BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
+        BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8), 1024);
         JSONObject usageMeta = null;
         String line;
         while ((line = reader.readLine()) != null) {
@@ -1134,14 +1186,15 @@ public final class CustomApiProxyServer {
                 sendJsonError(out, code, "Upstream Anthropic error (" + code + "): " + err);
                 return;
             }
-            if (isStream) {
-                streamAnthropicToGemini(conn.getInputStream(), wrapV1Internal, out);
-            } else {
-                String respStr = readStreamAsString(conn.getInputStream());
-                JSONObject resp = new JSONObject(respStr);
-                sendJson(out, 200, wrapResponseIfNeeded(anthropicResponseToGemini(resp), wrapV1Internal).toString());
+            try (InputStream respIn = conn.getInputStream()) {
+                if (isStream) {
+                    streamAnthropicToGemini(respIn, wrapV1Internal, out);
+                } else {
+                    String respStr = readStreamAsString(respIn);
+                    JSONObject resp = new JSONObject(respStr);
+                    sendJson(out, 200, wrapResponseIfNeeded(anthropicResponseToGemini(resp), wrapV1Internal).toString());
+                }
             }
-            conn.disconnect();
         } catch (Exception e) {
             Log.e(TAG, "Anthropic proxy failed", e);
             sendJsonError(out, 502, "Proxy error (Anthropic): " + e.getMessage());
@@ -1176,19 +1229,6 @@ public final class CustomApiProxyServer {
             req.remove("top_p");
         }
         req.put("max_tokens", maxTokens);
-        // Mirror the client's thinking preference when explicitly requested;
-        // never force a thinking block on relays that reject it.
-        JSONObject thinkingCfg = geminiReq.optJSONObject("thinkingConfig");
-        if (thinkingCfg == null) thinkingCfg = geminiReq.optJSONObject("thinking_config");
-        if (thinkingCfg != null && thinkingCfg.has("includeThoughts")) {
-            boolean includeThoughts = thinkingCfg.optBoolean("includeThoughts", false);
-            JSONObject thinking = new JSONObject();
-            try {
-                thinking.put("type", includeThoughts ? "enabled" : "disabled");
-                req.put("thinking", thinking);
-            } catch (Exception ignored) {
-            }
-        }
 
         String sys = extractSystemInstruction(geminiReq);
         if (!sys.isEmpty()) {
@@ -1884,6 +1924,8 @@ public final class CustomApiProxyServer {
         conn.setReadTimeout(READ_TIMEOUT_MS);
         conn.setInstanceFollowRedirects(true);
         conn.setUseCaches(false);
+        conn.setRequestProperty("Accept-Encoding", "identity");
+        conn.setRequestProperty("Connection", "keep-alive");
         return conn;
     }
 
@@ -1921,6 +1963,7 @@ public final class CustomApiProxyServer {
         sb.append("Connection: close\r\n");
         if (sse) {
             sb.append("Cache-Control: no-cache\r\n");
+            sb.append("X-Accel-Buffering: no\r\n");
         } else if (contentLength >= 0) {
             sb.append("Content-Length: ").append(contentLength).append("\r\n");
         }
