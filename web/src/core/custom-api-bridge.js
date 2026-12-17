@@ -588,43 +588,26 @@ function renderSettingsCustomApiSection() {
 var customApiPickerAutoFetchUrl = '';
 var customApiPickerPollTimer = null;
 
-function isModelPickerHeaderText(txt) {
-  var t = String(txt || '').trim();
-  return t === '模型' || t === 'Models' || t === 'Model' || t === 'モデル' || t === '모델';
-}
-
+// Use the same panel marker as touch_model_menu, independent of UI language.
 function findOpenModelPickerContainer() {
-  try {
-    var nodes = document.querySelectorAll('div, span, h1, h2, h3, h4, p');
-    for (var i = 0; i < nodes.length; i++) {
-      var el = nodes[i];
-      if (!el || el.childElementCount > 0) continue;
-      if (!isModelPickerHeaderText(el.textContent)) continue;
-      // Walk up to find the sheet/dialog container that holds model rows
-      var cur = el.parentElement;
-      for (var depth = 0; cur && depth < 6; depth++) {
-        var txt = cur.textContent || '';
-        if (txt.indexOf('Gemini') >= 0 || txt.indexOf('Claude') >= 0 ||
-            txt.indexOf('檢視使用量') >= 0 || txt.indexOf('查看用量') >= 0 ||
-            txt.indexOf('View Usage') >= 0 || txt.indexOf('View usage') >= 0) {
-          var rect = cur.getBoundingClientRect ? cur.getBoundingClientRect() : null;
-          if (!rect || (rect.width > 160 && rect.height > 120)) {
-            return { container: cur, headerNode: el };
-          }
-        }
-        cur = cur.parentElement;
-      }
-    }
-  } catch (e) {}
+  var panels = document.querySelectorAll('[data-testid="model-selector-panel"]');
+  for (var i = panels.length - 1; i >= 0; --i) {
+    var panel = panels[i];
+    if (!panel.closest('[hidden],[aria-hidden="true"]')) return panel;
+  }
   return null;
 }
 
 function renderCustomApiPickerRows(listWrap, statusEl, st, modelsState) {
   if (!listWrap) return;
+  if (modelsState && modelsState.baseUrl && modelsState.baseUrl !== st.baseUrl) modelsState = null;
+  var signature = JSON.stringify([st.baseUrl, st.modelOverride, modelsState, customApiLang()]);
+  if (listWrap._agySignature === signature) return;
+  listWrap._agySignature = signature;
   while (listWrap.firstChild) listWrap.removeChild(listWrap.firstChild);
 
   var list = [];
-  var seen = {};
+  var seen = Object.create(null);
   var activeModel = String(st.modelOverride || '').trim();
   if (activeModel) {
     seen[activeModel] = true;
@@ -651,11 +634,13 @@ function renderCustomApiPickerRows(listWrap, statusEl, st, modelsState) {
 
   for (var j = 0; j < list.length; j++) {
     (function(modelId) {
-      var isSelected = activeModel ? (modelId === activeModel) : (j === 0);
+      var isSelected = modelId === activeModel;
       var row = document.createElement('button');
       row.type = 'button';
+      row.setAttribute('aria-pressed', String(isSelected));
+      row.title = modelId;
       row.setAttribute('data-agy-custom-model', modelId);
-      row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:10px 12px;border:none;border-radius:10px;background:' + (isSelected ? 'rgba(59,130,246,0.16)' : 'transparent') + ';color:inherit;text-align:left;cursor:pointer;font-size:14px;line-height:1.35;';
+      row.style.cssText = 'display:flex;flex:none;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:10px 12px;font-family:inherit;border:none;border-radius:10px;background:' + (isSelected ? 'rgba(59,130,246,0.16)' : 'transparent') + ';color:inherit;text-align:left;cursor:pointer;font-size:14px;line-height:1.35;';
 
       var left = document.createElement('div');
       left.style.cssText = 'display:flex;align-items:center;gap:8px;min-width:0;flex:1;';
@@ -678,8 +663,9 @@ function renderCustomApiPickerRows(listWrap, statusEl, st, modelsState) {
         ev.preventDefault();
         ev.stopPropagation();
         try {
-          if (window.Android && typeof window.Android.setCustomApiModelOverride === 'function') {
-            window.Android.setCustomApiModelOverride(modelId);
+          if (!window.Android || !window.Android.setCustomApiModelOverride(modelId)) {
+            statusEl.textContent = customApiT('Selection failed', '模型切换失败', '模型切換失敗');
+            return;
           }
           var mInp = document.getElementById('agy-custom-api-model');
           if (mInp) mInp.value = modelId;
@@ -705,6 +691,7 @@ function renderCustomApiPickerRows(listWrap, statusEl, st, modelsState) {
 
 function injectCustomApiIntoModelPicker() {
   try {
+    if (!document.querySelector('[data-testid="model-selector-panel"],#agy-model-picker-custom-api-block')) return;
     var st = readNativeCustomApiSettings();
     var existing = document.getElementById('agy-model-picker-custom-api-block');
     if (!st.enabled || !st.baseUrl) {
@@ -712,17 +699,16 @@ function injectCustomApiIntoModelPicker() {
       return;
     }
 
-    var found = findOpenModelPickerContainer();
-    if (!found || !found.container) return;
-
-    var container = found.container;
+    var container = findOpenModelPickerContainer();
+    if (existing && !container?.contains(existing)) existing.remove();
+    if (!container) return;
     var block = container.querySelector('#agy-model-picker-custom-api-block');
     var listWrap, statusEl, refreshBtn;
 
     if (!block) {
       block = document.createElement('div');
       block.id = 'agy-model-picker-custom-api-block';
-      block.style.cssText = 'margin:6px 12px 10px 12px;padding:10px;border-radius:12px;border:1px solid rgba(59,130,246,0.35);background:rgba(59,130,246,0.08);';
+      block.style.cssText = 'display:flex;flex-direction:column;min-height:0;max-height:36dvh;padding:6px 8px;border-bottom:1px solid rgba(148,163,184,.25);overflow-wrap:anywhere;';
 
       var hdr = document.createElement('div');
       hdr.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;padding:0 2px;';
@@ -730,7 +716,7 @@ function injectCustomApiIntoModelPicker() {
       var titleWrap = document.createElement('div');
       titleWrap.style.cssText = 'display:flex;align-items:center;gap:6px;min-width:0;';
       var title = document.createElement('span');
-      title.style.cssText = 'font-size:12px;font-weight:600;letter-spacing:0.02em;color:#60a5fa;';
+      title.style.cssText = 'font-size:12px;font-weight:600;letter-spacing:0.02em;color:inherit;';
       title.textContent = customApiT('Custom API Models', '自定义 API 模型', '自訂 API 模型');
       titleWrap.appendChild(title);
 
@@ -767,7 +753,7 @@ function injectCustomApiIntoModelPicker() {
 
       listWrap = document.createElement('div');
       listWrap.id = 'agy-picker-custom-api-list';
-      listWrap.style.cssText = 'display:flex;flex-direction:column;gap:2px;max-height:220px;overflow-y:auto;';
+      listWrap.style.cssText = 'display:flex;flex-direction:column;gap:2px;max-height:220px;overflow-y:auto;overscroll-behavior:contain;';
 
       statusEl = document.createElement('div');
       statusEl.id = 'agy-picker-custom-api-status';
@@ -777,13 +763,7 @@ function injectCustomApiIntoModelPicker() {
       block.appendChild(listWrap);
       block.appendChild(statusEl);
 
-      // Insert right after the header bar inside the Model Picker sheet
-      var headerBar = found.headerNode.parentElement;
-      if (headerBar && headerBar.parentElement && container.contains(headerBar)) {
-        headerBar.parentElement.insertBefore(block, headerBar.nextSibling);
-      } else {
-        container.insertBefore(block, container.firstChild);
-      }
+      container.insertBefore(block, container.firstChild);
     } else {
       listWrap = block.querySelector('#agy-picker-custom-api-list');
       statusEl = block.querySelector('#agy-picker-custom-api-status');
@@ -841,12 +821,15 @@ function injectCustomApiIntoModelPicker() {
   try {
     var obs = new MutationObserver(function(mutations) {
       for (var i = 0; i < mutations.length; i++) {
-        if (mutations[i].addedNodes && mutations[i].addedNodes.length > 0) {
+        var change = mutations[i];
+        if (change.target.closest && change.target.closest('#agy-model-picker-custom-api-block')) continue;
+        if (change.addedNodes.length || change.removedNodes.length) {
           scheduleCheck();
           return;
         }
       }
     });
+    scheduleCheck();
     if (document.body) {
       obs.observe(document.body, { childList: true, subtree: true });
     } else {
