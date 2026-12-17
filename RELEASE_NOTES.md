@@ -1,6 +1,8 @@
 # Release Notes
 
-## v2.41.1-custom-api (versionCode 69)
+## v2.41.1-fix8 (versionCode 69)
+
+Also fixed in-app updater `GitHub API HTTP 403` rate-limit errors by adding an automatic `releases/latest` web redirect fallback.
 
 Added multi-protocol **Custom API / Relay** support in **Settings → Application → Custom API / Relay** with an in-process local translation proxy (`CustomApiProxyServer`), supporting **Auto-Detect**, **OpenAI Chat Completions (`/v1/chat/completions`)**, **OpenAI Responses (`/v1/responses`)**, **Anthropic Messages (`/v1/messages`)**, and **Gemini Native (`/v1beta`)**, plus optional API Key and Model Override with one-tap Save & Relaunch and Reset.
 

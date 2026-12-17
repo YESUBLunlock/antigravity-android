@@ -373,7 +373,7 @@ public final class AppUpdateManager {
     private void runUpdateCheck(boolean manual) {
         updateState(STATE_CHECKING, null);
         try {
-            JSONObject release = fetchJsonFollowRedirects(RELEASES_LATEST_URL);
+            JSONObject release = fetchLatestReleaseWithFallback();
             String tagName = release.optString("tag_name", "").trim();
             if (tagName.isEmpty()) {
                 updateState(STATE_IDLE, null);
@@ -534,6 +534,66 @@ public final class AppUpdateManager {
             }
         }
         return fallbackApk;
+    }
+
+    private static final String RELEASES_WEB_LATEST_URL =
+            "https://github.com/YESUBLunlock/antigravity-android/releases/latest";
+
+    private static JSONObject fetchLatestReleaseWithFallback() throws Exception {
+        try {
+            return fetchJsonFollowRedirects(RELEASES_LATEST_URL);
+        } catch (IllegalStateException e) {
+            String msg = e.getMessage() != null ? e.getMessage() : "";
+            if (!msg.contains("HTTP 403") && !msg.contains("HTTP 429")) {
+                throw e;
+            }
+            Log.w(TAG, "GitHub API rate-limited (" + msg + "), falling back to releases/latest redirect");
+            return fetchReleaseViaWebRedirect();
+        }
+    }
+
+    private static JSONObject fetchReleaseViaWebRedirect() throws Exception {
+        HttpURLConnection conn = (HttpURLConnection) new URL(RELEASES_WEB_LATEST_URL).openConnection();
+        conn.setInstanceFollowRedirects(false);
+        conn.setConnectTimeout(15_000);
+        conn.setReadTimeout(20_000);
+        conn.setRequestMethod("GET");
+        conn.setRequestProperty("User-Agent", USER_AGENT);
+        try {
+            int code = conn.getResponseCode();
+            if (code != 301 && code != 302 && code != 303 && code != 307 && code != 308) {
+                throw new IllegalStateException("GitHub web fallback HTTP " + code);
+            }
+            String loc = conn.getHeaderField("Location");
+            if (loc == null || !loc.contains("/releases/tag/")) {
+                throw new IllegalStateException("Unexpected release redirect: " + loc);
+            }
+            String tag = loc.substring(loc.lastIndexOf("/releases/tag/") + "/releases/tag/".length());
+            int q = tag.indexOf('?');
+            if (q >= 0) tag = tag.substring(0, q);
+            tag = tag.trim();
+            if (tag.isEmpty()) {
+                throw new IllegalStateException("Empty tag from release redirect");
+            }
+            String dlBase = "https://github.com/YESUBLunlock/antigravity-android/releases/download/" + tag + "/";
+            JSONArray assets = new JSONArray();
+            JSONObject std = new JSONObject();
+            std.put("name", "antigravity.apk");
+            std.put("browser_download_url", dlBase + "antigravity.apk");
+            std.put("size", -1L);
+            assets.put(std);
+            JSONObject bypass = new JSONObject();
+            bypass.put("name", "antigravity-region-bypass.apk");
+            bypass.put("browser_download_url", dlBase + "antigravity-region-bypass.apk");
+            bypass.put("size", -1L);
+            assets.put(bypass);
+            JSONObject out = new JSONObject();
+            out.put("tag_name", tag);
+            out.put("assets", assets);
+            return out;
+        } finally {
+            conn.disconnect();
+        }
     }
 
     private static JSONObject fetchJsonFollowRedirects(String urlStr) throws Exception {
