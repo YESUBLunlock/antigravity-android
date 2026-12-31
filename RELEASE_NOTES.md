@@ -118,3 +118,18 @@ Restored the Custom API & Permissions UI entries and optimized proxy latency, pr
   - **Claude (Anthropic):** Removed duplicate `thinking` block overwrite that dropped `budget_tokens` and caused 400 errors; cleanly sends `thinking: {type: "enabled", budget_tokens}` and strips `temperature`/`top_p` only when thinking is enabled.
   - **OpenAI & DeepSeek:** Sends `reasoning_effort` only to reasoning-capable models (preventing 400s on `gpt-4o` / `deepseek-chat`); strips incompatible sampling params for both OpenAI reasoning models (`o1`/`o3`/`o4`/`gpt-5*`) and DeepSeek Reasoner (`deepseek-reasoner`/`r1`).
   - **Gemini:** Injects `thinkingConfig` (`thinkingBudget` + `includeThoughts: true`) only on Gemini 2.5+/3+ thinking models so thought tokens stream immediately and older models don't reject the field.
+
+## v2.41.2-fix3 (versionCode 75)
+
+Optimized Custom API token usage, prompt caching, and control-plane latency.
+
+### What's Changed
+
+- **Anthropic Prompt Caching & Accurate Usage Accounting:**
+  - Automatically attaches `cache_control: {"type": "ephemeral"}` to large `system` prompts, the last `tool` definition, and the previous history turn in Anthropic requests, cutting repeated input token cost and prefill latency.
+  - Sums `cache_creation_input_tokens` and `cache_read_input_tokens` into `promptTokenCount` and reports `cachedContentTokenCount` for both Anthropic and OpenAI/DeepSeek responses.
+- **Accurate `:countTokens` Estimation:**
+  - Replaced raw `bodyBytes.length / 4` estimation with ASCII/CJK-aware token estimation so Chinese prompts no longer distort context-window compaction triggers.
+- **Eliminated Repeated Control-Plane Stalls & Added Latency Diagnostics:**
+  - Cached `/v1internal:fetchAvailableModels` responses for 5 minutes and added a local fallback when Google's control-plane endpoint is unreachable, preventing repeated 3.5s–8s timeout stalls.
+  - Enabled `setFixedLengthStreamingMode` across all LLM upstream handlers to avoid redundant memory buffering and logged `reqBytes`, `code`, and `headersMs` for quick latency diagnosis.
