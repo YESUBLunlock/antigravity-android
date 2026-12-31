@@ -1,5 +1,14 @@
 # Release Notes
 
+## v2.43.10-fix4 (versionCode 85)
+
+Fixed HTTP 409 routing errors when subagents run under same-model Custom API Orchestrator configurations, and improved browser-side workspace denial recovery for ChatGPT OAuth across both standard and region-bypass editions.
+
+### What's Changed
+
+- **Subagent & same-model Orchestrator routing fix:** Updated `CustomApiProxyServer` so paired Orchestrator requests where planner and executor resolve to the same authorized Custom API model route directly without failing on inherited subagent carrier enums, and added exact matching on nested `request.model` fields for wrapped requests while preserving strict HTTP 409 rejection for ambiguous or conflicting distinct-model pairs.
+- **ChatGPT OAuth browser-denial recovery & registration state:** Distinguished initial storage loading from active browser sign-in in `ChatGptOAuth`, exposed unverified-registration state (`incompleteRegistration`) without leaking credentials, and added an explicit browser-denial cancel action in Settings -> Models -> Custom API with localized guidance (en / zh-CN / zh-TW) to stop waiting, prevent retry loops, and guide workspace/account switching.
+
 ## v2.43.10-fix3 (versionCode 84)
 
 Fixed Custom API model labels reverting to native Gemini/Neon after sending the first message in a new conversation, and added isolated account/workspace switching with explicit `3p_login_workspace_scope_denied` handling for ChatGPT OAuth across both standard and region-bypass editions.

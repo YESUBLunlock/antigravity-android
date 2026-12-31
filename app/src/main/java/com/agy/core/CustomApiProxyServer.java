@@ -279,9 +279,17 @@ public final class CustomApiProxyServer {
         boolean isOrchestrator = route.nativeExecutor || !route.executor.isEmpty();
         boolean execute = false;
         if (isOrchestrator) {
-            int phase = requestPhase(route, requestedModel, outerReq, geminiReq);
+            // A child agent may inherit the route but use a different carrier enum.
+            // Only skip phase selection when both authorized destinations are identical.
+            String configured = provider.optString("executorModel", "").trim();
+            boolean sameTarget = !route.nativeExecutor && !route.plannerId.isEmpty()
+                    && !route.model.isEmpty() && route.model.equals(route.executor)
+                    && "custom".equals(provider.optString("executorSource", "custom"))
+                    && (configured.isEmpty() || configured.equals(route.model))
+                    && CustomApiPrefs.providerAllowsModel(appContext, route.providerId, route.model);
+            int phase = sameTarget ? 0 : requestPhase(route, requestedModel, outerReq, geminiReq);
             if (phase < 0) {
-                sendJsonError(out, 409, "Cannot identify the Orchestrator model. Refresh and reselect both models.");
+                sendJsonError(out, 409, "Cannot distinguish planner and executor for this request. Check the model pair or use the same Custom API model for both.");
                 return;
             }
             execute = phase == 1;
@@ -543,6 +551,12 @@ public final class CustomApiProxyServer {
         String model = requested.startsWith("models/") ? requested.substring(7) : requested;
         boolean plan = matchesSlot(model, route.plannerId, route.plannerKey, route.plannerValue);
         boolean exec = matchesSlot(model, route.executorId, route.executorKey, route.executorValue);
+        if (inner != outer && !inner.isNull("model")) {
+            String nested = inner.optString("model", "");
+            if (nested.startsWith("models/")) nested = nested.substring(7);
+            plan |= matchesSlot(nested, route.plannerId, route.plannerKey, route.plannerValue);
+            exec |= matchesSlot(nested, route.executorId, route.executorKey, route.executorValue);
+        }
         for (JSONObject envelope : new JSONObject[]{outer, inner}) {
             String type = envelope.optString("requestType", envelope.optString("request_type", "")).toLowerCase(Locale.US);
             plan |= type.equals("planner") || type.equals("orchestrator_planner");

@@ -43,7 +43,7 @@ public final class ChatGptOAuth {
     private static final Object UI = new Object();
     private static final Object STORE = new Object();
     private static Attempt attempt;
-    private static boolean loading, loggingOut, blocked, canSwitch;
+    private static boolean loading, loggingOut, blocked, canSwitch, incompleteRegistration;
     private static final String WORKSPACE_DENIED = "3p_login_workspace_scope_denied";
     private static String snapshot, error;
 
@@ -52,7 +52,9 @@ public final class ChatGptOAuth {
     private static String result(String state, String email, String message) {
         try {
             return new JSONObject().put("state", state).put("email", email).put("error", message)
-                    .put("hasRegistration", canSwitch).toString();
+                    .put("hasRegistration", canSwitch).put("incompleteRegistration", incompleteRegistration)
+                    .put("operation", "pending".equals(state) ? (attempt == null ? "loading" : "login") : null)
+                    .toString();
         } catch (Exception e) { return "{\"state\":\"error\"}"; }
     }
 
@@ -102,6 +104,7 @@ public final class ChatGptOAuth {
     private static void publish(JSONObject account) {
         synchronized (UI) {
             canSwitch = account.has("client_id") && !account.has("session");
+            incompleteRegistration = canSwitch && !account.has("sub");
             snapshot = account.has("session") ? result("signed_in", account.optString("email", null), null)
                     : result("signed_out", null, null);
         }

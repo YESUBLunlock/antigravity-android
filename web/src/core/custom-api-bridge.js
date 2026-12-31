@@ -351,11 +351,12 @@ function addChatGptAccount(sec, body, fetchBtn) {
   var switchAccount = makeBtn(customApiT('Use another account or workspace', '使用其他账号或工作区', '使用其他帳號或工作區'), false, 'agy-chatgpt-switch');
   var help = document.createElement('span');
   help.className = 'text-sm text-muted-foreground';
-  field.row.append(info, status, action, switchAccount, help, usage);
+  var browserDenied = makeBtn(customApiT('Workspace access denied in the browser?', '浏览器提示工作区拒绝？', '瀏覽器提示工作區拒絕？'), false, 'agy-chatgpt-browser-denied');
+  field.row.append(info, status, action, switchAccount, browserDenied, help, usage);
   body.appendChild(field.row);
 
   var timer, nextOp;
-  function update(op) {
+  function update(op, reportedDenial) {
     clearTimeout(timer);
     if (!field.row.isConnected) return;
     if (op === 'logout') cancelProviderFetch(true);
@@ -365,21 +366,35 @@ function addChatGptAccount(sec, body, fetchBtn) {
     var signedIn = state === 'signed_in';
     var pending = state === 'pending';
     var signingOut = pending && result.operation === 'logout';
-    action.disabled = signingOut;
-    switchAccount.hidden = !(result && result.hasRegistration && (state === 'signed_out' || state === 'error'));
+    var loading = pending && result.operation === 'loading';
+    var waiting = pending && !loading && !signingOut;
+    action.disabled = signingOut || loading;
+    var canSwitch = result && result.hasRegistration && (state === 'signed_out' || state === 'error');
+    switchAccount.hidden = !canSwitch;
     switchAccount.style.display = switchAccount.hidden ? 'none' : '';
-    var denied = state === 'error' && result.error === '3p_login_workspace_scope_denied';
-    help.hidden = !denied && !(pending && !signingOut);
-    help.style.display = help.hidden ? 'none' : '';
-    if (!help.hidden) {
-      help.textContent = (denied ? '' : customApiT(
-        'If the browser shows 3p_login_workspace_scope_denied, return here and cancel sign-in. ',
-        '若浏览器显示 3p_login_workspace_scope_denied，请返回这里取消登录。',
-        '若瀏覽器顯示 3p_login_workspace_scope_denied，請返回這裡取消登入。')) + customApiT(
-        'Choose a workspace that allows ChatGPT plan sharing, or contact your admin or OpenAI Support with the request ID.',
-        '请选择允许共享 ChatGPT 套餐的工作区，或携带请求 ID 联系管理员或 OpenAI 支持。',
-        '請選擇允許共享 ChatGPT 方案的工作區，或攜帶請求 ID 聯絡管理員或 OpenAI 支援。');
+    browserDenied.hidden = !waiting;
+    browserDenied.style.display = waiting ? '' : 'none';
+    var denied = (reportedDenial && state === 'signed_out') ||
+      (state === 'error' && result.error === '3p_login_workspace_scope_denied');
+    var hint = '';
+    if (denied) {
+      hint = customApiT(
+        'This app is restricted to workspace members. Use a member account or contact the app owner or OpenAI Support with the browser request ID.',
+        '此应用仅限所属工作区成员使用。请使用成员账号，或携带浏览器中的请求 ID 联系应用所有者或 OpenAI 支持。',
+        '此應用程式僅限所屬工作區成員使用。請使用成員帳號，或提供瀏覽器中的請求 ID 給應用程式擁有者或 OpenAI 支援。');
+      if (!canSwitch) hint += customApiT(' This was a new sign-in. The app cannot grant access.',
+        '本次为新授权，应用无法授予工作区权限。', '本次為新授權，應用程式無法授予工作區權限。');
     }
+    if (canSwitch) {
+      if (result.incompleteRegistration) hint += customApiT(' Previous registration was not verified.',
+        '上次注册未完成身份验证。', '上次註冊未完成身分驗證。');
+      hint += customApiT(' Continue reuses the registered workspace. For a different one, choose “Use another account or workspace”.',
+        '“继续”沿用原工作区。要重新选择，请点“使用其他账号或工作区”。',
+        '「繼續」沿用原工作區。要重新選擇，請點「使用其他帳號或工作區」。');
+    }
+    if (help.textContent !== hint) help.textContent = hint;
+    help.hidden = !hint;
+    help.style.display = hint ? '' : 'none';
     if (op === 'logout') window.dispatchEvent(new Event('agy-custom-models'));
     nextOp = signedIn ? 'logout' : pending ? 'cancel' : 'login';
     fetchBtn.disabled = !signedIn;
@@ -388,6 +403,7 @@ function addChatGptAccount(sec, body, fetchBtn) {
       : pending ? customApiT('Waiting for browser sign-in…', '等待在浏览器中完成登录…', '等待在瀏覽器中完成登入…')
       : state === 'signed_out' ? customApiT('Signed out', '未登录', '未登入')
       : customApiT('ChatGPT sign-in failed. Try again.', 'ChatGPT 登录失败，请重试。', 'ChatGPT 登入失敗，請重試。');
+    if (loading) message = customApiT('Checking account…', '正在检查账号…', '正在檢查帳號…');
     if (signingOut) message = customApiT('Signing out…', '正在退出登录…', '正在登出…');
     if (state === 'error' && result.error) {
       message = result.error.indexOf('Signed out locally') === 0
@@ -400,7 +416,7 @@ function addChatGptAccount(sec, body, fetchBtn) {
     var label = signedIn ? customApiT('Sign out', '退出登录', '登出')
       : pending ? customApiT('Cancel sign-in', '取消登录', '取消登入')
       : customApiT('Continue with ChatGPT', '使用 ChatGPT 继续', '使用 ChatGPT 繼續');
-    if (signingOut) label = message;
+    if (signingOut || loading) label = message;
     if (action.textContent !== label) action.textContent = label;
     action.toggleAttribute('data-oai-siwc-button', nextOp === 'login');
     action.style.cssText = nextOp === 'login' ? 'background:#000;color:#fff;min-height:40px' : '';
@@ -414,6 +430,7 @@ function addChatGptAccount(sec, body, fetchBtn) {
       } catch (_) {}
     }
   }
+  browserDenied.addEventListener('click', function() { if (!browserDenied.hidden) update('cancel', true); });
   switchAccount.addEventListener('click', function() { if (!switchAccount.hidden) update('login_new'); });
   action.addEventListener('click', function() { update(nextOp); });
   update('status');
