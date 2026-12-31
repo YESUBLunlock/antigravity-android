@@ -1,12 +1,73 @@
 # Release Notes
 
+## v2.41.2-fix4 (versionCode 76)
+
+Fixed Prefix Prompt Caching invalidation ("cache billed as fresh input") and added full multi-model thinking-effort compatibility.
+
+### What's Changed
+
+- **Fixed Prompt Cache Miss / "Cache Treated as Input":**
+  - Replaced random `UUID.randomUUID()` tool call IDs across OpenAI Chat, OpenAI Responses, and Anthropic builders with deterministic SHA-256 IDs (`deterministicCallId`) plus FIFO queue matching so multi-turn history prefixes stay byte-identical across turns and actually hit upstream Prefix Caching.
+  - Sorted JSON keys in tool schemas (`normalizeSchemaTypes`) and tool call/result payloads (`canonicalJson*`) to prevent Go map serialization drift from invalidating caches.
+  - Removed misplaced `cache_control` from `buildOpenAiChatRequest`; merged consecutive same-role messages in `buildAnthropicRequest`; added `anthropic-beta: prompt-caching-2024-07-31` for relay compatibility; prevented empty-block `cache_control` 400s and double-counting `cache_read_input_tokens` in usage reporting.
+  - Stripped Google-internal `cachedContent` handles when forwarding Gemini requests to third-party relays.
+- **Full Thinking Effort Compatibility (Auto / Off / Minimal / Low / Medium / High / XHigh):**
+  - In `Auto` mode, reads native `generationConfig.thinkingConfig` (`thinkingLevel` / `thinkingBudget` / `includeThoughts`) and model name suffixes instead of silently dropping them.
+  - Gemini 3 uses `thinkingLevel` (`MINIMAL`/`LOW`/`MEDIUM`/`HIGH`, Pro minimum `LOW`) and removes conflicting `thinkingBudget`; Gemini 2.5 uses numeric `thinkingBudget` (`2.5-pro` minimum `128`) and removes conflicting `thinkingLevel`; older Gemini models strip `thinkingConfig`.
+  - Claude Extended Thinking (`thinking.budget_tokens`) only sent to Claude 3.7+/4+ models (never Claude 3.5), clamped to `[1024, 32768]` with `max_tokens` auto-adjusted.
+  - OpenAI / DeepSeek / Grok / Qwen: maps effort safely per model (`o1`/`o3`/`o4` to `low`/`medium`/`high`, `gpt-5*` supports `minimal`, `grok-3-mini` to `low`/`high`), omits `reasoning_effort` on `deepseek-reasoner`/`r1` and non-reasoning models to avoid 400 errors.
+
+## v2.41.2-fix3 (versionCode 75)
+
+Optimized Custom API token usage, prompt caching, and control-plane latency.
+
+### What's Changed
+
+- **Anthropic Prompt Caching & Accurate Usage Accounting:**
+  - Automatically attaches `cache_control: {"type": "ephemeral"}` to large `system` prompts, the last `tool` definition, and the previous history turn in Anthropic requests, cutting repeated input token cost and prefill latency.
+  - Sums `cache_creation_input_tokens` and `cache_read_input_tokens` into `promptTokenCount` and reports `cachedContentTokenCount` for both Anthropic and OpenAI/DeepSeek responses.
+- **Accurate `:countTokens` Estimation:**
+  - Replaced raw `bodyBytes.length / 4` estimation with ASCII/CJK-aware token estimation so Chinese prompts no longer distort context-window compaction triggers.
+- **Eliminated Repeated Control-Plane Stalls & Added Latency Diagnostics:**
+  - Cached `/v1internal:fetchAvailableModels` responses for 5 minutes and added a local fallback when Google's control-plane endpoint is unreachable, preventing repeated 3.5s–8s timeout stalls.
+  - Enabled `setFixedLengthStreamingMode` across all LLM upstream handlers to avoid redundant memory buffering and logged `reqBytes`, `code`, and `headersMs` for quick latency diagnosis.
+
+## v2.41.2-fix2 (versionCode 74)
+
+Fused Custom API configuration into **Settings → Models**, further improved TTFT, and fixed Orchestrator Planner/Executor routing.
+
+## v2.41.2-fix1 (versionCode 73)
+
+Restored the Custom API & Permissions UI entries and optimized proxy latency, protocol formatting, and thinking depth handling for DeepSeek, GPT, Claude, and Gemini relays.
+
+### What's Changed
+
+- **Restored Custom API & Permissions UI:** Re-added `src/core/custom-api-bridge.js` and `src/core/permissions-bridge.js` to `web/src.manifest` so Settings and the fused model picker show Custom API configuration, model list, thinking depth pills, and orchestrator routing.
+- **Faster Time-To-First-Token (TTFT):**
+  - Disabled upstream gzip buffering (`Accept-Encoding: identity`) and added `X-Accel-Buffering: no` on SSE streams so relays/CDNs flush the first token immediately instead of buffering 4–16 KB.
+  - Enabled HTTP Keep-Alive connection reuse (closing streams cleanly instead of tearing down TCP+TLS sockets via `conn.disconnect()` on normal responses).
+  - Enabled `TCP_NODELAY` on local loopback sockets and shrunk SSE reader buffer to 1 KB.
+  - Reduced control-plane fallback timeout to 5s connect / 10s read so unreachable Google endpoints fail fast.
+- **Protocol & Thinking Depth Compatibility (DeepSeek / GPT / Claude / Gemini):**
+  - **Claude (Anthropic):** Removed duplicate `thinking` block overwrite that dropped `budget_tokens` and caused 400 errors; cleanly sends `thinking: {type: "enabled", budget_tokens}` and strips `temperature`/`top_p` only when thinking is enabled.
+  - **OpenAI & DeepSeek:** Sends `reasoning_effort` only to reasoning-capable models (preventing 400s on `gpt-4o` / `deepseek-chat`); strips incompatible sampling params for both OpenAI reasoning models (`o1`/`o3`/`o4`/`gpt-5*`) and DeepSeek Reasoner (`deepseek-reasoner`/`r1`).
+  - **Gemini:** Injects `thinkingConfig` (`thinkingBudget` + `includeThoughts: true`) only on Gemini 2.5+/3+ thinking models so thought tokens stream immediately and older models don't reject the field.
+
 ## v2.41.2 (versionCode 72)
 
-Upgraded **Custom API / Relay** model selection, thinking effort, orchestrator routing, and protocol handling:
-- **Native Model Picker Fusion:** Custom API models now blend directly into the native Model Picker with matching icons, checkmarks, and refresh integration.
-- **Thinking Effort Control:** Added per-model Thinking Effort (`Off` / `Low` / `Medium` / `High`) directly inside the Model Picker and forwarded across OpenAI Responses (`reasoning.effort`), OpenAI Chat (`reasoning_effort`), Anthropic (`thinking.budget_tokens`), and Gemini (`thinkingConfig.thinkingBudget`).
-- **Custom Orchestrator (2-Choice Mode):** Added a native Orchestrator selector in the Model Picker supporting strictly two modes: either another model from your **Custom API** or an official **Subscription** model (passed directly to Google Cloud Code).
-- **Fixed Endpoint Protocol Routing:** Stopped generic relays from getting stuck on `/v1/chat/completions`—explicit protocol selection now strips conflicting URL suffixes cleanly, and Auto-Detect infers Anthropic (`/v1/messages`), Gemini (`/v1beta`), OpenAI Responses (`/v1/responses`), or Chat Completions (`/v1/chat/completions`) from both URL and model name.
+Aligned with upstream [Yhoanes/antigravity-android](https://github.com/Yhoanes/antigravity-android) v2.41.2 and upgraded Custom API / Relay model selection, thinking effort, orchestrator routing, and protocol handling.
+
+### What's Changed
+
+- **Upstream Alignment (v2.41.2):**
+  - Port 45157 orphan-core reaper and atomic runtime verification (`CoreProcessSupervisor`, `CoreInstaller` RUNTIME_LOCK), plus splash retry with forced runtime re-extract on integrity failures.
+  - Background agent completion notifications (`NotificationBridge` + web `notification-bridge.js`).
+  - Touch/tablet Executor & Planner model submenu rework (upstream `touch_model_menu`).
+  - Web UI restored to the upstream original (`index.html`, `main.js`, i18n dictionaries).
+- **Custom API / Relay Upgrades:**
+  - Native Model Picker fusion with thinking effort control and Custom Orchestrator routing.
+  - Reasoning-style OpenAI models (`o1` / `o3` / `o4` / `gpt-5*`) strip sampling params and use `max_completion_tokens`.
+  - Fixed endpoint protocol routing across OpenAI Chat, OpenAI Responses, Anthropic Messages, and Gemini Native.
 
 ## v2.41.1-fix10 (versionCode 71)
 
@@ -73,80 +134,3 @@ Android ARM64 port based on official Google Antigravity 2.41.1.
 ### Attribution & Disclaimer
 
 Combines work from [werdio325-png/antigravity-android](https://github.com/werdio325-png/antigravity-android) (Apache-2.0) and [Yhoanes/antigravity-android](https://github.com/Yhoanes/antigravity-android) (Non-Commercial & Mandatory Attribution / Apache-2.0), using official Linux ARM64 core binaries from [Google Antigravity](https://antigravity.google) (2.41.1). See [LICENSE](LICENSE) and [NOTICE](NOTICE). Unofficial build for personal, educational, and non-commercial use only; provided as-is without warranty.
-
-## v2.41.2 (versionCode 72)
-
-Aligned with upstream [Yhoanes/antigravity-android](https://github.com/Yhoanes/antigravity-android) v2.41.2 and fixed client-side request handling.
-
-### What's Changed
-
-- **Upstream Alignment (v2.41.2):**
-  - Port 45157 orphan-core reaper and atomic runtime verification (`CoreProcessSupervisor`, `CoreInstaller` RUNTIME_LOCK), plus splash retry with forced runtime re-extract on integrity failures.
-  - Background agent completion notifications (`NotificationBridge` + web `notification-bridge.js`).
-  - Touch/tablet Executor & Planner model submenu rework (upstream `touch_model_menu`).
-  - Web UI restored to the upstream original (`index.html`, `main.js`, i18n dictionaries).
-- **Custom API Proxy Fixes:**
-  - Reasoning-style OpenAI models (`o1` / `o3` / `o4` / `gpt-5*`) no longer receive `temperature` / `top_p` / `stop` / `max_tokens`; they get `max_completion_tokens` instead, so requests don't fail with 400s and stall the orchestrator.
-  - Anthropic requests now follow redirects and mirror the client's explicit thinking preference without forcing a thinking block on relays that reject it.
-  - Upstream error bodies are surfaced verbatim in 4xx/5xx responses so relay-side failures are visible instead of looking like silent hangs.
-
-### Downloads
-
-| File | Description |
-| :--- | :--- |
-| `antigravity.apk` | Standard build with original Google account and region checks (`com.agy`, port 45157) |
-| `antigravity-region-bypass.apk` | Region bypass build with account eligibility and voice gate patches (`com.agy`, port 45157) |
-| `SHA256SUMS.txt` | SHA-256 checksums for both APK files |
-
-### Attribution & Disclaimer
-
-Combines work from [werdio325-png/antigravity-android](https://github.com/werdio325-png/antigravity-android) (Apache-2.0) and [Yhoanes/antigravity-android](https://github.com/Yhoanes/antigravity-android) (Non-Commercial & Mandatory Attribution / Apache-2.0), using official Linux ARM64 core binaries from [Google Antigravity](https://antigravity.google) (core 2.41.1, `go1.28-20261207-RC00`). See [LICENSE](LICENSE) and [NOTICE](NOTICE). Unofficial build for personal, educational, and non-commercial use only; provided as-is without warranty.
-
-## v2.41.2-fix1 (versionCode 73)
-
-Restored the Custom API & Permissions UI entries and optimized proxy latency, protocol formatting, and thinking depth handling for DeepSeek, GPT, Claude, and Gemini relays.
-
-### What's Changed
-
-- **Restored Custom API & Permissions UI:** Re-added `src/core/custom-api-bridge.js` and `src/core/permissions-bridge.js` to `web/src.manifest` so Settings and the fused model picker show Custom API configuration, model list, thinking depth pills, and orchestrator routing.
-- **Faster Time-To-First-Token (TTFT):**
-  - Disabled upstream gzip buffering (`Accept-Encoding: identity`) and added `X-Accel-Buffering: no` on SSE streams so relays/CDNs flush the first token immediately instead of buffering 4–16 KB.
-  - Enabled HTTP Keep-Alive connection reuse (closing streams cleanly instead of tearing down TCP+TLS sockets via `conn.disconnect()` on normal responses).
-  - Enabled `TCP_NODELAY` on local loopback sockets and shrunk SSE reader buffer to 1 KB.
-  - Reduced control-plane fallback timeout to 5s connect / 10s read so unreachable Google endpoints fail fast.
-- **Protocol & Thinking Depth Compatibility (DeepSeek / GPT / Claude / Gemini):**
-  - **Claude (Anthropic):** Removed duplicate `thinking` block overwrite that dropped `budget_tokens` and caused 400 errors; cleanly sends `thinking: {type: "enabled", budget_tokens}` and strips `temperature`/`top_p` only when thinking is enabled.
-  - **OpenAI & DeepSeek:** Sends `reasoning_effort` only to reasoning-capable models (preventing 400s on `gpt-4o` / `deepseek-chat`); strips incompatible sampling params for both OpenAI reasoning models (`o1`/`o3`/`o4`/`gpt-5*`) and DeepSeek Reasoner (`deepseek-reasoner`/`r1`).
-  - **Gemini:** Injects `thinkingConfig` (`thinkingBudget` + `includeThoughts: true`) only on Gemini 2.5+/3+ thinking models so thought tokens stream immediately and older models don't reject the field.
-
-## v2.41.2-fix3 (versionCode 75)
-
-Optimized Custom API token usage, prompt caching, and control-plane latency.
-
-### What's Changed
-
-- **Anthropic Prompt Caching & Accurate Usage Accounting:**
-  - Automatically attaches `cache_control: {"type": "ephemeral"}` to large `system` prompts, the last `tool` definition, and the previous history turn in Anthropic requests, cutting repeated input token cost and prefill latency.
-  - Sums `cache_creation_input_tokens` and `cache_read_input_tokens` into `promptTokenCount` and reports `cachedContentTokenCount` for both Anthropic and OpenAI/DeepSeek responses.
-- **Accurate `:countTokens` Estimation:**
-  - Replaced raw `bodyBytes.length / 4` estimation with ASCII/CJK-aware token estimation so Chinese prompts no longer distort context-window compaction triggers.
-- **Eliminated Repeated Control-Plane Stalls & Added Latency Diagnostics:**
-  - Cached `/v1internal:fetchAvailableModels` responses for 5 minutes and added a local fallback when Google's control-plane endpoint is unreachable, preventing repeated 3.5s–8s timeout stalls.
-  - Enabled `setFixedLengthStreamingMode` across all LLM upstream handlers to avoid redundant memory buffering and logged `reqBytes`, `code`, and `headersMs` for quick latency diagnosis.
-
-## v2.41.2-fix4 (versionCode 76)
-
-Fixed Prefix Prompt Caching invalidation ("cache billed as fresh input") and added full multi-model thinking-effort compatibility.
-
-### What's Changed
-
-- **Fixed Prompt Cache Miss / "Cache Treated as Input":**
-  - Replaced random `UUID.randomUUID()` tool call IDs across OpenAI Chat, OpenAI Responses, and Anthropic builders with deterministic SHA-256 IDs (`deterministicCallId`) plus FIFO queue matching so multi-turn history prefixes stay byte-identical across turns and actually hit upstream Prefix Caching.
-  - Sorted JSON keys in tool schemas (`normalizeSchemaTypes`) and tool call/result payloads (`canonicalJson*`) to prevent Go map serialization drift from invalidating caches.
-  - Removed misplaced `cache_control` from `buildOpenAiChatRequest`; merged consecutive same-role messages in `buildAnthropicRequest`; added `anthropic-beta: prompt-caching-2024-07-31` for relay compatibility; prevented empty-block `cache_control` 400s and double-counting `cache_read_input_tokens` in usage reporting.
-  - Stripped Google-internal `cachedContent` handles when forwarding Gemini requests to third-party relays.
-- **Full Thinking Effort Compatibility (Auto / Off / Minimal / Low / Medium / High / XHigh):**
-  - In `Auto` mode, reads native `generationConfig.thinkingConfig` (`thinkingLevel` / `thinkingBudget` / `includeThoughts`) and model name suffixes instead of silently dropping them.
-  - Gemini 3 uses `thinkingLevel` (`MINIMAL`/`LOW`/`MEDIUM`/`HIGH`, Pro minimum `LOW`) and removes conflicting `thinkingBudget`; Gemini 2.5 uses numeric `thinkingBudget` (`2.5-pro` minimum `128`) and removes conflicting `thinkingLevel`; older Gemini models strip `thinkingConfig`.
-  - Claude Extended Thinking (`thinking.budget_tokens`) only sent to Claude 3.7+/4+ models (never Claude 3.5), clamped to `[1024, 32768]` with `max_tokens` auto-adjusted.
-  - OpenAI / DeepSeek / Grok / Qwen: maps effort safely per model (`o1`/`o3`/`o4` to `low`/`medium`/`high`, `gpt-5*` supports `minimal`, `grok-3-mini` to `low`/`high`), omits `reasoning_effort` on `deepseek-reasoner`/`r1` and non-reasoning models to avoid 400 errors.

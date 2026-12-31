@@ -78,6 +78,42 @@ jobs:
             dist/antigravity-region-bypass.apk
             dist/SHA256SUMS.txt
 
+      - name: Extract Release Notes
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        env:
+          RELEASE_TAG: ${{ github.event.inputs.tag_name || github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import os, re, pathlib, textwrap
+          tag = os.environ["RELEASE_TAG"].strip()
+          text = pathlib.Path("RELEASE_NOTES.md").read_text(encoding="utf-8")
+          sections = re.split(r"(?m)^(?=## )", text)
+          chosen = ""
+          for sec in sections:
+              if sec.startswith(f"## {tag} ") or sec.startswith(f"## {tag}\n"):
+                  chosen = sec.strip()
+                  break
+          if not chosen:
+              for sec in sections:
+                  if sec.startswith("## "):
+                      chosen = sec.strip()
+                      break
+          lines = chosen.splitlines()
+          if lines and lines[0].startswith("## "):
+              chosen = "\n".join(lines[1:]).strip()
+          table = textwrap.dedent("""
+          ### Downloads
+
+          | File | Description |
+          | :--- | :--- |
+          | `antigravity.apk` | Standard build (`com.agy`) |
+          | `antigravity-region-bypass.apk` | Region bypass build (`com.agy`) |
+          | `SHA256SUMS.txt` | SHA-256 checksums |
+          """).strip()
+          body = f"{chosen}\n\n{table}\n" if chosen else f"{table}\n"
+          pathlib.Path("dist/RELEASE_BODY.md").write_text(body, encoding="utf-8")
+          PY
+
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v3
@@ -91,11 +127,4 @@ jobs:
             dist/antigravity.apk
             dist/antigravity-region-bypass.apk
             dist/SHA256SUMS.txt
-          body: |
-            Fixed the `--region-bypass` edition (`antigravity-region-bypass.apk`) on core `2.41.1`: removed the unscoped `SIG_CLI` regex that corrupted gRPC `buffer.(*Unbounded).Load` and `DocumentCacheState`, and replaced it with a Go `pclntab`-scoped `authclient.checkFreeTierEligibility` bypass alongside `PersonalAuthValidator.Validate` and voice gate patches.
-
-            | File | Description |
-            | :--- | :--- |
-            | `antigravity.apk` | Standard build (`com.agy`) |
-            | `antigravity-region-bypass.apk` | Region bypass build (`com.agy`) |
-            | `SHA256SUMS.txt` | SHA-256 checksums |
+          body_path: dist/RELEASE_BODY.md
