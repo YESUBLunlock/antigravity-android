@@ -272,10 +272,9 @@ public final class CustomApiPrefs {
         if (m.contains("gemini")) {
             return PROTOCOL_GEMINI;
         }
-        if (m.startsWith("gpt-5") || m.startsWith("o1") || m.startsWith("o3")
-                || m.startsWith("o4") || m.contains("codex")) {
-            return PROTOCOL_OPENAI_RESPONSES;
-        }
+        // Keep generic OpenAI-family models (including gpt-5/gpt-6/o1/o3/o4/codex)
+        // on /v1/chat/completions in Auto mode because many third-party relays stall
+        // or time out on /v1/responses with tools. Users can still pick Responses explicitly.
         return PROTOCOL_OPENAI;
     }
 

@@ -1,5 +1,23 @@
 # Release Notes
 
+## v2.41.2-fix5 (versionCode 77)
+
+Fixed missing tool results (74-step blind loops & Claude 400s), stale Keep-Alive `Proxy error (OpenAI): null` 502s, `gpt-6*` model compatibility, and Auto-mode `/v1/responses` timeouts.
+
+### What's Changed
+
+- **Fixed Lost Tool Outputs on Gemini 4 / Antigravity CCPA (`role: "model"` `functionResponse`):**
+  - Antigravity 2.41.1 (`ccpa.buildRequest`) emits `functionResponse` parts inside `role: "model"` content blocks when a Gemini 4 model is selected in the UI.
+  - `buildOpenAiChatRequest` previously ignored `functionResponse` inside `role: "model"` and inserted an empty `assistant` message instead, making models completely blind to `run_command` / `write_file` / `read_file` outputs and causing infinite loops; `buildAnthropicRequest` placed `tool_result` inside `role: "assistant"` causing 400 errors.
+  - Both builders now extract `functionResponse` regardless of incoming `role` (emitting standard OpenAI `role: "tool"` and Anthropic `role: "user"` `tool_result`), and also decode `functionResponse.parts` and `text/*` `inlineData` payloads.
+- **Fixed `HTTP 502: Proxy error (OpenAI): null` & Transient Overload Errors:**
+  - Added `postWithRetry` across all four LLM handlers: automatically retries once on a fresh `Connection: close` socket when Android `HttpURLConnection` hits a dead pooled Keep-Alive connection (`EOFException`), and performs one fast 1.5s retry on transient `502`/`503`/`504` responses before streaming starts.
+  - Added `headersWritten` guard so mid-stream errors never inject a second HTTP header into an active SSE stream, and formatted all exceptions with class names instead of `null`.
+- **Fixed `gpt-6*` Recognition & Prevented 30s `/v1/responses` Stalls:**
+  - Added `gpt-6*` / `gpt-7*` / `astra` / `sol` to OpenAI reasoning model detection (stripping unsupported sampling params and using `max_completion_tokens`).
+  - Kept OpenAI-family models on `/v1/chat/completions` in `Auto` protocol mode unless the Base URL explicitly points to `/responses` (avoiding 30s timeouts on relays whose `/v1/responses` tool support hangs).
+  - Ignored stale internal placeholder names (`gemini-4-*`) in Orchestrator overrides when routing to third-party relays.
+
 ## v2.41.2-fix4 (versionCode 76)
 
 Fixed Prefix Prompt Caching invalidation ("cache billed as fresh input") and added full multi-model thinking-effort compatibility.
