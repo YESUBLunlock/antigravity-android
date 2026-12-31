@@ -27,6 +27,30 @@ public final class EnvInstallScheduler {
             @Override
             public void run() {
                 try {
+                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+                } catch (Throwable ignored) {
+                }
+                try {
+                    if (EnvInstaller.isUpToDate(rm.appContext())) {
+                        Log.i(TAG, "env toolchain already up to date; skipping background pass");
+                        return;
+                    }
+                    // Let language_server boot and the UI render first frame before saturating
+                    // CPU and flash IOPS with the ~90 MB Bionic toolchain extraction.
+                    long deadline = System.currentTimeMillis() + 8000L;
+                    while (System.currentTimeMillis() < deadline) {
+                        boolean serverUp = com.agy.core.CoreRuntimeState.serverUrl != null;
+                        boolean uiSettled = com.agy.core.CoreRuntimeState.uiReady
+                                || com.agy.host.HostModePrefs.isCompanionHostMode(rm.appContext());
+                        if (serverUp && uiSettled) {
+                            break;
+                        }
+                        try {
+                            Thread.sleep(150L);
+                        } catch (InterruptedException ie) {
+                            break;
+                        }
+                    }
                     boolean fresh = EnvInstaller.install(rm.appContext());
                     // The core is glibc and must not inherit bionic's LD_* vars,
                     // so give it #!/system/bin/sh bridges in runtime/bin that set
@@ -50,6 +74,7 @@ public final class EnvInstallScheduler {
                 }
             }
         }, "EnvInstallThread");
+        thread.setPriority(Thread.MIN_PRIORITY);
         thread.setDaemon(true);
         thread.start();
     }

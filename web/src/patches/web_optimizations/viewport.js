@@ -4,14 +4,17 @@
  */
 function installViewport(global, doc) {
   try {
-    if (global.visualViewport) {
-      global.visualViewport.addEventListener('resize', function () {
-        var vv = global.visualViewport;
-        if (vv && vv.height && doc.documentElement) {
-          doc.documentElement.style.setProperty(
-            '--agy-vvh', Math.round(vv.height) + 'px');
-        }
-      }, { passive: true });
+    function syncViewportHeight() {
+      var vv = global.visualViewport;
+      var h = (vv && vv.height) ? vv.height : (global.innerHeight || 0);
+      if (h > 0 && doc.documentElement) {
+        doc.documentElement.style.setProperty('--agy-vvh', Math.round(h) + 'px');
+      }
     }
+    syncViewportHeight();
+    if (global.visualViewport) {
+      global.visualViewport.addEventListener('resize', syncViewportHeight, { passive: true });
+    }
+    global.addEventListener('resize', syncViewportHeight, { passive: true });
   } catch (e) {}
 }

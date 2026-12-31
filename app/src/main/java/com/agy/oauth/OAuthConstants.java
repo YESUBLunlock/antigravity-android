@@ -25,10 +25,13 @@ public final class OAuthConstants {
     /**
      * Where the standalone core persists the OAuth token. HOME is the app's
      * getFilesDir(), so the file is
-     * {@code <filesDir>/.gemini/jetski-standalone-oauth-token}.
+     * {@code <filesDir>/.gemini/jetski-standalone-oauth-token} (legacy) or
+     * {@code <filesDir>/.gemini/jetski-standalone-oauth-token-unified} (v2.43+).
      */
     public static final String TOKEN_DIR = ".gemini";
     public static final String TOKEN_NAME = "jetski-standalone-oauth-token";
+    public static final String TOKEN_UNIFIED_NAME = "jetski-standalone-oauth-token-unified";
+    public static final String TOKEN_UNIFIED_SESSION_NAME = "jetski-standalone-oauth-token-unified-session";
 
     private OAuthConstants() {
     }

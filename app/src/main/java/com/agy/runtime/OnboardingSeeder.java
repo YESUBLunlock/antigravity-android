@@ -3,9 +3,11 @@ package com.agy.runtime;
 import android.content.Context;
 import android.util.Log;
 
+import com.agy.oauth.OAuthTokenStore;
 import com.agy.util.AtomicFileWriter;
 import com.agy.util.FileModeUtil;
 import com.agy.util.IoUtil;
+import com.agy.util.Sha256;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -13,15 +15,57 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.UUID;
 
 /**
  * Materializes a fully-onboarded state before the core starts, so the Welcome
  * wizard is skipped. Idempotent and non-destructive: only writes when the
- * target is absent (or a zero-byte stub).
+ * target is absent (or a zero-byte stub). For {@code AGENTS.md}, upgrades an
+ * existing file only when its exact SHA-256 matches the last bundled template
+ * written by this seeder (or a known unmodified historical template), so
+ * user-customized rules are never overwritten.
  */
 public final class OnboardingSeeder {
 
     private static final String TAG = "OnboardingSeeder";
+    public static final String SEED_TEMPLATE_UUID = "5b21c18a-32a1-46bf-95f3-19a809c25df0";
+    // Exact hashes of unmodified upstream and fork templates.
+    static final Set<String> KNOWN_BUNDLED_AGENTS_SHA256 = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+            "d991b5f4b67ad370ad39b19445a3e4897a2efc32fb8b42d1a2434e6b908e5da5", // v2.41.2-fix8
+            "b94a2da92d21aeccc1e8c3872090f2b47ca75266e8713d585d42b3a0ac7e25e6", // upstream v2.43.10
+            "273cd8227d5cb935e586c343526203458daaf91e084f19b78652cd310801b49d", // v2.43.9
+            "e8409a80e323b9a5593a971180447f8a8e56d1f07e67ffaf4e338efbfdd06c6b", // v2.43.8
+            "7f03b77e27875eecaf4b8211fe91da264f312014c3d23eeb7f75bbe275bb24e6", // v2.43.7
+            "14c4e8693f9ca1b7980addebcfc4105cc7ad61c53439d9515820f80a72db7290", // v2.43.6
+            "c0dec468bd2d2c08fece0910285c986644b023116748fad6839bebaabe660fce", // v2.43.5
+            "10592d77c4ffe1fe9090822d7729eb076d063eefe1ae7bfea8ab1279e69c6088", // v2.43.4
+            "4d569566f3ebd1904a2cdd96a8653e30ba3dbcc32e1128fd51e5bf0771dcecc8", // v2.43.3
+            "931e32439e68d598ea3e32b3194965cc7ff858f11208691e488e691cbe2c343e", // v2.43.2
+            "a42eec84c1fc9b41e208a4f716513df0d57fb8191672b0033008328678b81f78", // v2.43.1
+            "fd884475f5d63221cb3ac1335cb1a95eb5caeb6b12c989e5c290b162004d6b3c", // v2.43.0
+            "3c75f74890771d308f2ed9acdbad6fabf6d552b8e37ef5a9ca921725a9b7b346", // v2.42.2
+            "e7aef5402f153d1d0feefdd0bc93d76126604dd25e890b8c417893e5c0792d88", // v2.42.1
+            "dae693769c65a5c1cc1ca1530dbbfb32072103e07cebc0c652c3309a51ee313e", // v2.42.0
+            "1bc47be834036dc530346d7c8f73e5b02fc621d3b91a68a189555a09d380c40d", // v2.41.1
+            "f1f825e6bc03fae508997c5d06667fa4ac88e7f3e93145114defecc1cf0ab423", // v2.40.0
+            "a89cf532fbf46df176e04b613329be06bdfccf9eea9990d0caa229af02b30807", // v2.39.0
+            "80f03a88883e5722ee32ceec7ee5685f35d353c7d21b4faffbe06bb2f236ae5f", // v2.38.0
+            "956dd9bd3285615bed7f691d8f819a6b6d6fb8f8e59b793ac6176e2e8aa0d59d", // v2.37.0
+            "34d3d69b7fc47dd0ea041b0f5e4567da22391d43a35c59a9a300bb534ba7bc39", // v2.36.0
+            "f6a1d0d4d79523a78bfcd7c9787aa14acee517b5dd45eae08ce56c37e503a4fa", // v2.35.3
+            "cb21d181c6e6a2495f6da45dd21cb1ff4c755d5fc87738d10fcc8269d9e28c05", // v2.35.2
+            "6e99b7acfa3df619a244f6c5505c8bd9e5a742b6de42535f0f85b3771a5d36b4", // v2.34.1
+            "c7aed8523a2f8f039a5ef7e20cdeb54e16f655ffa64b2accb0721a194f880d7a", // v2.34.0
+            "57f4056e6badc119522b873c9d333badaa21a02bb0f381a23e01742219ec273b", // v2.33.2
+            "ef06571aaa129ab0188e445184d06ecba140ae145cd038b30c3a5c0da5602165", // v2.33.1
+            "7b9ed3dcfd65829ad4bc5df3ba6981fe056ea40c925d50597168c230575c9881", // v2.33.0
+            "89fe0623d666ff5d5ae3d5cf3537d03cca51662e25ee38e238819d0ad49e56e7"  // v2.32.1
+    )));
 
     private OnboardingSeeder() {
     }
@@ -32,9 +76,11 @@ public final class OnboardingSeeder {
                 Log.w(TAG, "cannot create " + appData);
                 return;
             }
-            seedStateFile(appContext, "jetski_state.pbtxt", new File(appData, "jetski_state.pbtxt"));
-            seedStateFile(appContext, "antigravity_state.pbtxt",
-                    new File(appData, "antigravity_state.pbtxt"));
+            File jetskiPb = new File(appData, "jetski_state.pbtxt");
+            File agyPb = new File(appData, "antigravity_state.pbtxt");
+            seedStateFile(appContext, "jetski_state.pbtxt", jetskiPb);
+            seedStateFile(appContext, "antigravity_state.pbtxt", agyPb);
+            ensureUniqueDeviceInstallationUuid(appContext, appData, jetskiPb, agyPb);
             new File(appData, "plugins").mkdirs();
             new File(appData, "skills").mkdirs();
 
@@ -170,8 +216,8 @@ public final class OnboardingSeeder {
                     legacyBundledMarker.delete();
                     if (craftEntry != null && !craftEntry.has("installedFrom")) {
                         JSONObject from = new JSONObject();
-                        from.put("id", "antigravity-plugins-official/plugin/craft-anything");
-                        from.put("marketplace", "antigravity-plugins-official");
+                        from.put("id", "antigravity-android/plugin/craft-anything");
+                        from.put("marketplace", "antigravity-android");
                         from.put("version", "0.4.0-r8");
                         craftEntry.put("installedFrom", from);
                         modified = true;
@@ -286,8 +332,8 @@ public final class OnboardingSeeder {
 
     private static String sha256Normalized(String text) throws Exception {
         String norm = text == null ? "" : text.replace("\r\n", "\n").trim();
-        byte[] bytes = norm.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        return com.agy.util.Sha256.of(new java.io.ByteArrayInputStream(bytes));
+        byte[] bytes = norm.getBytes(StandardCharsets.UTF_8);
+        return Sha256.of(bytes);
     }
 
     private static boolean isKnownLegacyBundledAgents(String sha256) {
@@ -351,7 +397,8 @@ public final class OnboardingSeeder {
         }
 
         boolean unmodifiedBundled = (lastSeededSha != null && existingSha.equalsIgnoreCase(lastSeededSha))
-                || isKnownLegacyBundledAgents(existingSha);
+                || isKnownLegacyBundledAgents(existingSha)
+                || KNOWN_BUNDLED_AGENTS_SHA256.contains(Sha256.of(target));
         if (unmodifiedBundled) {
             AtomicFileWriter.writeText(target, fresh);
             AtomicFileWriter.writeText(hashFile, freshSha + "\n");
@@ -364,6 +411,75 @@ public final class OnboardingSeeder {
 
         AtomicFileWriter.writeText(refFile, fresh);
         Log.i(TAG, "AGENTS.md customized by user; kept untouched and wrote reference to " + refFile);
+    }
+
+    /**
+     * Ensures every device has a unique cryptographic installation_uuid in
+     * antigravity_state.pbtxt / jetski_state.pbtxt (used as the Remote Control
+     * Host instanceId). If {@code installation_id} already exists on disk (used by
+     * composite_token_storage to encrypt the OAuth token), it is preserved verbatim
+     * and reused to replace any leftover {@link #SEED_TEMPLATE_UUID} in *.pbtxt so
+     * upgraded installs also receive a unique Host ID without invalidating login.
+     */
+    private static void ensureUniqueDeviceInstallationUuid(Context appContext,
+                                                          File appData,
+                                                          File jetskiPb,
+                                                          File agyPb) {
+        try {
+            File installIdFile = new File(appData, "installation_id");
+            String existingId = null;
+            if (installIdFile.isFile() && installIdFile.length() >= 32 && installIdFile.length() <= 64) {
+                try (InputStream in = new FileInputStream(installIdFile)) {
+                    existingId = IoUtil.readAll(in, "UTF-8").trim();
+                } catch (Exception ignored) {
+                }
+            }
+            boolean hasExistingToken = OAuthTokenStore.hasToken(appContext);
+            boolean idMissingOrTemplate = existingId == null || existingId.isEmpty()
+                    || SEED_TEMPLATE_UUID.equalsIgnoreCase(existingId);
+
+            String agyTxt = readTextQuietly(agyPb);
+            String jetskiTxt = readTextQuietly(jetskiPb);
+            boolean pbHasTemplate = (agyTxt != null && agyTxt.contains(SEED_TEMPLATE_UUID))
+                    || (jetskiTxt != null && jetskiTxt.contains(SEED_TEMPLATE_UUID));
+
+            if (!idMissingOrTemplate && !pbHasTemplate) {
+                return;
+            }
+
+            String deviceUuid;
+            if (!idMissingOrTemplate) {
+                deviceUuid = existingId;
+            } else {
+                deviceUuid = UUID.randomUUID().toString();
+                // Only write installation_id when missing (or template while logged out) so we
+                // never clobber an active encrypted OAuth token key.
+                if (!installIdFile.isFile() || !hasExistingToken) {
+                    AtomicFileWriter.writeText(installIdFile, deviceUuid);
+                }
+            }
+
+            if (agyTxt != null && agyTxt.contains(SEED_TEMPLATE_UUID)) {
+                AtomicFileWriter.writeText(agyPb, agyTxt.replace(SEED_TEMPLATE_UUID, deviceUuid));
+            }
+            if (jetskiTxt != null && jetskiTxt.contains(SEED_TEMPLATE_UUID)) {
+                AtomicFileWriter.writeText(jetskiPb, jetskiTxt.replace(SEED_TEMPLATE_UUID, deviceUuid));
+            }
+            Log.i(TAG, "synchronized unique per-device installation_uuid");
+        } catch (Exception e) {
+            Log.w(TAG, "ensureUniqueDeviceInstallationUuid notice: " + e.getMessage());
+        }
+    }
+
+    private static String readTextQuietly(File file) {
+        if (file == null || !file.isFile() || file.length() == 0) {
+            return null;
+        }
+        try (InputStream in = new FileInputStream(file)) {
+            return IoUtil.readAll(in, "UTF-8");
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     private static boolean isKernelUserNsSupported() {

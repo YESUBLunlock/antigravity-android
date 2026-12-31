@@ -26,6 +26,8 @@ import java.util.List;
 import com.agy.bridge.AndroidBridge;
 import com.agy.core.CoreRuntimeState;
 import com.agy.core.CoreServiceLauncher;
+import com.agy.host.HostDashboardView;
+import com.agy.host.HostModePrefs;
 import com.agy.oauth.OAuthManager;
 import com.agy.oauth.OAuthTokenStore;
 import com.agy.runtime.RuntimeManager;
@@ -75,6 +77,7 @@ public class MainActivity extends Activity
     private WebViewHost webViewHost;
     private SplashController splash;
     private PermissionSetupOverlay permissionOverlay;
+    private HostDashboardView hostDashboardView;
     private FrameLayout rootLayout;
 
     private boolean appLoaded = false;
@@ -97,12 +100,17 @@ public class MainActivity extends Activity
     };
 
     private void watchCore() {
+        if (hostDashboardView != null) {
+            return;
+        }
         String error = CoreRuntimeState.lastError;
         if (error != null) {
-            if (CoreRuntimeState.restarting) {
-                splash.showTransient(error);
-            } else {
-                splash.showFatalError(error);
+            if (splash != null) {
+                if (CoreRuntimeState.restarting) {
+                    splash.showTransient(error);
+                } else {
+                    splash.showFatalError(error);
+                }
             }
             keepPermissionOverlayOnTop();
             return;
@@ -112,16 +120,18 @@ public class MainActivity extends Activity
             if (!appLoaded || (loadedGeneration > 0 && generation != loadedGeneration)) {
                 appLoaded = true;
                 loadedGeneration = generation;
-                splash.clearFatal();
-                if (generation > 1) {
-                    splash.showLoading();
-                    keepPermissionOverlayOnTop();
+                if (splash != null) {
+                    splash.clearFatal();
+                    if (generation > 1) {
+                        splash.showLoading();
+                        keepPermissionOverlayOnTop();
+                    }
                 }
                 webViewHost.loadApp();
                 handler.postDelayed(new Runnable() {
                     @Override
                     public void run() {
-                        if (appLoaded && !splash.isFatalShown()) {
+                        if (appLoaded && splash != null && !splash.isFatalShown()) {
                             Log.w(TAG, "watchdog: auto-dismissing splash after timeout");
                             dismissSplash();
                         }
@@ -133,9 +143,27 @@ public class MainActivity extends Activity
         if (CoreRuntimeState.installing) {
             // Do not fire the startup timeout while CoreInstaller is actively extracting/verifying assets.
             splashDeadline = Math.max(splashDeadline, System.currentTimeMillis() + SPLASH_TIMEOUT_MS);
+            if (splash != null) {
+                if ("extracting".equals(CoreRuntimeState.installPhase)) {
+                    splash.setStatusText(com.agy.i18n.AppLanguageManager.tr(
+                            this,
+                            "Preparing engine…",
+                            "Preparando motor…",
+                            "جارٍ تجهيز المحرك…",
+                            "正在准备引擎…",
+                            "正在準備引擎…",
+                            "Подготовка движка…",
+                            "Preparando o motor…"));
+                } else {
+                    splash.setStatusText(null);
+                }
+            }
             return;
         }
-        if (CoreRuntimeState.serverUrl == null && !splash.isFatalShown()
+        if (splash != null) {
+            splash.setStatusText(null);
+        }
+        if (CoreRuntimeState.serverUrl == null && splash != null && !splash.isFatalShown()
                 && System.currentTimeMillis() > splashDeadline) {
             splash.showFatalError("core did not start within " + (SPLASH_TIMEOUT_MS / 1000) + "s");
         }
@@ -161,49 +189,15 @@ public class MainActivity extends Activity
         }
         androidBridge = new AndroidBridge(this, runtimeManager, shizukuBridge, oauthManager, themeManager);
         androidBridge.setActivity(this);
-        webViewHost = new WebViewHost(this, themeManager, oauthManager, androidBridge, this);
-        webViewHost.setListener(this);
-        com.agy.ui.webview.WebViewLifecycle.resumeTimers(webViewHost.getWebView());
-        com.agy.update.AppUpdateManager.getInstance(this).attachWebView(webViewHost.getWebView());
-        com.agy.backup.BackupManager.getInstance(this).attachWebView(webViewHost.getWebView());
 
         rootLayout = new FrameLayout(this);
         rootLayout.setBackgroundColor(themeManager.getBackgroundColor());
         setContentView(rootLayout);
 
-        rootLayout.addView(webViewHost.getWebView(), ViewParams.full());
-
-        splash = new SplashController(this, themeManager, rootLayout);
-        splash.setRetryListener(this::retryCore);
-        rootLayout.addView(splash.view(), ViewParams.full());
-        splash.loadInitial();
-
-        permissionOverlay = new PermissionSetupOverlay(
-                this, themeManager, shizukuBridge, rootLayout,
-                new PermissionSetupOverlay.Listener() {
-                    @Override
-                    public void onEnterOrDismiss(boolean isStartupFlow) {
-                        syncForegroundNotificationIfPermitted();
-                        notifyWebPermissionsChanged();
-                    }
-
-                    @Override
-                    public void onPermissionsChanged() {
-                        onPermissionsStateUpdated();
-                    }
-
-                    @Override
-                    public void onLanguageChanged(String newMode) {
-                        syncWebViewLanguage(newMode);
-                    }
-                });
-        rootLayout.addView(permissionOverlay.view(), ViewParams.full());
-
-        if (showStartupPermissions) {
-            permissionOverlay.show(true);
-            SplashExitInstaller.install(this, permissionOverlay.view());
+        if (HostModePrefs.isCompanionHostMode(this)) {
+            mountHostDashboardView();
         } else {
-            splash.installExitAnimation(this);
+            mountFullWebViewUi(true);
         }
 
         splashDeadline = System.currentTimeMillis() + SPLASH_TIMEOUT_MS;
@@ -213,7 +207,9 @@ public class MainActivity extends Activity
                 == PackageManager.PERMISSION_GRANTED;
         startCoreService();
 
-        handler.postDelayed(pollServer, 30);
+        if (hostDashboardView == null) {
+            handler.postDelayed(pollServer, 30);
+        }
         handleUpdateNotificationIntent(getIntent());
     }
 
@@ -294,6 +290,139 @@ public class MainActivity extends Activity
         }
     }
 
+    private void mountFullWebViewUi(boolean installExitAnim) {
+        if (webViewHost != null) {
+            return;
+        }
+        webViewHost = new WebViewHost(this, themeManager, oauthManager, androidBridge, this);
+        webViewHost.setListener(this);
+        com.agy.ui.webview.WebViewLifecycle.resumeTimers(webViewHost.getWebView());
+        com.agy.update.AppUpdateManager.getInstance(this).attachWebView(webViewHost.getWebView());
+        com.agy.backup.BackupManager.getInstance(this).attachWebView(webViewHost.getWebView());
+        com.agy.bridge.CustomImportManager.getInstance(this).attachWebView(webViewHost.getWebView());
+        com.agy.voice.NativeVoiceAudioEngine.getInstance(this).attachWebView(webViewHost.getWebView());
+        rootLayout.addView(webViewHost.getWebView(), ViewParams.full());
+
+        splash = new SplashController(this, themeManager, rootLayout);
+        splash.setRetryListener(this::retryCore);
+        rootLayout.addView(splash.view(), ViewParams.full());
+        splash.loadInitial();
+
+        permissionOverlay = new PermissionSetupOverlay(
+                this, themeManager, shizukuBridge, rootLayout,
+                new PermissionSetupOverlay.Listener() {
+                    @Override
+                    public void onEnterOrDismiss(boolean isStartupFlow) {
+                        syncForegroundNotificationIfPermitted();
+                        notifyWebPermissionsChanged();
+                    }
+
+                    @Override
+                    public void onPermissionsChanged() {
+                        onPermissionsStateUpdated();
+                    }
+
+                    @Override
+                    public void onLanguageChanged(String newMode) {
+                        syncWebViewLanguage(newMode);
+                    }
+                });
+        rootLayout.addView(permissionOverlay.view(), ViewParams.full());
+
+        if (AppPermissionManager.shouldShowStartupPage(this)) {
+            permissionOverlay.show(true);
+            if (installExitAnim) SplashExitInstaller.install(this, permissionOverlay.view());
+        } else if (installExitAnim) {
+            splash.installExitAnimation(this);
+        }
+    }
+
+    private void mountHostDashboardView() {
+        if (hostDashboardView != null) {
+            return;
+        }
+        hostDashboardView = new HostDashboardView(this, themeManager, oauthManager,
+                new HostDashboardView.Callbacks() {
+                    @Override
+                    public void onSwitchToFullUi() {
+                        exitCompanionHostMode();
+                    }
+
+                    @Override
+                    public void onRetryCore() {
+                        retryCore();
+                    }
+
+                    @Override
+                    public void onStopEngine() {
+                        com.agy.core.CoreServerService.requestStopAndExit(MainActivity.this);
+                    }
+                });
+        rootLayout.addView(hostDashboardView, ViewParams.full());
+        hostDashboardView.startPolling();
+    }
+
+    /**
+     * Unloads and destroys both WebViews (freeing Chromium renderer & GPU tile memory)
+     * and switches immediately to the native Companion Host Mode dashboard.
+     */
+    public void enterCompanionHostMode(String optionalHostname) {
+        handler.post(() -> {
+            if (isFinishing() || isDestroyed()) {
+                return;
+            }
+            HostModePrefs.setCompanionHostMode(this, true, true, optionalHostname);
+            handler.removeCallbacks(pollServer);
+            appLoaded = false;
+            loadedGeneration = -1;
+
+            WebView wv = getWebView();
+            com.agy.voice.NativeVoiceAudioEngine.getInstance(this).stopAll();
+            com.agy.voice.NativeVoiceAudioEngine.getInstance(this).detachWebView(wv);
+            com.agy.bridge.CustomImportManager.getInstance(this).attachWebView(null);
+            com.agy.update.AppUpdateManager.getInstance(this).detachWebView(wv);
+            com.agy.backup.BackupManager.getInstance(this).detachWebView(wv);
+            destroyWebViewQuietly(wv);
+            webViewHost = null;
+            if (permissionOverlay != null) {
+                AppPermissionManager.cancelGrantAllFlow();
+                rootLayout.removeView(permissionOverlay.view());
+                permissionOverlay = null;
+            }
+            if (splash != null) {
+                splash.destroy();
+                splash = null;
+            }
+            mountHostDashboardView();
+            com.agy.core.CoreServerService.refreshNotification();
+            com.agy.core.CoreServerService.notifyPowerStateChanged();
+            System.gc();
+        });
+    }
+
+    /** Restores the full WebView workbench UI and disconnects Companion Host Mode cleanly. */
+    public void exitCompanionHostMode() {
+        handler.post(() -> {
+            if (isFinishing() || isDestroyed()) {
+                return;
+            }
+            HostModePrefs.setCompanionHostMode(this, false, false);
+            if (hostDashboardView != null) {
+                hostDashboardView.destroy();
+                rootLayout.removeView(hostDashboardView);
+                hostDashboardView = null;
+            }
+            appLoaded = false;
+            loadedGeneration = -1;
+            splashDeadline = System.currentTimeMillis() + SPLASH_TIMEOUT_MS;
+            mountFullWebViewUi(false);
+            com.agy.core.CoreServerService.refreshNotification();
+            com.agy.core.CoreServerService.notifyPowerStateChanged();
+            handler.removeCallbacks(pollServer);
+            handler.post(pollServer);
+        });
+    }
+
     private void startCoreService() {
         try {
             CoreServiceLauncher.start(this);
@@ -305,7 +434,9 @@ public class MainActivity extends Activity
 
     /** Keep the splash visible and replace it with a readable failure message. */
     public void showFatalError(String message) {
-        splash.showFatalError(message);
+        if (splash != null) {
+            splash.showFatalError(message);
+        }
         keepPermissionOverlayOnTop();
     }
 
@@ -318,11 +449,13 @@ public class MainActivity extends Activity
                 || prevError.contains("manifest")
                 || prevError.contains("missing")
                 || prevError.contains("unpack"));
-        splash.clearFatal();
+        if (splash != null) {
+            splash.clearFatal();
+            splash.showLoading();
+        }
         appLoaded = false;
         loadedGeneration = -1;
         splashDeadline = System.currentTimeMillis() + SPLASH_TIMEOUT_MS;
-        splash.showLoading();
         CoreServiceLauncher.stop(this);
         if (forceRuntimeReextract) {
             new Thread(() -> {
@@ -370,8 +503,11 @@ public class MainActivity extends Activity
 
     /** Idempotent; called by AndroidBridge.onUiReady() on the main thread. */
     public void dismissSplash() {
-        Log.i(TAG, "dismissSplash: fading out splashView (280ms)");
-        splash.dismiss();
+        CoreRuntimeState.uiReady = true;
+        if (splash != null) {
+            Log.i(TAG, "dismissSplash: fading out splashView (280ms)");
+            splash.dismiss();
+        }
     }
 
     public boolean isDesktopMode() {
@@ -388,11 +524,15 @@ public class MainActivity extends Activity
 
     /** Prepares the splash and deadline before BackupManager stops and restarts CoreServerService. */
     public void prepareForCoreRestart() {
-        splash.clearFatal();
-        splash.showLoading();
+        if (splash != null) {
+            splash.clearFatal();
+            splash.showLoading();
+        }
         splashDeadline = System.currentTimeMillis() + 120_000L;
-        handler.removeCallbacks(pollServer);
-        handler.post(pollServer);
+        if (hostDashboardView == null) {
+            handler.removeCallbacks(pollServer);
+            handler.post(pollServer);
+        }
     }
 
     public boolean launchBackupExportPicker(String suggestedFilename) {
@@ -445,6 +585,7 @@ public class MainActivity extends Activity
             }
             appLoaded = false;
             loadedGeneration = -1;
+            com.agy.voice.NativeVoiceAudioEngine.getInstance(this).stopAll();
             WebView wv = getWebView();
             if (wv != null) {
                 try {
@@ -477,13 +618,19 @@ public class MainActivity extends Activity
             androidBridge.setActivity(null);
         }
         WebView wv = getWebView();
+        com.agy.voice.NativeVoiceAudioEngine.getInstance(this).stopAll();
+        com.agy.voice.NativeVoiceAudioEngine.getInstance(this).detachWebView(wv);
         com.agy.update.AppUpdateManager.getInstance(this).detachWebView(wv);
         com.agy.backup.BackupManager.getInstance(this).detachWebView(wv);
         AppPermissionManager.cancelGrantAllFlow();
         AppLifecycle.destroy(handler);
         destroyWebViewQuietly(wv);
         if (splash != null) {
-            destroyWebViewQuietly(splash.view());
+            splash.destroy();
+        }
+        if (hostDashboardView != null) {
+            hostDashboardView.destroy();
+            hostDashboardView = null;
         }
         super.onDestroy();
     }
@@ -527,6 +674,9 @@ public class MainActivity extends Activity
     @Override
     protected void onPause() {
         super.onPause();
+        if (hostDashboardView != null) {
+            hostDashboardView.stopPolling();
+        }
         if (webViewHost != null) {
             AppLifecycle.pauseTimers(webViewHost.getWebView());
         }
@@ -538,6 +688,9 @@ public class MainActivity extends Activity
         CoreRuntimeState.uiInForeground = false;
         com.agy.core.CoreServerService.notifyPowerStateChanged();
         handler.removeCallbacks(pollServer);
+        if (hostDashboardView != null) {
+            hostDashboardView.stopPolling();
+        }
         com.agy.theme.LauncherIconSwitcher.onAppBackgrounded(this);
         if (webViewHost != null) {
             AppLifecycle.pauseTimers(webViewHost.getWebView());
@@ -553,15 +706,21 @@ public class MainActivity extends Activity
             Log.i(TAG, "onResume: CoreServerService is stopped; restarting core cleanly");
             appLoaded = false;
             loadedGeneration = -1;
-            splash.clearFatal();
-            splash.showLoading();
+            if (splash != null) {
+                splash.clearFatal();
+                splash.showLoading();
+            }
             splashDeadline = System.currentTimeMillis() + SPLASH_TIMEOUT_MS;
             startCoreService();
         } else {
             com.agy.core.CoreServerService.notifyPowerStateChanged();
         }
-        handler.removeCallbacks(pollServer);
-        handler.post(pollServer);
+        if (hostDashboardView != null) {
+            hostDashboardView.startPolling();
+        } else {
+            handler.removeCallbacks(pollServer);
+            handler.post(pollServer);
+        }
         if (webViewHost != null) {
             AppLifecycle.resume(webViewHost.getWebView());
             com.agy.update.AppUpdateManager.getInstance(this)
@@ -592,6 +751,9 @@ public class MainActivity extends Activity
         if (permissionOverlay != null && permissionOverlay.isVisible()) {
             permissionOverlay.refreshThemeAndLanguage();
             keepPermissionOverlayOnTop();
+        }
+        if (hostDashboardView != null) {
+            hostDashboardView.refreshThemeAndLanguage();
         }
         if (webViewHost != null && webViewHost.getWebView() != null) {
             String resolved = themeManager != null ? themeManager.getTheme() : "light";
@@ -742,6 +904,18 @@ public class MainActivity extends Activity
                 } catch (Throwable ignored) {
                 }
                 com.agy.backup.BackupManager.getInstance(this).promptRestoreConfirmation(this, uri);
+            }
+            return;
+        }
+        if (requestCode == com.agy.bridge.CustomImportManager.REQUEST_IMPORT_CUSTOM_PLUGIN) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                com.agy.bridge.CustomImportManager.getInstance(this).handlePluginUri(this, data.getData());
+            }
+            return;
+        }
+        if (requestCode == com.agy.bridge.CustomImportManager.REQUEST_IMPORT_CUSTOM_SKILL) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                com.agy.bridge.CustomImportManager.getInstance(this).handleSkillUri(this, data.getData());
             }
         }
     }

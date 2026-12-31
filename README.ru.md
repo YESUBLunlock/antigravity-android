@@ -12,7 +12,7 @@
 
   **Локальная среда разработки с ИИ на Android (ARM64).**
 
-  Android 7+ · ARM64 · Core 2.41.1 · [Стандартная сборка 2.41.2-fix8](https://github.com/YESUBLunlock/antigravity-android/actions/workflows/standard-apk.yml) · [Релизы](https://github.com/YESUBLunlock/antigravity-android/releases)
+  Android 7+ · ARM64 · Core 2.43.10 · [Стандартная сборка 2.43.10](https://github.com/YESUBLunlock/antigravity-android/actions/workflows/standard-apk.yml) · [Релизы](https://github.com/YESUBLunlock/antigravity-android/releases)
 
 </div>
 
@@ -20,19 +20,19 @@
 
 ### Описание
 
-**Antigravity for Android** упаковывает официальный Google Antigravity (Linux ARM64 `2.41.1`) в автономный APK для Android. Среда работает напрямую в пользовательском пространстве Android (Bionic + встроенный загрузчик glibc) без PRoot, chroot и виртуализации.
+**Antigravity for Android** упаковывает официальный Google Antigravity (Linux ARM64 `2.43.10`) в автономный APK для Android. Среда работает напрямую в пользовательском пространстве Android (Bionic + встроенный загрузчик glibc) без PRoot, chroot и виртуализации.
 
-Репозиторий объединяет наработки [werdio325-png/antigravity-android](https://github.com/werdio325-png/antigravity-android) и [Yhoanes/antigravity-android](https://github.com/Yhoanes/antigravity-android), сохраняя единый ключ подписи для обновления поверх старой версии, переключатель режима рабочего стола и рабочую сборку обеих редакций (`antigravity.apk` и `antigravity-region-bypass.apk`) для ядра `2.41.1`.
+Репозиторий объединяет наработки [werdio325-png/antigravity-android](https://github.com/werdio325-png/antigravity-android) и [Yhoanes/antigravity-android](https://github.com/Yhoanes/antigravity-android), сохраняя единый ключ подписи для обновления поверх старой версии, переключатель режима рабочего стола и рабочую сборку обеих редакций (`antigravity.apk` и `antigravity-region-bypass.apk`) для ядра `2.43.10`.
 
 ---
 
 ### Включённые возможности
 
-* **Ядро `2.41.1` и совместимость с Android (`go1.28-20261207-RC00`):**
+* **Ядро `2.43.10` и совместимость с Android (`go1.28-20261211-RC00`):**
   * Патчи seccomp для Android 7–16 (`faccessat2`, `fchmodat2`, `pidfd_open`, `copy_file_range`).
   * Отключение десктопной песочницы терминала: проверка `CONFIG_USER_NS=n` (`exebox.userNamespacesBlocked`) и патч `RunCommandHandler.isSandboxEnabled` (исключает ошибку `libloader.so: invalid argument`).
   * Поддержка ARMv8.0-A: сохранение обработчика `SIGILL` (`rt_sigaction`/`setsig`/`rtsigprocmask`) + `liblse_compat.so` (`SA_ONSTACK`, эмуляция LSE/RDM/FCMA).
-  * Опциональная сборка `--region-bypass`: обновлённые патчи CLI, `PersonalAuthValidator.Validate` и голосовых флагов для `2.41.1`.
+  * Опциональная сборка `--region-bypass`: обновлённые патчи CLI, `PersonalAuthValidator.Validate` и голосовых флагов для `2.43.10`.
 * **Среда Rust `agy-box`:**
   * Единый бинарник для многопоточного `pkg` (`git`, `python`, `nodejs`, `clang`, `openjdk-21`), фонового планировщика `agy-daemon` без Python, `agy-fix-paths`, `agy-notify` и прямых симлинков инструментов.
   * Встроенные `libagy-go-dns.so` и хранилище сертификатов Java TLS `cacerts`.
@@ -92,8 +92,8 @@ bash bus/selftest
 Проект сохраняет все лицензии и уведомления об авторстве (см. [LICENSE](LICENSE) и [NOTICE](NOTICE)):
 
 * **Базовая архитектура хоста Android:** [werdio325-png/antigravity-android](https://github.com/werdio325-png/antigravity-android) (Apache License 2.0).
-* **Инженерные доработки v2.29.0 – v2.41.1:** **[Yhoanes](https://github.com/Yhoanes)** — [Yhoanes/antigravity-android](https://github.com/Yhoanes/antigravity-android) (Rust `agy-box`, Smart Android Marketplace, Craft Anything + ARM64 Ghidra 12.1.4, Live Voice, USB-C OTG, i18n, Backup & Restore, SAF `DocumentsProvider`, Sui/Shizuku, OTA и патчи совместимости — некоммерческая лицензия с обязательным указанием авторства).
-* **Ядро `language_server`:** официальный Linux ARM64 релиз [Google Antigravity](https://antigravity.google) (`2.41.1`).
+* **Инженерные доработки v2.29.0 – v2.43.10:** **[Yhoanes](https://github.com/Yhoanes)** — [Yhoanes/antigravity-android](https://github.com/Yhoanes/antigravity-android) (Rust `agy-box`, Smart Android Marketplace, Craft Anything + ARM64 Ghidra 12.1.4, Live Voice, USB-C OTG, i18n, Backup & Restore, SAF `DocumentsProvider`, Sui/Shizuku, OTA и патчи совместимости — некоммерческая лицензия с обязательным указанием авторства).
+* **Ядро `language_server`:** официальный Linux ARM64 релиз [Google Antigravity](https://antigravity.google) (`2.43.10`).
 
 ---
 

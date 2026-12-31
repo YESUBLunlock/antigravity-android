@@ -24,6 +24,7 @@ public final class RuntimeManager {
     private final String csrfToken;
     private final RuntimePaths paths;
     private final NetworkMonitorHolder network;
+    private volatile int activeHttpsPort;
     /** Guards against starting the background env install more than once. */
     private final AtomicBoolean envInstallStarted = new AtomicBoolean(false);
 
@@ -32,6 +33,7 @@ public final class RuntimeManager {
         this.csrfToken = UUID.randomUUID().toString();
         this.paths = new RuntimePaths(context);
         this.network = new NetworkMonitorHolder(context);
+        this.activeHttpsPort = RuntimeConfig.httpsPort(this.appContext);
     }
 
     public Context appContext() {
@@ -39,7 +41,14 @@ public final class RuntimeManager {
     }
 
     public int getHttpsPort() {
-        return RuntimeConfig.httpsPort(appContext);
+        int port = activeHttpsPort;
+        return port > 0 ? port : RuntimeConfig.httpsPort(appContext);
+    }
+
+    public void setHttpsPort(int port) {
+        if (port > 0 && port <= 65535) {
+            this.activeHttpsPort = port;
+        }
     }
 
     public String getCsrfToken() {

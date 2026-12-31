@@ -8,8 +8,8 @@ public final class ErrorText {
 
     public static String describe(Exception e) {
         String message = e.getMessage();
-        if (message == null || message.isEmpty()) {
-            message = e.getClass().getSimpleName();
+        if (message == null || message.trim().isEmpty()) {
+            return e.getClass().getSimpleName();
         }
         return message;
     }

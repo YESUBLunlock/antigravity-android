@@ -10,6 +10,7 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.InputStream;
 import java.util.Iterator;
+import java.util.Map;
 
 /** Verifies every runtime file against assets/runtime/manifest.json (fail-closed). */
 public final class ManifestVerifier {
@@ -19,6 +20,15 @@ public final class ManifestVerifier {
 
     /** Returns null on success, or a human-readable reason on the first failure. */
     public static String verifyError(Context appContext, File runtimeDir) {
+        return verifyError(appContext, runtimeDir, null);
+    }
+
+    /**
+     * Verifies runtime files using {@code precomputedHashes} computed during
+     * extraction when available, falling back to reading from disk otherwise.
+     */
+    public static String verifyError(Context appContext, File runtimeDir,
+                                     Map<String, String> precomputedHashes) {
         try (InputStream raw = appContext.getAssets().open(RuntimePaths.MANIFEST_ASSET)) {
             JSONObject root = new JSONObject(IoUtil.readAll(raw, "UTF-8"));
             JSONObject files = root.optJSONObject("files");
@@ -36,7 +46,11 @@ public final class ManifestVerifier {
                 if (expected == null || !target.isFile()) {
                     return "missing runtime file: " + relative;
                 }
-                String actual = Sha256.of(target);
+                String normRel = relative.replace('\\', '/');
+                String actual = precomputedHashes != null ? precomputedHashes.get(normRel) : null;
+                if (actual == null) {
+                    actual = Sha256.of(target);
+                }
                 if (!expected.equalsIgnoreCase(actual)) {
                     return "hash mismatch for " + relative
                             + " (expected=" + expected + " actual=" + actual + ")";

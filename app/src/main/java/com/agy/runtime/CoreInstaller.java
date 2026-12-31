@@ -32,31 +32,78 @@ public final class CoreInstaller {
             try {
                 installCoreLocked(rm);
             } finally {
+                CoreRuntimeState.installPhase = "";
                 CoreRuntimeState.installing = false;
             }
         }
     }
 
+    static boolean supportsArm64(String[] abis) {
+        if (abis == null) {
+            return false;
+        }
+        for (String abi : abis) {
+            if ("arm64-v8a".equals(abi)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void assertArm64Supported() {
+        String[] abis = android.os.Build.SUPPORTED_ABIS;
+        if (!supportsArm64(abis)) {
+            throw new IllegalStateException(
+                    "Unsupported device architecture: Antigravity for Android requires a 64-bit ARM64 (arm64-v8a) Android OS. Supported ABIs on this device: "
+                            + java.util.Arrays.toString(abis));
+        }
+    }
+
     private static void installCoreLocked(RuntimeManager rm) {
+        assertArm64Supported();
         Context ctx = rm.appContext();
         File runtimeDir = rm.getRuntimeDir();
         String expectedHash = getAssetManifestHash(ctx);
         boolean upToDate = isRuntimeUpToDate(rm, expectedHash);
+        boolean webExtracted = isWebExtracted(rm);
+        if (!upToDate || !webExtracted) {
+            CoreRuntimeState.installPhase = "extracting";
+        }
+
+        Thread webThread = null;
+        final java.util.concurrent.atomic.AtomicReference<IOException> webError =
+                new java.util.concurrent.atomic.AtomicReference<>(null);
+        if (!upToDate && !webExtracted) {
+            final File webDir = rm.getWebDir();
+            webThread = new Thread(() -> {
+                try {
+                    AssetUnpacker.unpackTree(ctx, RuntimePaths.WEB_ASSET, webDir);
+                    writeMarker(webDir, RuntimePaths.WEB_MARKER);
+                } catch (IOException e) {
+                    webError.set(e);
+                }
+            }, "AgyWebUnpackThread");
+            webThread.start();
+        }
 
         if (!upToDate) {
             Log.i(TAG, "extracting assets/runtime (first launch or runtime update)");
+            java.util.Map<String, String> runtimeHashes;
             try {
                 wipe(rm, runtimeDir);
-                AssetUnpacker.unpackTree(ctx.getAssets(), RuntimePaths.RUNTIME_ASSET, runtimeDir);
+                runtimeHashes = AssetUnpacker.unpackTreeWithHashes(
+                        ctx, RuntimePaths.RUNTIME_ASSET, runtimeDir);
             } catch (IOException e) {
+                awaitWebThread(webThread);
                 throw new IllegalStateException(
                         "cannot unpack assets/runtime into " + runtimeDir
-                                + ": " + e.getMessage(), e);
+                                + ": " + AssetUnpacker.describeIoError(e, runtimeDir), e);
             }
             FileModeUtil.recursiveSetReadableExecutable(rm.getBinDir());
             FileModeUtil.recursiveSetReadableExecutable(rm.getLibDir());
-            String manifestError = ManifestVerifier.verifyError(ctx, runtimeDir);
+            String manifestError = ManifestVerifier.verifyError(ctx, runtimeDir, runtimeHashes);
             if (manifestError != null) {
+                awaitWebThread(webThread);
                 throw new IllegalStateException(
                         "runtime integrity check failed: " + manifestError);
             }
@@ -64,16 +111,26 @@ public final class CoreInstaller {
         } else {
             Log.i(TAG, "runtime up to date (manifest hash matched); skipping extract");
         }
-        if (!isWebExtracted(rm)) {
+
+        if (webThread != null) {
+            awaitWebThread(webThread);
+            IOException we = webError.get();
+            if (we != null) {
+                throw new IllegalStateException(
+                        "cannot unpack assets/web into " + rm.getWebDir()
+                                + ": " + AssetUnpacker.describeIoError(we, rm.getWebDir()), we);
+            }
+        } else if (!webExtracted) {
             try {
-                AssetUnpacker.unpackTree(ctx.getAssets(), RuntimePaths.WEB_ASSET, rm.getWebDir());
+                AssetUnpacker.unpackTree(ctx, RuntimePaths.WEB_ASSET, rm.getWebDir());
                 writeMarker(rm.getWebDir(), RuntimePaths.WEB_MARKER);
             } catch (IOException e) {
                 throw new IllegalStateException(
                         "cannot unpack assets/web into " + rm.getWebDir()
-                                + ": " + e.getMessage(), e);
+                                + ": " + AssetUnpacker.describeIoError(e, rm.getWebDir()), e);
             }
         }
+        CoreRuntimeState.installPhase = "";
         // Ensure rish_shizuku.dex and rish_agy.dex are always read-only (Android 14-16 ART
         // Safer DCL aborts with SIGABRT if any dynamically loaded dex file is writable).
         for (String dexName : new String[]{"rish_shizuku.dex", "rish_agy.dex"}) {
@@ -87,8 +144,12 @@ public final class CoreInstaller {
         rm.writeNetworkConfig();
         rm.startNetworkMonitor();
         OnboardingSeeder.seed(ctx, rm.getAppDataDir(), rm.getProjectsDir());
+        com.agy.bridge.EngineBridge.protectAndroidNativePlugins(rm.getGeminiDir());
         com.agy.bridge.EngineBridge.normalizeExistingPlugins(
                 rm.getGeminiDir(), ctx.getFilesDir().getAbsolutePath());
+        com.agy.bridge.EngineBridge.repairPluginCliWrappers(
+                rm.getGeminiDir(), ctx.getFilesDir());
+        com.agy.bridge.EngineBridge.pruneDanglingBinSymlinks(rm.getAppDataDir());
         // Always ensure fallback shells and open-url shims are installed
         // in runtime/bin immediately regardless of whether the bionic prefix is extracted.
         ShellBridgeInstaller.installFallbackBridges(rm.getBinDir(), ctx);
@@ -97,6 +158,24 @@ public final class CoreInstaller {
         // (re)write now. A fresh env install rewrites them when it finishes.
         if (EnvInstaller.isInstalled(ctx)) {
             ShellBridgeInstaller.install(rm);
+        }
+    }
+
+    private static void awaitWebThread(Thread webThread) {
+        if (webThread == null) {
+            return;
+        }
+        boolean interrupted = false;
+        while (true) {
+            try {
+                webThread.join();
+                break;
+            } catch (InterruptedException ie) {
+                interrupted = true;
+            }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
         }
     }
 

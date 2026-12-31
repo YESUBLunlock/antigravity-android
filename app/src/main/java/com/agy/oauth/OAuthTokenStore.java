@@ -23,6 +23,22 @@ public final class OAuthTokenStore {
                 OAuthConstants.TOKEN_NAME);
     }
 
+    public static File unifiedTokenFile(Context context) {
+        if (context == null) {
+            return null;
+        }
+        return new File(new File(context.getFilesDir(), OAuthConstants.TOKEN_DIR),
+                OAuthConstants.TOKEN_UNIFIED_NAME);
+    }
+
+    public static File unifiedSessionFile(Context context) {
+        if (context == null) {
+            return null;
+        }
+        return new File(new File(context.getFilesDir(), OAuthConstants.TOKEN_DIR),
+                OAuthConstants.TOKEN_UNIFIED_SESSION_NAME);
+    }
+
     /**
      * True once the core has persisted a REAL token. The core first writes the
      * placeholder {@code {"token":null}} while the login is in flight and only
@@ -31,6 +47,12 @@ public final class OAuthTokenStore {
      * Callers must poll this.
      */
     public static boolean hasToken(Context context) {
+        File unified = unifiedTokenFile(context);
+        File unifiedSession = unifiedSessionFile(context);
+        if (unified != null && unified.isFile() && unified.length() > 32
+                && (unifiedSession == null || unifiedSession.exists())) {
+            return true;
+        }
         File file = tokenFile(context);
         if (file == null || !file.isFile() || file.length() == 0) {
             return false;

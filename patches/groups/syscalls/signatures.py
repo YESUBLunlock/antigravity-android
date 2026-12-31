@@ -37,4 +37,12 @@ ENOSYS_TARGETS = (
     ("internal/syscall/unix.PidFDOpen", "pidfd_open", PIDFD_OPEN, True),
     ("internal/syscall/unix.CopyFileRange", "copy_file_range", COPY_FILE_RANGE, True),
     ("google3/third_party/golang/go_sys/unix/unix.PidfdOpen", "unix_pidfd_open", PIDFD_OPEN, False),
+    ("google3/third_party/golang/github_com/pion/transport/v/v5/stdnet/stdnet.(*Net).UpdateInterfaces",
+     "pion_update_interfaces", 0, False),
 )
+
+# Pion WebRTC stdnet.(*Net).UpdateInterfaces Android 11-16 NetlinkRIB EACCES fallback:
+# Raw:     b #60 ; mov x0, x3  ; mov x1, x4  ; ldp x29, x30, [sp, #-8]
+# Patched: b #60 ; mov x0, xzr ; mov x1, xzr ; ldp x29, x30, [sp, #-8]
+PION_UPDATE_IF_RAW = bytes.fromhex("0f000014e00303aae10304aafdfb7fa9")
+PION_UPDATE_IF_PATCH = bytes.fromhex("0f000014e0031faae1031faafdfb7fa9")

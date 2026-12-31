@@ -23,12 +23,23 @@ public final class ForegroundNotification {
     }
 
     public static void start(Service service) {
+        boolean hostMode = com.agy.host.HostModePrefs.isCompanionHostMode(service);
         String chName = com.agy.i18n.AppLanguageManager.tr(
-                service, "Core", "Núcleo", "النواة", "核心引擎", "核心引擎", "Ядро");
-        String runningTxt = com.agy.i18n.AppLanguageManager.tr(
-                service, "Core running", "Núcleo en ejecución", "النواة قيد التشغيل", "核心引擎运行中", "核心引擎運作中", "Ядро запущено");
+                service, "Core", "Núcleo", "النواة", "核心引擎", "核心引擎", "Ядро", "Núcleo");
+        String runningTxt = hostMode
+                ? com.agy.i18n.AppLanguageManager.tr(
+                        service,
+                        "Host mode active (" + com.agy.host.HostModePrefs.getRemoteControlHostname(service) + ")",
+                        "Modo Host activo (" + com.agy.host.HostModePrefs.getRemoteControlHostname(service) + ")",
+                        "وضع المضيف نشط",
+                        "主机模式运行中",
+                        "主機模式運作中",
+                        "Режим хоста активен",
+                        "Modo Host ativo (" + com.agy.host.HostModePrefs.getRemoteControlHostname(service) + ")")
+                : com.agy.i18n.AppLanguageManager.tr(
+                        service, "Core running", "Núcleo en ejecución", "النواة قيد التشغيل", "核心引擎运行中", "核心引擎運作中", "Ядро запущено", "Núcleo em execução");
         String stopTxt = com.agy.i18n.AppLanguageManager.tr(
-                service, "Stop", "Detener", "إيقاف", "停止", "停止", "Стоп");
+                service, "Stop", "Detener", "إيقاف", "停止", "停止", "Стоп", "Parar");
 
         NotificationManager manager =
                 (NotificationManager) service.getSystemService(Service.NOTIFICATION_SERVICE);

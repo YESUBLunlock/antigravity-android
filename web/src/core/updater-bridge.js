@@ -12,7 +12,9 @@
 var updaterListeners = [];
 var lastUpdaterState = { type: 'idle' };
 var dismissedBannerVersion = null;
-var updaterDomSyncQueued = false;
+var updaterImmediateTimer = 0;
+var updaterDomSyncTimer = 0;
+var UPDATER_DOM_SYNC_DEBOUNCE_MS = 200;
 
 function setTextIfChanged(el, text) {
   var localized = (typeof window.__agTranslateString === 'function')
@@ -46,10 +48,35 @@ function setCssIfChanged(el, css) {
 function isOwnedUpdaterNode(node) {
   var cur = node;
   while (cur && cur !== document.body && cur !== document.documentElement) {
-    if (cur.nodeType === 1 && (cur.id === 'agy-mobile-update-pill' || cur.id === 'agy-settings-language-section' || cur.id === 'agy-settings-updates-section' || cur.id === 'agy-settings-backup-section' || cur.id === 'agy-settings-toolbar-section' || cur.id === 'agy-settings-power-section' || cur.id === 'agy-settings-custom-api-section' || cur.id === 'agy-settings-permissions-section' || cur.id === 'agy-application-settings-anchor')) {
+    if (cur.nodeType === 1 && (cur.id === 'agy-mobile-update-pill' || cur.id === 'agy-settings-language-section' || cur.id === 'agy-settings-updates-section' || cur.id === 'agy-settings-backup-section' || cur.id === 'agy-settings-toolbar-section' || cur.id === 'agy-settings-power-section' || cur.id === 'agy-settings-custom-api-section' || cur.id === 'agy-settings-permissions-section' || cur.id === 'agy-remote-host-mode-anchor' || cur.id === 'agy-remote-host-mode-row' || cur.id === 'agy-application-settings-anchor')) {
       return true;
     }
     cur = cur.parentNode;
+  }
+  return false;
+}
+
+function isInsideStreamingOrEditorNode(node) {
+  var cur = node && node.nodeType === 3 ? node.parentNode : node;
+  var depth = 0;
+  while (cur && cur !== document.body && cur !== document.documentElement && depth < 8) {
+    if (cur.nodeType === 1) {
+      var tid = cur.getAttribute ? cur.getAttribute('data-testid') : '';
+      if (tid === 'assistant-message' || tid === 'user-message' || tid === 'live-user-turn') {
+        return true;
+      }
+      var cls = cur.className;
+      if (typeof cls === 'string' && cls && (
+        cls.indexOf('prose') !== -1 ||
+        cls.indexOf('xterm') !== -1 ||
+        cls.indexOf('monaco-editor') !== -1 ||
+        cls.indexOf('cm-editor') !== -1
+      )) {
+        return true;
+      }
+    }
+    cur = cur.parentNode;
+    depth++;
   }
   return false;
 }
@@ -61,7 +88,7 @@ function getInstalledAppVersion() {
       if (v) return String(v);
     }
   } catch (e) {}
-  return (CONFIG && CONFIG.appVersion) || VERSION || '2.41.2';
+  return (CONFIG && CONFIG.appVersion) || VERSION || '2.43.10';
 }
 
 function readNativeUpdaterState() {
@@ -284,15 +311,10 @@ function renderSettingsUpdatesSection() {
     sec.appendChild(hdrWrap);
     sec.appendChild(card);
 
-    var langSec0 = document.getElementById('agy-settings-language-section');
-    var afterLang0 = (langSec0 && langSec0.parentElement === container) ? langSec0.nextSibling : container.firstChild;
-    container.insertBefore(sec, afterLang0);
+    container.insertBefore(sec, container.firstChild);
   } else {
-    var langSec1 = document.getElementById('agy-settings-language-section');
-    var validLang = (langSec1 && langSec1.parentElement === container) ? langSec1 : null;
-    var desiredPos = validLang ? validLang.nextSibling : container.firstChild;
-    if (sec.parentElement !== container || (validLang && sec.previousSibling !== validLang)) {
-      container.insertBefore(sec, desiredPos);
+    if (sec.parentElement !== container || container.firstChild !== sec) {
+      container.insertBefore(sec, container.firstChild);
     }
   }
 
@@ -336,14 +358,13 @@ function renderSettingsUpdatesSection() {
   }
 }
 
-function scheduleUpdaterDomSync() {
-  if (updaterDomSyncQueued || typeof window === 'undefined') return;
-  updaterDomSyncQueued = true;
-  var raf = window.requestAnimationFrame || function(fn) { return setTimeout(fn, 16); };
-  raf(function() {
-    updaterDomSyncQueued = false;
-    try {
-      renderMobileUpdatePill();
+function runUpdaterDomSync() {
+  try {
+    renderMobileUpdatePill();
+    var appAnchor = (typeof document !== 'undefined')
+      ? document.getElementById('agy-application-settings-anchor')
+      : null;
+    if (appAnchor) {
       renderSettingsUpdatesSection();
       if (typeof renderSettingsBackupSection === 'function') {
         renderSettingsBackupSection();
@@ -357,13 +378,38 @@ function scheduleUpdaterDomSync() {
       if (typeof renderSettingsPermissionsSection === 'function') {
         renderSettingsPermissionsSection();
       }
-      if (typeof renderSettingsCustomApiSection === 'function') {
-        renderSettingsCustomApiSection();
-      }
-    } catch (e) {
-      warn('updater.domSync', e);
     }
-  });
+    var hostAnchor = (typeof document !== 'undefined')
+      ? (document.getElementById('agy-remote-host-mode-anchor') || document.getElementById('agy-settings-host-section'))
+      : null;
+    if (hostAnchor && typeof renderSettingsHostModeSection === 'function') {
+      renderSettingsHostModeSection();
+    }
+  } catch (e) {
+    warn('updater.domSync', e);
+  }
+}
+
+function scheduleUpdaterDomSync() {
+  if (typeof window === 'undefined') return;
+  if (updaterDomSyncTimer) {
+    clearTimeout(updaterDomSyncTimer);
+    updaterDomSyncTimer = 0;
+  }
+  if (updaterImmediateTimer) return;
+  updaterImmediateTimer = setTimeout(function() {
+    updaterImmediateTimer = 0;
+    runUpdaterDomSync();
+  }, 0);
+}
+
+function scheduleUpdaterDomSyncDebounced() {
+  if (typeof window === 'undefined') return;
+  if (updaterImmediateTimer || updaterDomSyncTimer) return;
+  updaterDomSyncTimer = setTimeout(function() {
+    updaterDomSyncTimer = 0;
+    runUpdaterDomSync();
+  }, UPDATER_DOM_SYNC_DEBOUNCE_MS);
 }
 
 window.__agRefreshApplicationBridgeSections = scheduleUpdaterDomSync;
@@ -457,7 +503,7 @@ function installUpdaterDomWatchers() {
     return;
   }
   scheduleUpdaterDomSync();
-  window.addEventListener('resize', scheduleUpdaterDomSync, { passive: true });
+  window.addEventListener('resize', scheduleUpdaterDomSyncDebounced, { passive: true });
   window.addEventListener('agy:host-resume', function() {
     readNativeUpdaterState();
     if (typeof readNativeBackupState === 'function') readNativeBackupState();
@@ -472,16 +518,18 @@ function installUpdaterDomWatchers() {
   });
   if (typeof MutationObserver !== 'undefined') {
     var obs = new MutationObserver(function(mutations) {
+      if (updaterImmediateTimer || updaterDomSyncTimer) return;
       if (!mutations || mutations.length === 0) return;
       var hasExternalChange = false;
       for (var i = 0; i < mutations.length; i++) {
-        if (!isOwnedUpdaterNode(mutations[i].target)) {
+        var target = mutations[i].target;
+        if (!isOwnedUpdaterNode(target) && !isInsideStreamingOrEditorNode(target)) {
           hasExternalChange = true;
           break;
         }
       }
       if (hasExternalChange) {
-        scheduleUpdaterDomSync();
+        scheduleUpdaterDomSyncDebounced();
       }
     });
     obs.observe(document.body, { childList: true, subtree: true });

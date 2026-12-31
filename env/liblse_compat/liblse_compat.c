@@ -54,6 +54,8 @@
 #define SYS_getpid         172
 #define SYS_gettid         178
 
+#define ENOSYS_ERRNO       38
+
 #define FPSIMD_MAGIC 0x46508001U
 
 /* glibc AArch64 sigset_t (128 bytes = 16 x uint64_t) */
@@ -129,6 +131,7 @@ struct fpsimd_ctx_local {
 };
 
 extern void *dlsym(void *handle, const char *symbol);
+extern int *__errno_location(void);
 
 /* ---- Async-signal-safe local memory & raw syscall helpers ---- */
 
@@ -170,6 +173,21 @@ static inline long raw_syscall4(long num, long a0, long a1, long a2, long a3) {
     register long x3 __asm__("x3") = a3;
     register long x8 __asm__("x8") = num;
     __asm__ volatile("svc #0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x3), "r"(x8) : "memory");
+    return x0;
+}
+
+static inline long raw_syscall6(long num, long a0, long a1, long a2, long a3, long a4, long a5) {
+    register long x0 __asm__("x0") = a0;
+    register long x1 __asm__("x1") = a1;
+    register long x2 __asm__("x2") = a2;
+    register long x3 __asm__("x3") = a3;
+    register long x4 __asm__("x4") = a4;
+    register long x5 __asm__("x5") = a5;
+    register long x8 __asm__("x8") = num;
+    __asm__ volatile("svc #0"
+                     : "+r"(x0)
+                     : "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5), "r"(x8)
+                     : "memory");
     return x0;
 }
 
@@ -1027,6 +1045,60 @@ int pthread_sigmask(int how, const glibc_sigset_t *set, glibc_sigset_t *oldset) 
         oldset->val[0] = old_k;
     }
     return r < 0 ? -r : 0;
+}
+
+/*
+ * ---- glibc syscall() interposition for Android seccomp compatibility ----
+ *
+ * Remote Control V2's C++ WebChannel thread ("timedcall") probes internal
+ * Google Borg/ProdKernel syscalls (e.g. syscall(0x2f000fdb, ...)) via glibc's
+ * exported syscall() wrapper. On standard Linux kernels, unknown syscalls
+ * return -ENOSYS; on Android, Zygote's seccomp-bpf allowlist raises SIGSYS
+ * (SECCOMP_RET_TRAP, exit code 159). Returning ENOSYS in userspace matches
+ * upstream Linux kernel semantics without relaxing any security check.
+ */
+static inline bool is_android_seccomp_disallowed(long nr) {
+    if (nr < 0 || nr >= 512) {
+        return true;
+    }
+    switch (nr) {
+        case 99:  /* set_robust_list */
+        case 100: /* get_robust_list */
+        case 161: /* sethostname */
+        case 162: /* setdomainname */
+        case 179: /* sysinfo */
+        case 293: /* rseq */
+        case 434: /* pidfd_open */
+        case 435: /* clone3 */
+        case 439: /* faccessat2 */
+        case 452: /* fchmodat2 */
+            return true;
+        default:
+            return false;
+    }
+}
+
+long syscall(long number, ...) {
+    if (is_android_seccomp_disallowed(number)) {
+        *__errno_location() = ENOSYS_ERRNO;
+        return -1L;
+    }
+    __builtin_va_list ap;
+    __builtin_va_start(ap, number);
+    long a0 = __builtin_va_arg(ap, long);
+    long a1 = __builtin_va_arg(ap, long);
+    long a2 = __builtin_va_arg(ap, long);
+    long a3 = __builtin_va_arg(ap, long);
+    long a4 = __builtin_va_arg(ap, long);
+    long a5 = __builtin_va_arg(ap, long);
+    __builtin_va_end(ap);
+
+    long ret = raw_syscall6(number, a0, a1, a2, a3, a4, a5);
+    if ((unsigned long)ret >= (unsigned long)-4095L) {
+        *__errno_location() = (int)(-ret);
+        return -1L;
+    }
+    return ret;
 }
 
 __attribute__((constructor(101))) static void init_lse_compat(void) {

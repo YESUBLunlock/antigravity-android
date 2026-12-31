@@ -22,6 +22,10 @@ public final class CoreRuntimeState {
 
     /** True while CoreInstaller is unpacking or verifying runtime/web assets. */
     public static volatile boolean installing = false;
+    /** Optional short phase label while installing (e.g. "extracting"). */
+    public static volatile String installPhase = "";
+    /** True once the WebView UI reports first paint (onUiReady / dismissSplash). */
+    public static volatile boolean uiReady = false;
     /** Service & activity lifecycle state for smart WakeLock and idle shutdown. */
     public static volatile boolean serviceRunning = false;
     public static volatile boolean intentionalStop = false;
@@ -33,4 +37,11 @@ public final class CoreRuntimeState {
     public static volatile String customApiProxyUrl = null;
     public static volatile boolean customApiModelsFetching = false;
     public static volatile String customApiModelsJson = null;
+
+    /** Real-time core PID & Remote Control V2 state tracked directly from core log stream (zero disk polling). */
+    public static volatile int corePid = 0;
+    public static volatile boolean remoteTunnelConnected = false;
+    public static volatile boolean remoteTunnelConnecting = false;
+    public static volatile boolean remoteWebRtcActive = false;
+    public static volatile long lastRemotePeerActivityMs = 0L;
 }

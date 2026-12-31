@@ -30,6 +30,7 @@ src/core/toolbar-prefs-bridge.js
 src/core/power-bridge.js
 src/core/custom-api-bridge.js
 src/core/permissions-bridge.js
+src/core/host-mode-bridge.js
 src/core/notification-bridge.js
 src/core/ui-style-bridge.js
 src/core/public-api.js
@@ -39,6 +40,9 @@ src/patches/web_optimizations/taps.js
 src/patches/web_optimizations/viewport.js
 src/patches/web_optimizations/gpu.js
 src/patches/web_optimizations/toolbar-prefs.js
+src/patches/web_optimizations/terminal-extrakeys.js
+src/patches/web_optimizations/touch-ergonomics.js
+src/patches/web_optimizations/media-zoom.js
 src/patches/web_optimizations/public-api.js
 
 bundle iife patches/touch_model_menu.js
@@ -63,6 +67,7 @@ bundle iife patches/ui_i18n.js
 src/patches/ui_i18n/config.js
 src/patches/ui_i18n/dict-en.js
 src/patches/ui_i18n/dict-es.js
+src/patches/ui_i18n/dict-pt-br.js
 src/patches/ui_i18n/dict-ar.js
 src/patches/ui_i18n/dict-zh-cn.js
 src/patches/ui_i18n/dict-zh-tw.js

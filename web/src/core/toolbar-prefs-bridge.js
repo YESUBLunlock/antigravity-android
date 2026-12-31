@@ -2,7 +2,8 @@
  * core/toolbar-prefs-bridge.js - mounts the "Chat Input Bar" settings section
  * inside Settings -> Application (#agy-settings-toolbar-section) directly
  * beneath #agy-settings-backup-section, letting users hide the Permissions
- * preset selector and/or Live Voice mode button independently.
+ * preset selector, Live Voice mode button, and/or Termux-style Terminal Extra
+ * Keys toolbar (agy_hide_terminal_extrakeys) independently.
  */
 
 function getToolbarPrefsState() {
@@ -14,10 +15,11 @@ function getToolbarPrefsState() {
   try {
     return {
       hidePermissions: !!(window.localStorage && window.localStorage.getItem('agy_hide_permissions_selector') === '1'),
-      hideVoice: !!(window.localStorage && window.localStorage.getItem('agy_hide_voice_button') === '1')
+      hideVoice: !!(window.localStorage && window.localStorage.getItem('agy_hide_voice_button') === '1'),
+      hideTerminalExtraKeys: !!(window.localStorage && window.localStorage.getItem('agy_hide_terminal_extrakeys') === '1')
     };
   } catch (e) {
-    return { hidePermissions: false, hideVoice: false };
+    return { hidePermissions: false, hideVoice: false, hideTerminalExtraKeys: false };
   }
 }
 
@@ -29,8 +31,10 @@ function setToolbarPrefValue(key, hidden) {
     }
   } catch (e) {}
   try {
-    var storageKey = key === 'hidePermissions' ? 'agy_hide_permissions_selector' : 'agy_hide_voice_button';
-    var attr = key === 'hidePermissions' ? 'data-agy-hide-permissions' : 'data-agy-hide-voice';
+    var storageKey = key === 'hidePermissions' ? 'agy_hide_permissions_selector'
+      : (key === 'hideTerminalExtraKeys' ? 'agy_hide_terminal_extrakeys' : 'agy_hide_voice_button');
+    var attr = key === 'hidePermissions' ? 'data-agy-hide-permissions'
+      : (key === 'hideTerminalExtraKeys' ? 'data-agy-hide-term-extrakeys' : 'data-agy-hide-voice');
     if (window.localStorage) {
       if (hidden) {
         window.localStorage.setItem(storageKey, '1');
@@ -173,6 +177,16 @@ function renderSettingsToolbarSection() {
       desc: 'Hide the live voice mode button from the chat input toolbar.'
     }));
 
+    card.appendChild(createToolbarToggleRow({
+      prefKey: 'hideTerminalExtraKeys',
+      btnId: 'agy-toggle-hide-term-extrakeys',
+      testId: 'agy-toggle-hide-term-extrakeys',
+      titleId: 'agy-toolbar-ek-title',
+      descId: 'agy-toolbar-ek-desc',
+      title: 'Hide Terminal Extra Keys',
+      desc: 'Hide the Termux-style quick keys toolbar inside the terminal.'
+    }));
+
     sec.appendChild(hdrWrap);
     sec.appendChild(card);
   }
@@ -191,6 +205,9 @@ function renderSettingsToolbarSection() {
   setTextIfChanged(document.getElementById('agy-toolbar-perm-desc'), 'Hide the agent permissions preset button from the chat input toolbar.');
   setTextIfChanged(document.getElementById('agy-toolbar-voice-title'), 'Hide Voice Mode Button');
   setTextIfChanged(document.getElementById('agy-toolbar-voice-desc'), 'Hide the live voice mode button from the chat input toolbar.');
+  setTextIfChanged(document.getElementById('agy-toolbar-ek-title'), 'Hide Terminal Extra Keys');
+  setTextIfChanged(document.getElementById('agy-toolbar-ek-desc'), 'Hide the Termux-style quick keys toolbar inside the terminal.');
   styleToolbarSwitch(document.getElementById('agy-toggle-hide-permissions'), state.hidePermissions);
   styleToolbarSwitch(document.getElementById('agy-toggle-hide-voice'), state.hideVoice);
+  styleToolbarSwitch(document.getElementById('agy-toggle-hide-term-extrakeys'), state.hideTerminalExtraKeys);
 }

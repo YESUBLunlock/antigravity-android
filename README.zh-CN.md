@@ -12,7 +12,7 @@
 
   **运行在 Android（ARM64）上的本地 AI 开发工具。**
 
-  Android 7+ · ARM64 · Core 2.41.1 · [标准版构建 2.41.2-fix8](https://github.com/YESUBLunlock/antigravity-android/actions/workflows/standard-apk.yml) · [正式发布](https://github.com/YESUBLunlock/antigravity-android/releases)
+  Android 7+ · ARM64 · Core 2.43.10 · [标准版构建 2.43.10](https://github.com/YESUBLunlock/antigravity-android/actions/workflows/standard-apk.yml) · [正式发布](https://github.com/YESUBLunlock/antigravity-android/releases)
 
 </div>
 
@@ -20,19 +20,19 @@
 
 ### 项目简介
 
-**Antigravity for Android** 将官方 Google Antigravity（Linux ARM64 `2.41.1`）移植为独立 Android APK，直接运行在 Android 用户空间（Bionic + 内嵌 glibc 加载器）中，无需 PRoot、chroot 或虚拟机。
+**Antigravity for Android** 将官方 Google Antigravity（Linux ARM64 `2.43.10`）移植为独立 Android APK，直接运行在 Android 用户空间（Bionic + 内嵌 glibc 加载器）中，无需 PRoot、chroot 或虚拟机。
 
-本仓库整合了 [werdio325-png/antigravity-android](https://github.com/werdio325-png/antigravity-android) 与 [Yhoanes/antigravity-android](https://github.com/Yhoanes/antigravity-android) 的功能，保留了统一签名（支持覆盖安装保留数据）、桌面模式开关、以及适配 `2.41.1` 的标准版与地区限制绕过版双版本构建。
+本仓库整合了 [werdio325-png/antigravity-android](https://github.com/werdio325-png/antigravity-android) 与 [Yhoanes/antigravity-android](https://github.com/Yhoanes/antigravity-android) 的功能，保留了统一签名（支持覆盖安装保留数据）、桌面模式开关、以及适配 `2.43.10` 的标准版与地区限制绕过版双版本构建。
 
 ---
 
 ### 包含功能
 
-* **核心与底层兼容（`2.41.1` / `go1.28-20261207-RC00`）：**
+* **核心与底层兼容（`2.43.10` / `go1.28-20261211-RC00`）：**
   * Android 7–16 seccomp 补丁（`faccessat2`、`fchmodat2`、`pidfd_open`、`copy_file_range`）。
   * Android 终端沙盒适配：`CONFIG_USER_NS=n` 检测修复（`exebox.userNamespacesBlocked`）与 `RunCommandHandler.isSandboxEnabled` 禁用补丁，避免终端命令触发 `libloader.so: invalid argument`。
   * ARMv8.0-A 兼容：`SIGILL` 信号保留（`rt_sigaction`/`setsig`/`rtsigprocmask`）+ 纯 ARMv8.0-A `liblse_compat.so`（`SA_ONSTACK`、LSE/RDM/FCMA 模拟）。
-  * 可选 `--region-bypass` 补丁：适配 `2.41.1` 的 CLI、`PersonalAuthValidator.Validate` 账号校验及实时语音开关补丁。
+  * 可选 `--region-bypass` 补丁：适配 `2.43.10` 的 CLI、`PersonalAuthValidator.Validate` 账号校验及实时语音开关补丁。
 * **Rust `agy-box` 运行时工具集：**
   * 单二进制提供多线程 `pkg` 包管理（支持安装 `git`、`python`、`nodejs`、`clang`、`openjdk-21` 等）、无 Python 依赖的 `agy-daemon` 后台任务调度、`agy-fix-paths`、`agy-notify` 系统通知与直接工具软链。
   * 内置 `libagy-go-dns.so`（Bionic Go DNS 桥接）与预置 Java TLS `cacerts`。
@@ -122,8 +122,8 @@ antigravity-android/
 本项目为社区二次整合与维护版本，保留原有许可及完整署名声明（详见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)）：
 
 * **基础 Android 宿主架构：** 源自 [werdio325-png/antigravity-android](https://github.com/werdio325-png/antigravity-android)（Apache License 2.0）。
-* **v2.29.0 – v2.41.1 扩展功能与工程实现：** 源自 **[Yhoanes](https://github.com/Yhoanes)** 的 [Yhoanes/antigravity-android](https://github.com/Yhoanes/antigravity-android)（包括 Rust `agy-box`、Smart Android Marketplace、Craft Anything + ARM64 Ghidra 12.1.4、实时语音、USB-C OTG 桥接、多语言 i18n、备份还原、SAF `DocumentsProvider`、Sui/Shizuku 通用桥接、OTA 更新框架及底层兼容补丁，遵循其非商业与强制署名许可条款）。
-* **上游核心二进制：** 内嵌的 Linux ARM64 `language_server` 源自 Google 官方发布的 [Google Antigravity](https://antigravity.google)（`2.41.1`）。
+* **v2.29.0 – v2.43.10 扩展功能与工程实现：** 源自 **[Yhoanes](https://github.com/Yhoanes)** 的 [Yhoanes/antigravity-android](https://github.com/Yhoanes/antigravity-android)（包括 Rust `agy-box`、Smart Android Marketplace、Craft Anything + ARM64 Ghidra 12.1.4、实时语音、USB-C OTG 桥接、多语言 i18n、备份还原、SAF `DocumentsProvider`、Sui/Shizuku 通用桥接、OTA 更新框架及底层兼容补丁，遵循其非商业与强制署名许可条款）。
+* **上游核心二进制：** 内嵌的 Linux ARM64 `language_server` 源自 Google 官方发布的 [Google Antigravity](https://antigravity.google)（`2.43.10`）。
 * **第三方组件：** PDF.js（Mozilla Foundation，Apache License 2.0）。
 
 ---

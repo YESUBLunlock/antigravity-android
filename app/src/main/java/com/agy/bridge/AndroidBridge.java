@@ -266,6 +266,30 @@ public final class AndroidBridge {
     }
 
     @JavascriptInterface
+    public String getInstalledPluginsJsonAuth(String authToken) {
+        if (!isAuthorized(authToken)) return "{}";
+        return engine.getInstalledPluginsJson();
+    }
+
+    @JavascriptInterface
+    public void importCustomPluginAuth(String authToken) {
+        if (!isAuthorized(authToken)) return;
+        MainActivity act = MainActivity.activeActivity;
+        if (act != null) {
+            CustomImportManager.getInstance(appContext).requestImportPlugin(act);
+        }
+    }
+
+    @JavascriptInterface
+    public void importCustomSkillAuth(String authToken) {
+        if (!isAuthorized(authToken)) return;
+        MainActivity act = MainActivity.activeActivity;
+        if (act != null) {
+            CustomImportManager.getInstance(appContext).requestImportSkill(act);
+        }
+    }
+
+    @JavascriptInterface
     public String getMicAccessStatus() {
         try {
             if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.M) {
@@ -328,6 +352,60 @@ public final class AndroidBridge {
         if (act != null) {
             act.openPermissionSetupFromSettings();
         }
+    }
+
+    @JavascriptInterface
+    public boolean voiceStartPlaybackAuth(String authToken, double volume) {
+        if (!isAuthorized(authToken)) return false;
+        return com.agy.voice.NativeVoiceAudioEngine.getInstance(appContext).startPlayback((float) volume);
+    }
+
+    @JavascriptInterface
+    public void voiceEnqueuePcm24kAuth(String authToken, String base64Pcm) {
+        if (!isAuthorized(authToken)) return;
+        com.agy.voice.NativeVoiceAudioEngine.getInstance(appContext).enqueuePcm24kBase64(base64Pcm);
+    }
+
+    @JavascriptInterface
+    public void voiceClearPlaybackAuth(String authToken) {
+        if (!isAuthorized(authToken)) return;
+        com.agy.voice.NativeVoiceAudioEngine.getInstance(appContext).clearPlayback();
+    }
+
+    @JavascriptInterface
+    public void voiceSetVolumeAuth(String authToken, double volume) {
+        if (!isAuthorized(authToken)) return;
+        com.agy.voice.NativeVoiceAudioEngine.getInstance(appContext).setVolume((float) volume);
+    }
+
+    @JavascriptInterface
+    public void voiceStopPlaybackAuth(String authToken) {
+        if (!isAuthorized(authToken)) return;
+        com.agy.voice.NativeVoiceAudioEngine.getInstance(appContext).stopPlayback();
+    }
+
+    @JavascriptInterface
+    public boolean voiceStartCaptureAuth(String authToken) {
+        if (!isAuthorized(authToken)) return false;
+        return com.agy.voice.NativeVoiceAudioEngine.getInstance(appContext).startCapture();
+    }
+
+    @JavascriptInterface
+    public void voiceStopCaptureAuth(String authToken) {
+        if (!isAuthorized(authToken)) return;
+        com.agy.voice.NativeVoiceAudioEngine.getInstance(appContext).stopCapture();
+    }
+
+    @JavascriptInterface
+    public void voiceEndSessionAuth(String authToken) {
+        if (!isAuthorized(authToken)) return;
+        com.agy.voice.NativeVoiceAudioEngine.getInstance(appContext).stopAll();
+    }
+
+    @JavascriptInterface
+    public String voiceGetDiagnosticsJsonAuth(String authToken) {
+        if (!isAuthorized(authToken)) return "{}";
+        return com.agy.voice.NativeVoiceAudioEngine.getInstance(appContext).getDiagnosticsJson();
     }
 
     @JavascriptInterface
@@ -452,7 +530,11 @@ public final class AndroidBridge {
     @JavascriptInterface
     public boolean setAppLanguageAuth(String authToken, String mode) {
         if (!isAuthorized(authToken)) return false;
-        return com.agy.i18n.AppLanguageManager.setMode(appContext, mode);
+        boolean ok = com.agy.i18n.AppLanguageManager.setMode(appContext, mode);
+        if (ok) {
+            com.agy.core.CoreServerService.refreshNotification();
+        }
+        return ok;
     }
 
     @JavascriptInterface
@@ -656,6 +738,53 @@ public final class AndroidBridge {
         }, "AgyFetchCustomModels");
         t.setDaemon(true);
         t.start();
+        return true;
+    }
+
+    @JavascriptInterface
+    public String getHostModeSettingsJson() {
+        try {
+            org.json.JSONObject o = new org.json.JSONObject();
+            o.put("hostMode", com.agy.host.HostModePrefs.isCompanionHostMode(appContext));
+            o.put("remoteControlEnabled", com.agy.host.HostModePrefs.isRemoteControlEnabled(appContext));
+            o.put("hostname", com.agy.host.HostModePrefs.getRemoteControlHostname(appContext));
+            boolean officialInstalled = false;
+            try {
+                android.content.pm.PackageManager pm = appContext.getPackageManager();
+                officialInstalled = pm != null
+                        && pm.getLaunchIntentForPackage(com.agy.host.HostModePrefs.OFFICIAL_ANDROID_APP_PKG) != null;
+            } catch (Throwable ignored) {
+            }
+            o.put("officialAppInstalled", officialInstalled);
+            return o.toString();
+        } catch (Throwable t) {
+            return "{\"hostMode\":false,\"remoteControlEnabled\":false,\"hostname\":\"android-local-host\",\"officialAppInstalled\":false}";
+        }
+    }
+
+    @JavascriptInterface
+    public String setHostDeviceNameAuth(String authToken, String hostname) {
+        if (!isAuthorized(authToken)) return "";
+        String saved = com.agy.host.HostModePrefs.setRemoteControlHostname(appContext, hostname);
+        com.agy.core.CoreServerService.refreshNotification();
+        return saved;
+    }
+
+    @JavascriptInterface
+    public boolean enterHostModeAuth(String authToken, String hostname) {
+        if (!isAuthorized(authToken)) return false;
+        MainActivity act = MainActivity.activeActivity;
+        if (act != null) {
+            act.enterCompanionHostMode(hostname);
+            return true;
+        }
+        if (hostname != null && !hostname.trim().isEmpty()) {
+            com.agy.host.HostModePrefs.setCompanionHostMode(appContext, true, true, hostname);
+        } else {
+            com.agy.host.HostModePrefs.setCompanionHostMode(appContext, true, true);
+        }
+        com.agy.core.CoreServerService.refreshNotification();
+        com.agy.core.CoreServerService.notifyPowerStateChanged();
         return true;
     }
 }

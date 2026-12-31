@@ -54,7 +54,7 @@ jobs:
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: antigravity-standard-2.41.2-fix8
+          name: antigravity-standard-2.43.10
           if-no-files-found: error
           path: |
             dist/antigravity.apk

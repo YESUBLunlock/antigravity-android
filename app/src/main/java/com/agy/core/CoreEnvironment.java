@@ -7,7 +7,10 @@ import android.util.Log;
 import com.agy.runtime.RuntimeManager;
 
 import java.io.File;
+import java.lang.reflect.Method;
+import java.util.Locale;
 import java.util.Map;
+import java.util.TimeZone;
 
 /** Builds the environment for the glibc core child process. */
 public final class CoreEnvironment {
@@ -48,6 +51,14 @@ public final class CoreEnvironment {
         env.put("SHELL", new File(bin, "bash").getAbsolutePath());
         env.put("LANG", "C.UTF-8");
         env.put("LC_ALL", "C.UTF-8");
+        // Android lacks /etc/localtime; pass IANA TZ so Go's embedded time/tzdata
+        // and child sidecars (e.g. Swarm board) match the device's local timezone.
+        String tz = env.get("TZ");
+        if (tz == null || tz.trim().isEmpty()) {
+            tz = resolveTimeZoneId();
+            env.put("TZ", tz);
+            Log.i(TAG, "core env: TZ=" + tz);
+        }
         // Pure-Go resolver keeps DNS independent of Android's missing /etc.
         String godebug = env.get("GODEBUG");
         env.put("GODEBUG", godebug == null || godebug.isEmpty()
@@ -121,5 +132,55 @@ public final class CoreEnvironment {
         } catch (Throwable ignored) {
         }
         return "450MiB";
+    }
+
+    /**
+     * Resolves the device IANA timezone ID (e.g. "America/La_Paz") for Go's embedded
+     * time/tzdata. If a custom ROM returns a synthetic Java "GMT+HH:MM" / "GMT-HH:MM"
+     * offset instead of an IANA zone, converts it to POSIX TZ sign convention ("UTC = local + offset")
+     * so Go and glibc never invert the offset sign.
+     */
+    public static String resolveTimeZoneId() {
+        try {
+            Class<?> sp = Class.forName("android.os.SystemProperties");
+            Method get = sp.getMethod("get", String.class);
+            Object prop = get.invoke(null, "persist.sys.timezone");
+            if (prop instanceof String) {
+                String tzProp = ((String) prop).trim();
+                if (!tzProp.isEmpty() && !isSyntheticGmtOffset(tzProp)) {
+                    return tzProp;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            TimeZone tz = TimeZone.getDefault();
+            if (tz != null) {
+                String id = tz.getID();
+                if (id != null) {
+                    id = id.trim();
+                    if (!id.isEmpty() && !isSyntheticGmtOffset(id)) {
+                        return id;
+                    }
+                }
+                int offsetSec = tz.getOffset(System.currentTimeMillis()) / 1000;
+                if (offsetSec == 0) {
+                    return "UTC";
+                }
+                int posixWestSec = -offsetSec;
+                char sign = posixWestSec >= 0 ? '+' : '-';
+                int absMin = Math.abs(posixWestSec) / 60;
+                int hh = absMin / 60;
+                int mm = absMin % 60;
+                return String.format(Locale.US, "UTC%c%02d:%02d", sign, hh, mm);
+            }
+        } catch (Throwable ignored) {
+        }
+        return "UTC";
+    }
+
+    private static boolean isSyntheticGmtOffset(String id) {
+        return id.startsWith("GMT+") || id.startsWith("GMT-")
+                || id.startsWith("UTC+") || id.startsWith("UTC-");
     }
 }

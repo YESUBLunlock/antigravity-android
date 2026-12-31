@@ -30,15 +30,17 @@ var SKIP_TAGS = {
   TEXTAREA: 1
 };
 
-var lowerDictCache = { en: null, es: null, ru: null, ar: null, 'zh-cn': null, 'zh-tw': null };
+var lowerDictCache = { en: null, es: null, 'es-419': null, 'pt-br': null, ru: null, ar: null, 'zh-cn': null, 'zh-tw': null };
 var isMutatingDom = false;
 var i18nObserver = null;
 var pendingRoots = [];
-var flushScheduled = false;
+var flushTimer = 0;
+var I18N_DEBOUNCE_MS = 150;
 
 function getActiveDict(lang) {
   if (lang === 'en') return (typeof DICT_EN !== 'undefined') ? DICT_EN : null;
-  if (lang === 'es') return (typeof DICT_ES !== 'undefined') ? DICT_ES : null;
+  if (lang === 'es' || lang === 'es-419') return (typeof DICT_ES !== 'undefined') ? DICT_ES : null;
+  if (lang === 'pt-br') return (typeof DICT_PT_BR !== 'undefined') ? DICT_PT_BR : null;
   if (lang === 'ru') return (typeof DICT_RU !== 'undefined') ? DICT_RU : null;
   if (lang === 'ar') return (typeof DICT_AR !== 'undefined') ? DICT_AR : null;
   if (lang === 'zh-cn') return (typeof DICT_ZH_CN !== 'undefined') ? DICT_ZH_CN : null;
@@ -67,12 +69,17 @@ function getLowerDict(lang) {
 }
 
 function getActivePatterns(lang) {
-  if (lang === 'es') return (typeof PATTERNS_ES !== 'undefined') ? PATTERNS_ES : null;
+  if (lang === 'es' || lang === 'es-419') return (typeof PATTERNS_ES !== 'undefined') ? PATTERNS_ES : null;
+  if (lang === 'pt-br') return (typeof PATTERNS_PT_BR !== 'undefined') ? PATTERNS_PT_BR : null;
   if (lang === 'ru') return (typeof PATTERNS_RU !== 'undefined') ? PATTERNS_RU : null;
   if (lang === 'ar') return (typeof PATTERNS_AR !== 'undefined') ? PATTERNS_AR : null;
   if (lang === 'zh-cn') return (typeof PATTERNS_ZH_CN !== 'undefined') ? PATTERNS_ZH_CN : null;
   if (lang === 'zh-tw') return (typeof PATTERNS_ZH_TW !== 'undefined') ? PATTERNS_ZH_TW : null;
   return null;
+}
+
+function hasActiveOverlay(lang) {
+  return !!(getActiveDict(lang) || getActivePatterns(lang));
 }
 
 function formatPuncForLang(ch, lang) {
@@ -205,12 +212,15 @@ function isIconOrCodeAncestor(el) {
 
 function processTextNode(node) {
   if (!node || node.nodeType !== 3 || !origTextMap) return;
+  if (!hasActiveOverlay(currentLang)) return;
+  var val = node.data;
+  if (!val || !val.trim()) return;
+  // All DICT_EN entries translate long Spanish plugin descriptions (>= 80 chars).
+  // Fast-skip short text nodes in English without ancestor walk or WeakMap lookup.
+  if (currentLang === 'en' && val.length < 60 && !origTextMap.has(node)) return;
   var parent = node.parentNode;
   if (!parent || parent.nodeType !== 1) return;
   if (isIconOrCodeAncestor(parent)) return;
-
-  var val = node.data;
-  if (!val || !val.trim()) return;
 
   var rec = origTextMap.get(node);
   var orig;
@@ -423,37 +433,115 @@ function applyLangDocumentStyles() {
   }
 }
 
-function scheduleFlushPending() {
-  if (flushScheduled || typeof window === 'undefined') return;
-  flushScheduled = true;
-  var raf = window.requestAnimationFrame || function(fn) { return setTimeout(fn, 16); };
-  raf(function() {
-    flushScheduled = false;
-    var roots = pendingRoots.slice();
-    pendingRoots.length = 0;
-    for (var i = 0; i < roots.length; i++) {
-      translateSubtree(roots[i]);
+function isDescendantOfAny(node, rootsSet, rootsArr) {
+  var cur = node.parentNode;
+  while (cur) {
+    if (rootsSet ? rootsSet.has(cur) : rootsArr.indexOf(cur) !== -1) {
+      return true;
     }
-  });
+    cur = cur.parentNode;
+  }
+  return false;
+}
+
+function flushPendingRoots() {
+  flushTimer = 0;
+  if (!hasActiveOverlay(currentLang)) {
+    pendingRoots.length = 0;
+    return;
+  }
+  if (pendingRoots.length === 0) return;
+  var raw = pendingRoots.slice();
+  pendingRoots.length = 0;
+  var seen = typeof Set !== 'undefined' ? new Set() : null;
+  var unique = [];
+  for (var i = 0; i < raw.length; i++) {
+    var node = raw[i];
+    if (!node || node.isConnected === false) continue;
+    if (seen) {
+      if (seen.has(node)) continue;
+      seen.add(node);
+    } else {
+      if (unique.indexOf(node) !== -1) continue;
+    }
+    unique.push(node);
+  }
+  for (var j = 0; j < unique.length; j++) {
+    var target = unique[j];
+    if (unique.length > 1 && isDescendantOfAny(target, seen, unique)) {
+      continue;
+    }
+    translateSubtree(target);
+  }
+}
+
+function scheduleFlushPending() {
+  if (flushTimer || typeof window === 'undefined') return;
+  if (!hasActiveOverlay(currentLang)) {
+    pendingRoots.length = 0;
+    return;
+  }
+  flushTimer = setTimeout(flushPendingRoots, I18N_DEBOUNCE_MS);
+}
+
+function disconnectObserver() {
+  if (flushTimer) {
+    clearTimeout(flushTimer);
+    flushTimer = 0;
+  }
+  pendingRoots.length = 0;
+  if (i18nObserver) {
+    try {
+      i18nObserver.disconnect();
+    } catch (_) {}
+    i18nObserver = null;
+  }
+}
+
+function shouldSkipMutationNode(node) {
+  if (!node) return true;
+  if (node.nodeType === 3) {
+    var parent = node.parentNode;
+    if (!parent || parent.nodeType !== 1) return true;
+    if (currentLang === 'en' && node.data && node.data.length < 60 && !(origTextMap && origTextMap.has(node))) {
+      return true;
+    }
+    return isIconOrCodeAncestor(parent);
+  }
+  if (node.nodeType === 1) {
+    if (SKIP_TAGS[node.tagName]) return true;
+    return isIconOrCodeAncestor(node);
+  }
+  return true;
+}
+
+function enqueuePendingRoot(node) {
+  if (!node || pendingRoots.indexOf(node) !== -1) return;
+  pendingRoots.push(node);
 }
 
 function ensureObserverInstalled() {
+  if (!hasActiveOverlay(currentLang)) return;
   if (i18nObserver || typeof MutationObserver === 'undefined' || typeof document === 'undefined' || !document.body) {
     return;
   }
   i18nObserver = new MutationObserver(function(mutations) {
-    if (isMutatingDom) return;
+    if (isMutatingDom || !hasActiveOverlay(currentLang)) return;
     for (var i = 0; i < mutations.length; i++) {
       var m = mutations[i];
       if (m.type === 'characterData') {
-        if (m.target) pendingRoots.push(m.target);
+        if (m.target && !shouldSkipMutationNode(m.target)) {
+          enqueuePendingRoot(m.target);
+        }
       } else if (m.type === 'attributes') {
-        if (m.target) processElementAttrs(m.target);
+        if (m.target && !SKIP_ATTR_TAGS[m.target.tagName]) {
+          processElementAttrs(m.target);
+        }
       } else if (m.type === 'childList' && m.addedNodes && m.addedNodes.length > 0) {
         for (var j = 0; j < m.addedNodes.length; j++) {
           var an = m.addedNodes[j];
-          if (an && (an.nodeType === 1 || an.nodeType === 3)) {
-            pendingRoots.push(an);
+          if (!shouldSkipMutationNode(an)) {
+            enqueuePendingRoot(an);
           }
         }
       }
@@ -469,4 +557,12 @@ function ensureObserverInstalled() {
     attributes: true,
     attributeFilter: TRANSLATED_ATTRS
   });
+}
+
+function syncObserverState() {
+  if (hasActiveOverlay(currentLang)) {
+    ensureObserverInstalled();
+  } else {
+    disconnectObserver();
+  }
 }

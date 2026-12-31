@@ -106,7 +106,6 @@
     var sheet = document.createElement('style');
     sheet.id = 'agy-ui-style-css';
     var row = 'html:is([data-agy-ui-style="official"],[data-agy-ui-style="upstream"],[data-agy-ui-style="repo"]) #agy-ui-style-row';
-    var touch = 'html[data-agy-ui-style="upstream"]';
     var repo = 'html[data-agy-ui-style="repo"]';
     sheet.textContent = `
       ${row} { display:flex; flex-wrap:wrap; align-items:center; gap:12px; padding:10px 12px; color:var(--foreground); }
@@ -116,21 +115,6 @@
       ${row} button { flex:1; min-height:38px; padding:4px; border-radius:9px; color:var(--secondary-foreground); cursor:pointer; }
       ${row} button[aria-pressed="true"] { background:var(--primary); color:var(--primary-foreground); }
       ${row} button:focus-visible { outline:2px solid var(--link); outline-offset:2px; }
-      ${touch} #agy-mobile-update-pill { top:calc(54px + env(safe-area-inset-top, 0px)) !important; }
-      ${touch} [class~="w-[600px]"] { max-width:100% !important; }
-      @supports (height:100dvh) {
-        ${touch} .h-screen { height:100dvh !important; }
-        ${touch} .min-h-screen { min-height:100dvh !important; }
-        ${touch} [class~="max-h-[70vh]"] { max-height:70dvh !important; }
-        ${touch} [class~="max-h-[80vh]"] { max-height:80dvh !important; }
-        ${touch} [class~="max-h-[85vh]"] { max-height:85dvh !important; }
-        ${touch} [class~="max-h-[90vh]"] { max-height:90dvh !important; }
-      }
-      @media (hover:none) and (pointer:coarse) {
-        ${touch} .opacity-0[class*="group-hover"][class*=":opacity-100"]:not(:focus-within):not(:active) { opacity:.65 !important; }
-        ${touch} button:is(.h-5.w-5,.h-6.w-6):not(.absolute,.fixed,.sticky) { position:relative; }
-        ${touch} button:is(.h-5.w-5,.h-6.w-6)::after { content:""; position:absolute; inset:-6px; }
-      }
       ${repo} [data-testid="conversation-list-sidebar"] { background-color:var(--sidebar); }
       ${repo} [data-testid="conversation-view"] { background-color:var(--background); }
       ${repo} .agy-lexical-composer { background-color:var(--card); border-radius:12px; box-shadow:inset 0 0 0 1px var(--card-border); }

@@ -1,11 +1,12 @@
 /**
  * patches/web_optimizations/toolbar-prefs.js - Persisted chat input toolbar
- * visibility preferences (hide permissions preset selector / hide Voice mode
- * button). Applied before main.js mounts so hidden controls never flash.
+ * and terminal extra-keys visibility preferences. Applied before main.js mounts
+ * so hidden controls never flash.
  */
 var TOOLBAR_PREF_KEYS = {
   hidePermissions: 'agy_hide_permissions_selector',
-  hideVoice: 'agy_hide_voice_button'
+  hideVoice: 'agy_hide_voice_button',
+  hideTerminalExtraKeys: 'agy_hide_terminal_extrakeys'
 };
 
 function readToolbarBool(storageKey) {
@@ -33,6 +34,7 @@ function applyToolbarPrefAttrs(doc) {
   if (!root) return;
   var hidePerm = readToolbarBool(TOOLBAR_PREF_KEYS.hidePermissions);
   var hideVoice = readToolbarBool(TOOLBAR_PREF_KEYS.hideVoice);
+  var hideEk = readToolbarBool(TOOLBAR_PREF_KEYS.hideTerminalExtraKeys);
 
   if (hidePerm) {
     root.setAttribute('data-agy-hide-permissions', '1');
@@ -43,6 +45,11 @@ function applyToolbarPrefAttrs(doc) {
     root.setAttribute('data-agy-hide-voice', '1');
   } else {
     root.removeAttribute('data-agy-hide-voice');
+  }
+  if (hideEk) {
+    root.setAttribute('data-agy-hide-term-extrakeys', '1');
+  } else {
+    root.removeAttribute('data-agy-hide-term-extrakeys');
   }
 }
 
@@ -57,7 +64,8 @@ function installToolbarPrefs(global, doc) {
       st.textContent = [
         'html[data-agy-hide-permissions="1"] [data-testid="permissions-selector-trigger"] { display: none !important; }',
         'html[data-agy-hide-voice="1"] [data-testid="voice-live-pill"] { display: none !important; }',
-        'html[data-agy-hide-voice="1"] span:has(> [data-testid="voice-live-pill"]) { display: none !important; }'
+        'html[data-agy-hide-voice="1"] span:has(> [data-testid="voice-live-pill"]) { display: none !important; }',
+        'html[data-agy-hide-term-extrakeys="1"] [data-agy-term-extrakeys] { display: none !important; }'
       ].join('\n');
       (doc.head || doc.documentElement).appendChild(st);
     }
@@ -66,7 +74,8 @@ function installToolbarPrefs(global, doc) {
       get: function() {
         return {
           hidePermissions: readToolbarBool(TOOLBAR_PREF_KEYS.hidePermissions),
-          hideVoice: readToolbarBool(TOOLBAR_PREF_KEYS.hideVoice)
+          hideVoice: readToolbarBool(TOOLBAR_PREF_KEYS.hideVoice),
+          hideTerminalExtraKeys: readToolbarBool(TOOLBAR_PREF_KEYS.hideTerminalExtraKeys)
         };
       },
       set: function(key, hidden) {

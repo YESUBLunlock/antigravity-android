@@ -65,6 +65,15 @@ public final class ShellBridgeInstaller {
                 + "fi\n";
     }
 
+    private static String buildTzExportSnippet() {
+        return "if [ -z \"${TZ:-}\" ] && [ -x /system/bin/getprop ]; then\n"
+                + "  _agy_tz=\"$(/system/bin/getprop persist.sys.timezone 2>/dev/null || true)\"\n"
+                + "  [ -n \"$_agy_tz\" ] && TZ=\"$_agy_tz\"\n"
+                + "  unset _agy_tz\n"
+                + "fi\n"
+                + "export TZ=\"${TZ:-UTC}\"\n";
+    }
+
     public static synchronized void installFallbackBridges(File bin) {
         installFallbackBridges(bin, null);
     }
@@ -110,6 +119,7 @@ public final class ShellBridgeInstaller {
                 + "export HOME=" + h + "\n"
                 + "export ANTIGRAVITY_APP_DATA_DIR=\"$HOME/.gemini/antigravity-app\"\n"
                 + "export TMPDIR=\"$PREFIX/tmp\"\n"
+                + buildTzExportSnippet()
                 + buildLdPreloadSnippet()
                 + "export LD_LIBRARY_PATH=\"$PREFIX/lib\"\n"
                 + "export PATH=\"$PREFIX/bin:" + rbin + ":$HOME/.gemini/antigravity-app/bin:$HOME/.local/bin:/system/bin\"\n"
@@ -146,7 +156,22 @@ public final class ShellBridgeInstaller {
                 bos.write(buf, 0, n);
             }
             byte[] raw = bos.toByteArray();
-            if (raw.length > 0 && (!dst.isFile() || dst.length() != raw.length)) {
+            boolean sameBytes = false;
+            if (raw.length > 0 && dst.isFile() && dst.length() == raw.length) {
+                try (InputStream existingIn = new FileInputStream(dst)) {
+                    byte[] existing = new byte[raw.length];
+                    int off = 0;
+                    while (off < existing.length) {
+                        int r = existingIn.read(existing, off, existing.length - off);
+                        if (r <= 0) break;
+                        off += r;
+                    }
+                    sameBytes = (off == raw.length) && java.util.Arrays.equals(existing, raw);
+                } catch (Throwable ignored) {
+                    sameBytes = false;
+                }
+            }
+            if (raw.length > 0 && !sameBytes) {
                 File tmp = new File(libDir, "libagy-go-dns.so.tmp");
                 try (OutputStream out = new FileOutputStream(tmp)) {
                     out.write(raw);
@@ -660,6 +685,7 @@ public final class ShellBridgeInstaller {
                     + "export TERM=\"xterm-256color\"\n"
                     + "export LANG=\"C.UTF-8\"\n"
                     + "export LC_ALL=\"C.UTF-8\"\n"
+                    + buildTzExportSnippet()
                     + "export LD_LIBRARY_PATH=\"$PREFIX/lib\"\n"
                     + buildLdPreloadSnippet()
                     + "export PATH=\"$PREFIX/bin:" + rbin + ":$HOME/.gemini/antigravity-app/bin:$HOME/.local/bin:/system/bin\"\n"

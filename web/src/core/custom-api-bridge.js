@@ -236,30 +236,7 @@ function triggerCustomApiModelFetch() {
 
 function findModelsSettingsMount() {
   if (typeof document === 'undefined') return null;
-  var quota = document.getElementById('models-quota')
-    || document.querySelector('[data-testid="models-quota-section"]');
-  if (quota) {
-    var target = quota;
-    if (target.parentElement
-        && target.parentElement.childElementCount === 1
-        && String(target.parentElement.className || '').indexOf('w-full') >= 0) {
-      target = target.parentElement;
-    }
-    if (target.parentElement) {
-      return { container: target.parentElement, beforeNode: target };
-    }
-  }
-  var plan = document.getElementById('models-plan');
-  if (plan) {
-    var cur = plan.parentElement;
-    for (var i = 0; cur && i < 4; i++) {
-      if (cur.parentElement && cur.parentElement.childElementCount >= 2) {
-        return { container: cur.parentElement, beforeNode: null };
-      }
-      cur = cur.parentElement;
-    }
-  }
-  return null;
+  return document.getElementById('agy-models-custom-api-anchor');
 }
 
 function saveCustomApiForm(relaunchAfter) {
@@ -335,10 +312,8 @@ function saveCustomApiForm(relaunchAfter) {
 
 function renderSettingsCustomApiSection() {
   if (typeof document === 'undefined') return;
-  var mount = findModelsSettingsMount();
-  if (!mount || !mount.container) return;
-
-  var container = mount.container;
+  var container = findModelsSettingsMount();
+  if (!container) return;
   var sec = document.getElementById('agy-settings-custom-api-section');
   if (sec && sec.parentElement === container) {
     var active = document.activeElement;
@@ -712,11 +687,8 @@ function renderSettingsCustomApiSection() {
 
     sec.appendChild(hdrWrap);
     sec.appendChild(card);
-
-    container.insertBefore(sec, mount.beforeNode || null);
-  } else if (sec.parentElement !== container) {
-    container.insertBefore(sec, mount.beforeNode || null);
   }
+  if (sec.parentElement !== container) container.appendChild(sec);
 
   // Sync labels & persisted values
   var st = readNativeCustomApiSettings();
@@ -877,22 +849,30 @@ function renderSettingsCustomApiSection() {
   }
   try {
     var obs = new MutationObserver(function(mutations) {
+      var removedMount = false;
       for (var i = 0; i < mutations.length; i++) {
         if (mutations[i].target.closest?.('#agy-settings-custom-api-section')) continue;
-        if (mutations[i].addedNodes && mutations[i].addedNodes.length > 0) {
-          if (document.getElementById('models-quota') || document.querySelector('[data-testid="models-quota-section"]')) {
+        if (mutations[i].removedNodes && mutations[i].removedNodes.length > 0) {
+          for (var j = 0; j < mutations[i].removedNodes.length; j++) {
+            var removed = mutations[i].removedNodes[j];
+            if (removed && removed.nodeType === 1 && (removed.id === 'agy-models-custom-api-anchor' || removed.querySelector?.('#agy-models-custom-api-anchor'))) {
+              removedMount = true;
+            }
+          }
+        }
+if (removedMount || (mutations[i].addedNodes && mutations[i].addedNodes.length > 0)) {
+          if (findModelsSettingsMount()) {
             scheduleRender();
             return;
           }
         }
       }
     });
-    if (document.body) {
+    function observeSettings() {
       obs.observe(document.body, { childList: true, subtree: true });
-    } else {
-      document.addEventListener('DOMContentLoaded', function() {
-        if (document.body) obs.observe(document.body, { childList: true, subtree: true });
-      });
+      if (findModelsSettingsMount()) scheduleRender();
     }
+    if (document.body) observeSettings();
+    else document.addEventListener('DOMContentLoaded', observeSettings);
   } catch (e) {}
 })();

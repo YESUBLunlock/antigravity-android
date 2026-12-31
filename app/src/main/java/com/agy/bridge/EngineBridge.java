@@ -19,9 +19,14 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
@@ -30,8 +35,38 @@ import java.util.zip.ZipInputStream;
 /** Engine status and Android-native Marketplace plugin installer exposed to the Web UI. */
 public final class EngineBridge {
 
+    public static final String ANDROID_MARKETPLACE = "antigravity-android";
+    public static final String ANDROID_NATIVE_MARKER = ".android_native.json";
+
     private static final String ANDROID_PLUGINS_RAW_BASE =
             "https://raw.githubusercontent.com/Yhoanes/antigravity-android-plugins/main/plugins/";
+
+    static final Set<String> KNOWN_ANDROID_NATIVE_PLUGINS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+            "agy-video-studio",
+            "peakcut",
+            "agy-device-hub",
+            "agy-remotion",
+            "craft-anything",
+            "cli-anything",
+            "artex-audit",
+            "artex-recon",
+            "artex-defense",
+            "unity-android",
+            "game-studio",
+            "github",
+            "chrome-devtools-plugin",
+            "android-cli-plugin",
+            "science",
+            "agy-adb-bridge",
+            "agy-office-studio"
+    )));
+
+    private static final Set<String> UPSTREAM_COLLIDING_ANDROID_PORTS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+            "github",
+            "chrome-devtools-plugin",
+            "android-cli-plugin",
+            "science"
+    )));
 
     private static final Pattern SAFE_PLUGIN_NAME =
             Pattern.compile("^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$");
@@ -52,7 +87,8 @@ public final class EngineBridge {
     }
 
     public int getPort() {
-        return runtime.getHttpsPort();
+        int active = CoreRuntimeState.httpsPort;
+        return active > 0 ? active : runtime.getHttpsPort();
     }
 
     public String getBaseUrl() {
@@ -61,7 +97,7 @@ public final class EngineBridge {
             int q = url.indexOf('?');
             return q >= 0 ? url.substring(0, q) : url;
         }
-        return CoreUrl.baseUrl(runtime.getHttpsPort());
+        return CoreUrl.baseUrl(getPort());
     }
 
     public String getCsrfToken() {
@@ -118,13 +154,9 @@ public final class EngineBridge {
         return candidate;
     }
 
-    private static String resolveAndroidOverrideUrl(String safeName, String archiveUrl) {
-        if ("agy-video-studio".equals(safeName)
-                || "craft-anything".equals(safeName)
-                || "chrome-devtools-plugin".equals(safeName)
-                || "android-cli-plugin".equals(safeName)
-                || "science".equals(safeName)) {
-            if (archiveUrl == null || archiveUrl.isEmpty() || archiveUrl.contains("gstatic.com")) {
+    static String resolveAndroidOverrideUrl(String safeName, String archiveUrl) {
+        if (KNOWN_ANDROID_NATIVE_PLUGINS.contains(safeName)) {
+            if (archiveUrl == null || archiveUrl.trim().isEmpty() || archiveUrl.contains("gstatic.com")) {
                 return ANDROID_PLUGINS_RAW_BASE + safeName + "/" + safeName + ".zip";
             }
         }
@@ -132,6 +164,28 @@ public final class EngineBridge {
             return archiveUrl.trim();
         }
         return "https://www.gstatic.com/antigravity/plugins/" + safeName + "/" + safeName + ".zip";
+    }
+
+    static boolean isAndroidNativeInstall(String safeName, String archiveUrl,
+                                          String catalogId, String marketplace,
+                                          String version, File stagedDir) {
+        if (ANDROID_MARKETPLACE.equals(marketplace)) {
+            return true;
+        }
+        if (catalogId != null && catalogId.startsWith(ANDROID_MARKETPLACE + "/")) {
+            return true;
+        }
+        if (archiveUrl != null && archiveUrl.contains("Yhoanes/antigravity-android-plugins")) {
+            return true;
+        }
+        if (version != null && version.trim().toLowerCase(Locale.US).endsWith("-android")) {
+            return true;
+        }
+        if (stagedDir != null && (new File(stagedDir, ANDROID_NATIVE_MARKER).isFile()
+                || new File(stagedDir, "install-plugin.sh").isFile())) {
+            return true;
+        }
+        return KNOWN_ANDROID_NATIVE_PLUGINS.contains(safeName);
     }
 
     public String installMarketplacePlugin(String pluginName, String archiveUrl,
@@ -216,6 +270,25 @@ public final class EngineBridge {
 
             postProcessPluginDir(stagingDir, true);
 
+            String resolvedVersion = (version != null && !version.trim().isEmpty())
+                    ? version.trim() : readPluginJsonVersion(stagingDir);
+            if (resolvedVersion.isEmpty()) {
+                resolvedVersion = "1.0.0";
+            }
+            boolean androidNative = isAndroidNativeInstall(
+                    safeName, urlStr, catalogId, marketplace, resolvedVersion, stagingDir);
+            String effectiveMarketplace = androidNative
+                    ? ANDROID_MARKETPLACE
+                    : (marketplace != null && !marketplace.trim().isEmpty()
+                            ? marketplace.trim() : "antigravity-plugins-official");
+            String effectiveId = androidNative
+                    ? (ANDROID_MARKETPLACE + "/plugin/" + safeName)
+                    : (catalogId != null && !catalogId.trim().isEmpty()
+                            ? catalogId.trim() : ("antigravity-plugins-official/plugin/" + safeName));
+            if (androidNative) {
+                writeAndroidNativeMarker(stagingDir, safeName, effectiveId, resolvedVersion, urlStr);
+            }
+
             if (targetDir.exists()) {
                 backupDir = resolveSafePluginChild(pluginsDir, ".backup-" + safeName + "-" + stamp);
                 deleteRecursiveSafe(pluginsDir, backupDir);
@@ -237,10 +310,8 @@ public final class EngineBridge {
                 backupDir = null;
             }
 
-            updateConfigJsonOnInstall(configDir, safeName,
-                    catalogId != null && !catalogId.isEmpty() ? catalogId : ("antigravity-plugins-official/plugin/" + safeName),
-                    marketplace != null && !marketplace.isEmpty() ? marketplace : "antigravity-plugins-official",
-                    version != null && !version.isEmpty() ? version : "1.0.0");
+            updateConfigJsonOnInstall(configDir, safeName, effectiveId, effectiveMarketplace, resolvedVersion);
+            pruneDanglingBinSymlinks(runtime.getAppDataDir());
             org.json.JSONObject ok = new org.json.JSONObject();
             ok.put("success", true);
             ok.put("installDir", safeName);
@@ -281,6 +352,7 @@ public final class EngineBridge {
                 return "{\"success\":false}";
             }
             postProcessPluginDir(targetDir, false);
+            pruneDanglingBinSymlinks(runtime.getAppDataDir());
             return "{\"success\":true}";
         } catch (Exception e) {
             return "{\"success\":false}";
@@ -396,6 +468,105 @@ public final class EngineBridge {
                     throw new IOException("Plugin install hook error: " + e.getMessage(), e);
                 }
             }
+        }
+        repairPluginCliWrappers(runtime.getGeminiDir(), filesDir);
+    }
+
+    /**
+     * Ensures plugin CLI wrappers for {@code github} and {@code android-cli-plugin}
+     * live in {@code $PREFIX/bin} (which survives {@code CoreInstaller.wipe(runtimeDir)})
+     * instead of {@code $HOME/runtime/bin}, and removes stale duplicates in {@code runtime/bin} (Issue #48).
+     */
+    public static int repairPluginCliWrappers(File geminiDir, File filesDir) {
+        if (geminiDir == null || filesDir == null) {
+            return 0;
+        }
+        String homePath = filesDir.getAbsolutePath();
+        File prefixDir = new File(filesDir, "usr");
+        String prefixPath = prefixDir.getAbsolutePath();
+        File prefixBin = new File(prefixDir, "bin");
+        File runtimeBin = new File(filesDir, "runtime/bin");
+        File pluginsDir = new File(new File(geminiDir, "config"), "plugins");
+        if (!pluginsDir.isDirectory()) {
+            return 0;
+        }
+        int repaired = 0;
+
+        File ghDir = new File(pluginsDir, "github");
+        File ghServer = new File(ghDir, "mcp/bin/github-mcp-server");
+        File ghSetup = new File(ghDir, "mcp/bin/github-mcp-setup");
+        if (ghServer.isFile() && !isSymlink(ghServer)) {
+            String serverWrapper = "#!/system/bin/sh\n"
+                    + "export HOME=\"" + homePath + "\"\n"
+                    + "export PREFIX=\"" + prefixPath + "\"\n"
+                    + "export TMPDIR=\"${TMPDIR:-" + prefixPath + "/tmp}\"\n"
+                    + "export LD_LIBRARY_PATH=\"" + prefixPath + "/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\"\n"
+                    + "[ -f \"" + prefixPath + "/lib/libagy-go-dns.so\" ] && export LD_PRELOAD=\"" + prefixPath + "/lib/libagy-go-dns.so${LD_PRELOAD:+:$LD_PRELOAD}\"\n"
+                    + "[ -f \"" + prefixPath + "/etc/tls/cert.pem\" ] && export SSL_CERT_FILE=\"" + prefixPath + "/etc/tls/cert.pem\"\n"
+                    + "if [ -x \"" + prefixPath + "/bin/env\" ]; then\n"
+                    + "    exec \"" + prefixPath + "/bin/env\" \"" + ghServer.getAbsolutePath() + "\" \"$@\"\n"
+                    + "fi\n"
+                    + "exec \"" + ghServer.getAbsolutePath() + "\" \"$@\"\n";
+            if (writeWrapperIfChanged(prefixBin, "github-mcp-server", serverWrapper)) {
+                repaired++;
+            }
+            File stale = new File(runtimeBin, "github-mcp-server");
+            if (stale.exists() || isSymlink(stale)) {
+                stale.delete();
+            }
+        }
+        if (ghSetup.isFile() && !isSymlink(ghSetup)) {
+            String setupWrapper = "#!/system/bin/sh\n"
+                    + "export HOME=\"" + homePath + "\"\n"
+                    + "export PREFIX=\"" + prefixPath + "\"\n"
+                    + "exec \"" + ghSetup.getAbsolutePath() + "\" \"$@\"\n";
+            if (writeWrapperIfChanged(prefixBin, "github-mcp-setup", setupWrapper)) {
+                repaired++;
+            }
+            File stale = new File(runtimeBin, "github-mcp-setup");
+            if (stale.exists() || isSymlink(stale)) {
+                stale.delete();
+            }
+        }
+
+        File androidCliBin = new File(pluginsDir, "android-cli-plugin/mcp/bin/android");
+        if (androidCliBin.isFile() && !isSymlink(androidCliBin)) {
+            String androidWrapper = "#!/system/bin/sh\n"
+                    + "export HOME=\"" + homePath + "\"\n"
+                    + "export PREFIX=\"" + prefixPath + "\"\n"
+                    + "exec \"" + androidCliBin.getAbsolutePath() + "\" \"$@\"\n";
+            if (writeWrapperIfChanged(prefixBin, "android", androidWrapper)) {
+                repaired++;
+            }
+            File stale = new File(runtimeBin, "android");
+            if (stale.exists() || isSymlink(stale)) {
+                stale.delete();
+            }
+        }
+        return repaired;
+    }
+
+    private static boolean writeWrapperIfChanged(File binDir, String name, String content) {
+        try {
+            if (!binDir.isDirectory() && !binDir.mkdirs()) {
+                return false;
+            }
+            File target = new File(binDir, name);
+            if (target.isFile() && !isSymlink(target)) {
+                try (FileInputStream fis = new FileInputStream(target)) {
+                    String cur = com.agy.util.IoUtil.readAll(fis, "UTF-8");
+                    if (content.equals(cur)) {
+                        FileModeUtil.setExec(target);
+                        return false;
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+            com.agy.util.AtomicFileWriter.writeText(target, content);
+            FileModeUtil.setExec(target);
+            return true;
+        } catch (Exception ignored) {
+            return false;
         }
     }
 
@@ -516,19 +687,61 @@ public final class EngineBridge {
             File pluginsDir = new File(configDir, "plugins");
             File targetDir = resolveSafePluginChild(pluginsDir, safeName);
             deleteRecursiveSafe(pluginsDir, targetDir);
-            File runtimeBin = new File(runtime.appContext().getFilesDir(), "runtime/bin");
+            File filesDir = runtime.appContext().getFilesDir();
+            File runtimeBin = new File(filesDir, "runtime/bin");
+            File prefixBin = new File(filesDir, "usr/bin");
             if ("craft-anything".equals(safeName)) {
                 new File(runtimeBin, "craft-anything-cli").delete();
                 new File(runtimeBin, "craft-ghidra-setup").delete();
+                new File(prefixBin, "craft-anything-cli").delete();
+                new File(prefixBin, "craft-ghidra-setup").delete();
             } else if ("agy-video-studio".equals(safeName)) {
                 new File(runtimeBin, "agy-video-setup").delete();
                 new File(runtimeBin, "agy-video-mcp").delete();
+                new File(prefixBin, "agy-video-setup").delete();
+                new File(prefixBin, "agy-video-mcp").delete();
+            } else if ("github".equals(safeName)) {
+                new File(runtimeBin, "github-mcp-server").delete();
+                new File(runtimeBin, "github-mcp-setup").delete();
+                new File(prefixBin, "github-mcp-server").delete();
+                new File(prefixBin, "github-mcp-setup").delete();
+            } else if ("android-cli-plugin".equals(safeName)) {
+                new File(runtimeBin, "android").delete();
+                new File(prefixBin, "android").delete();
             }
             updateConfigJsonOnUninstall(configDir, safeName);
+            pruneDanglingBinSymlinks(runtime.getAppDataDir());
             return true;
         } catch (Exception e) {
             return false;
         }
+    }
+
+    /**
+     * Removes dangling symlinks under {@code appDataDir/bin} left behind when
+     * plugins are upgraded or replaced (Issue #42).
+     */
+    public static int pruneDanglingBinSymlinks(File appDataDir) {
+        if (appDataDir == null) {
+            return 0;
+        }
+        File binDir = new File(appDataDir, "bin");
+        if (!binDir.isDirectory()) {
+            return 0;
+        }
+        File[] children = binDir.listFiles();
+        if (children == null) {
+            return 0;
+        }
+        int removed = 0;
+        for (File f : children) {
+            if (f != null && isSymlink(f) && !f.exists()) {
+                if (f.delete()) {
+                    removed++;
+                }
+            }
+        }
+        return removed;
     }
 
     private static void deleteRecursiveSafe(File pluginsDir, File target) throws IOException {
@@ -553,6 +766,215 @@ public final class EngineBridge {
             }
         }
         f.delete();
+    }
+
+    /**
+     * Migrates already-installed Android-ported plugins to the isolated
+     * {@code antigravity-android} marketplace namespace and writes a
+     * {@code .android_native.json} marker so {@code language_server}'s startup
+     * auto-upgrade check (which compares official versions by exact string
+     * equality) never overwrites or downgrades them.
+     *
+     * Colliding upstream slugs (github, chrome-devtools-plugin,
+     * android-cli-plugin, science) are only protected when on-disk evidence
+     * confirms the Android port is actually installed, so previously downgraded
+     * desktop installs remain eligible for restoration via the Marketplace UI.
+     */
+    public static int protectAndroidNativePlugins(File geminiDir) {
+        if (geminiDir == null) {
+            return 0;
+        }
+        File configDir = new File(geminiDir, "config");
+        File pluginsDir = new File(configDir, "plugins");
+        if (!pluginsDir.isDirectory()) {
+            return 0;
+        }
+        File cfgFile = new File(configDir, "config.json");
+        org.json.JSONObject root = readJsonObjectStrict(cfgFile);
+        if (root == null) {
+            return 0;
+        }
+        org.json.JSONObject plugins = root.optJSONObject("plugins");
+        File[] children = pluginsDir.listFiles();
+        if (children == null) {
+            return 0;
+        }
+        boolean configModified = false;
+        int migrated = 0;
+        for (File dir : children) {
+            if (dir == null || !dir.isDirectory() || isSymlink(dir) || dir.getName().startsWith(".")) {
+                continue;
+            }
+            try {
+                String safeName = dir.getName();
+                File marker = new File(dir, ANDROID_NATIVE_MARKER);
+                org.json.JSONObject markerObj = marker.isFile() ? readJsonObject(marker) : null;
+                String markerVer = markerObj != null ? markerObj.optString("version", "").trim() : "";
+                File installSh = new File(dir, "install-plugin.sh");
+                String pjVer = readPluginJsonVersion(dir);
+                org.json.JSONObject cfgEntry = plugins != null ? plugins.optJSONObject(safeName) : null;
+                org.json.JSONObject from = cfgEntry != null ? cfgEntry.optJSONObject("installedFrom") : null;
+                String cfgId = from != null ? from.optString("id", "").trim() : "";
+                String cfgMp = from != null ? from.optString("marketplace", "").trim() : "";
+                String cfgVer = from != null ? from.optString("version", "").trim() : "";
+
+                boolean isAndroidPortOnDisk = marker.isFile()
+                        || installSh.isFile()
+                        || pjVer.toLowerCase(Locale.US).endsWith("-android")
+                        || cfgVer.toLowerCase(Locale.US).endsWith("-android")
+                        || ANDROID_MARKETPLACE.equals(cfgMp)
+                        || cfgId.startsWith(ANDROID_MARKETPLACE + "/")
+                        || (KNOWN_ANDROID_NATIVE_PLUGINS.contains(safeName)
+                                && !UPSTREAM_COLLIDING_ANDROID_PORTS.contains(safeName));
+                if (!isAndroidPortOnDisk) {
+                    continue;
+                }
+
+                String expectedId = ANDROID_MARKETPLACE + "/plugin/" + safeName;
+                String bestVer;
+                if (pjVer.toLowerCase(Locale.US).endsWith("-android")) {
+                    bestVer = pjVer;
+                } else if (cfgVer.toLowerCase(Locale.US).endsWith("-android")) {
+                    bestVer = cfgVer;
+                } else if (!pjVer.isEmpty()) {
+                    bestVer = pjVer;
+                } else if (!cfgVer.isEmpty()) {
+                    bestVer = cfgVer;
+                } else if (!markerVer.isEmpty()) {
+                    bestVer = markerVer;
+                } else {
+                    bestVer = "1.0.0";
+                }
+
+                if (cfgEntry == null || from == null
+                        || !expectedId.equals(cfgId)
+                        || !ANDROID_MARKETPLACE.equals(cfgMp)
+                        || cfgVer.isEmpty()) {
+                    if (plugins == null) {
+                        plugins = new org.json.JSONObject();
+                        root.put("plugins", plugins);
+                    }
+                    if (cfgEntry == null) {
+                        cfgEntry = new org.json.JSONObject();
+                        cfgEntry.put("enabled", true);
+                        plugins.put(safeName, cfgEntry);
+                    }
+                    org.json.JSONObject newFrom = new org.json.JSONObject();
+                    newFrom.put("id", expectedId);
+                    newFrom.put("marketplace", ANDROID_MARKETPLACE);
+                    newFrom.put("version", bestVer);
+                    cfgEntry.put("installedFrom", newFrom);
+                    configModified = true;
+                    migrated++;
+                }
+
+                if (!marker.isFile()) {
+                    writeAndroidNativeMarker(dir, safeName, expectedId, bestVer, "");
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        if (configModified) {
+            try {
+                if (!configDir.isDirectory()) {
+                    configDir.mkdirs();
+                }
+                com.agy.util.AtomicFileWriter.writeText(cfgFile, root.toString(2) + "\n");
+            } catch (Exception ignored) {
+                return 0;
+            }
+        }
+        return migrated;
+    }
+
+    public String getInstalledPluginsJson() {
+        return readInstalledPluginsJson(runtime.getGeminiDir());
+    }
+
+    static String readInstalledPluginsJson(File geminiDir) {
+        org.json.JSONObject out = new org.json.JSONObject();
+        if (geminiDir == null) {
+            return out.toString();
+        }
+        File configDir = new File(geminiDir, "config");
+        File pluginsDir = new File(configDir, "plugins");
+        if (!pluginsDir.isDirectory()) {
+            return out.toString();
+        }
+        File cfgFile = new File(configDir, "config.json");
+        org.json.JSONObject root = readJsonObject(cfgFile);
+        org.json.JSONObject plugins = root.optJSONObject("plugins");
+        File[] children = pluginsDir.listFiles();
+        if (children == null) {
+            return out.toString();
+        }
+        for (File dir : children) {
+            if (dir == null || !dir.isDirectory() || isSymlink(dir) || dir.getName().startsWith(".")) {
+                continue;
+            }
+            try {
+                String safeName = dir.getName();
+                File marker = new File(dir, ANDROID_NATIVE_MARKER);
+                org.json.JSONObject markerObj = marker.isFile() ? readJsonObject(marker) : null;
+                String markerVer = markerObj != null ? markerObj.optString("version", "").trim() : "";
+                String pjVer = readPluginJsonVersion(dir);
+                org.json.JSONObject cfgEntry = plugins != null ? plugins.optJSONObject(safeName) : null;
+                org.json.JSONObject from = cfgEntry != null ? cfgEntry.optJSONObject("installedFrom") : null;
+                String cfgId = from != null ? from.optString("id", "").trim() : "";
+                String cfgMp = from != null ? from.optString("marketplace", "").trim() : "";
+                String cfgVer = from != null ? from.optString("version", "").trim() : "";
+                String ver = !cfgVer.isEmpty() ? cfgVer : (!pjVer.isEmpty() ? pjVer : markerVer);
+                boolean androidNative = marker.isFile()
+                        || ANDROID_MARKETPLACE.equals(cfgMp)
+                        || cfgId.startsWith(ANDROID_MARKETPLACE + "/")
+                        || new File(dir, "install-plugin.sh").isFile()
+                        || pjVer.toLowerCase(Locale.US).endsWith("-android")
+                        || cfgVer.toLowerCase(Locale.US).endsWith("-android")
+                        || (KNOWN_ANDROID_NATIVE_PLUGINS.contains(safeName)
+                                && !UPSTREAM_COLLIDING_ANDROID_PORTS.contains(safeName));
+
+                org.json.JSONObject item = new org.json.JSONObject();
+                item.put("id", cfgId);
+                item.put("marketplace", cfgMp);
+                item.put("version", ver);
+                item.put("androidNative", androidNative);
+                out.put(safeName, item);
+            } catch (Exception ignored) {
+            }
+        }
+        return out.toString();
+    }
+
+    static String readPluginJsonVersion(File pluginDir) {
+        if (pluginDir == null || !pluginDir.isDirectory()) {
+            return "";
+        }
+        File pj = new File(pluginDir, "plugin.json");
+        if (!pj.isFile() || isSymlink(pj)) {
+            return "";
+        }
+        org.json.JSONObject obj = readJsonObjectStrict(pj);
+        if (obj == null) {
+            return "";
+        }
+        return obj.optString("version", "").trim();
+    }
+
+    private static void writeAndroidNativeMarker(File pluginDir, String safeName,
+                                                 String id, String version, String archiveUrl) {
+        try {
+            org.json.JSONObject m = new org.json.JSONObject();
+            m.put("plugin", safeName);
+            m.put("id", id);
+            m.put("marketplace", ANDROID_MARKETPLACE);
+            m.put("version", version != null ? version : "");
+            if (archiveUrl != null && !archiveUrl.isEmpty()) {
+                m.put("archiveUrl", archiveUrl);
+            }
+            com.agy.util.AtomicFileWriter.writeText(
+                    new File(pluginDir, ANDROID_NATIVE_MARKER), m.toString(2) + "\n");
+        } catch (Exception ignored) {
+        }
     }
 
     private static void updateConfigJsonOnInstall(File configDir, String safeName,
@@ -597,15 +1019,22 @@ public final class EngineBridge {
     }
 
     private static org.json.JSONObject readJsonObject(File f) {
-        if (f != null && f.isFile()) {
-            try (FileInputStream fis = new FileInputStream(f)) {
-                String txt = com.agy.util.IoUtil.readAll(fis, "UTF-8").trim();
-                if (!txt.isEmpty()) {
-                    return new org.json.JSONObject(txt);
-                }
-            } catch (Exception ignored) {
-            }
+        org.json.JSONObject strict = readJsonObjectStrict(f);
+        return strict != null ? strict : new org.json.JSONObject();
+    }
+
+    private static org.json.JSONObject readJsonObjectStrict(File f) {
+        if (f == null || !f.isFile() || f.length() == 0) {
+            return new org.json.JSONObject();
         }
-        return new org.json.JSONObject();
+        try (FileInputStream fis = new FileInputStream(f)) {
+            String txt = com.agy.util.IoUtil.readAll(fis, "UTF-8").trim();
+            if (txt.isEmpty()) {
+                return new org.json.JSONObject();
+            }
+            return new org.json.JSONObject(txt);
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 }

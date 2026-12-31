@@ -12,7 +12,7 @@
 
   **Local AI development environment running on Android (ARM64).**
 
-  Android 7+ · ARM64 · Core 2.41.1 · [Standard build 2.41.2-fix8](https://github.com/YESUBLunlock/antigravity-android/actions/workflows/standard-apk.yml) · [Releases](https://github.com/YESUBLunlock/antigravity-android/releases)
+  Android 7+ · ARM64 · Core 2.43.10 · [Standard build 2.43.10](https://github.com/YESUBLunlock/antigravity-android/actions/workflows/standard-apk.yml) · [Releases](https://github.com/YESUBLunlock/antigravity-android/releases)
 
 </div>
 
@@ -20,7 +20,7 @@
 
 ### Overview
 
-**Antigravity for Android** packages official Google Antigravity (Linux ARM64 `2.41.1`) as a standalone Android APK running directly in Android userspace (Bionic + bundled glibc loader) without PRoot, chroot, or virtualization.
+**Antigravity for Android** packages official Google Antigravity (Linux ARM64 `2.43.10`) as a standalone Android APK running directly in Android userspace (Bionic + bundled glibc loader) without PRoot, chroot, or virtualization.
 
 This repository integrates features from both [werdio325-png/antigravity-android](https://github.com/werdio325-png/antigravity-android) and [Yhoanes/antigravity-android](https://github.com/Yhoanes/antigravity-android), keeping a consistent debug signing key for in-place upgrades, a Desktop Mode toggle, and working `2.41.2` builds for both standard and `--region-bypass` editions.
 
@@ -28,11 +28,11 @@ This repository integrates features from both [werdio325-png/antigravity-android
 
 ### Features Included
 
-* **Core `2.41.1` & Android Compatibility (`go1.28-20261207-RC00`):**
+* **Core `2.43.10` & Android Compatibility (`go1.28-20261211-RC00`):**
   * Android 7–16 seccomp patches (`faccessat2`, `fchmodat2`, `pidfd_open`, `copy_file_range`).
   * Terminal sandbox fixes: `CONFIG_USER_NS=n` detection (`exebox.userNamespacesBlocked`) plus `RunCommandHandler.isSandboxEnabled` bypass so `run_command` never hits `libloader.so: invalid argument`.
   * ARMv8.0-A compatibility: `SIGILL` preservation (`rt_sigaction`/`setsig`/`rtsigprocmask`) paired with pure ARMv8.0-A `liblse_compat.so` (`SA_ONSTACK`, LSE/RDM/FCMA emulation).
-  * Optional `--region-bypass` build: updated for `2.41.1` with CLI gate, register-agnostic `PersonalAuthValidator.Validate`, and Voice gate patches.
+  * Optional `--region-bypass` build: updated for `2.43.10` with CLI gate, register-agnostic `PersonalAuthValidator.Validate`, and Voice gate patches.
 * **Native Rust `agy-box` Runtime:**
   * Single ARM64 binary providing parallel `pkg` package management (`git`, `python`, `nodejs`, `clang`, `openjdk-21`), zero-Python `agy-daemon` scheduler, `agy-fix-paths`, `agy-notify`, and direct tool symlinks.
   * Includes `libagy-go-dns.so` (Bionic Go DNS bridge) and pre-bundled Java TLS `cacerts`.
@@ -122,8 +122,8 @@ antigravity-android/
 This repository is a community integration build that preserves all upstream licenses and attribution notices (see [LICENSE](LICENSE) and [NOTICE](NOTICE)):
 
 * **Foundational Android Host:** Derived from [werdio325-png/antigravity-android](https://github.com/werdio325-png/antigravity-android) (Apache License 2.0).
-* **v2.29.0 – v2.41.1 Engineering & Features:** Derived from **[Yhoanes](https://github.com/Yhoanes)** at [Yhoanes/antigravity-android](https://github.com/Yhoanes/antigravity-android) (Rust `agy-box`, Smart Android Marketplace, Craft Anything + ARM64 Ghidra 12.1.4, Live Voice, USB-C OTG bridge, i18n, Backup & Restore, SAF `DocumentsProvider`, universal Sui/Shizuku bridge, OTA updater, and runtime compatibility patches — licensed under Yhoanes's Non-Commercial & Mandatory Attribution terms).
-* **Upstream Core Binary:** Embedded Linux ARM64 `language_server` from official [Google Antigravity](https://antigravity.google) (`2.41.1`).
+* **v2.29.0 – v2.43.10 Engineering & Features:** Derived from **[Yhoanes](https://github.com/Yhoanes)** at [Yhoanes/antigravity-android](https://github.com/Yhoanes/antigravity-android) (Rust `agy-box`, Smart Android Marketplace, Craft Anything + ARM64 Ghidra 12.1.4, Live Voice, USB-C OTG bridge, i18n, Backup & Restore, SAF `DocumentsProvider`, universal Sui/Shizuku bridge, OTA updater, and runtime compatibility patches — licensed under Yhoanes's Non-Commercial & Mandatory Attribution terms).
+* **Upstream Core Binary:** Embedded Linux ARM64 `language_server` from official [Google Antigravity](https://antigravity.google) (`2.43.10`).
 * **Third-Party Components:** PDF.js (Mozilla Foundation, Apache License 2.0).
 
 ---

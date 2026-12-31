@@ -84,12 +84,12 @@ Exposed via `addJavascriptInterface(bridge, "Android")` (and aliased to `window.
 
 ## 3. Layer 3: Patched Go Core Engine (`patches/`)
 
-The core binary (`language_server`, ~252 MB in `v2.41.1`) is a 64-bit ELF executable compiled for Linux AArch64. Because Android kernels and environments diverge from standard GNU/Linux distributions, it undergoes automated Ahead-of-Time patching:
+The core binary (`language_server`, ~268 MB / 256 MiB in `v2.43.10`) is a 64-bit ELF executable compiled for Linux AArch64. Because Android kernels and environments diverge from standard GNU/Linux distributions, it undergoes automated Ahead-of-Time patching:
 
 ```
 [Vanilla Go Core ELF]
         │
-        ├──> groups/syscalls: seccomp bypass (faccessat2/fchmodat2, pidfd_open/copy_file_range -> ENOSYS)
+        ├──> groups/syscalls: Android syscall compatibility and WebRTC interface fallback
         ├──> groups/userns:   Android CONFIG_USER_NS=n detection (exebox.userNamespacesBlocked)
         ├──> groups/sandbox:  disable desktop sandbox (RunCommandHandler.isSandboxEnabled -> false)
         ├──> groups/resolv:   length-preserving DNS path rewrite (/etc/resolv.conf -> etc//resolv.conf)

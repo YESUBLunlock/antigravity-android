@@ -15,7 +15,8 @@
         },
         "plugin": {},
         "logo": "https://raw.githubusercontent.com/Yhoanes/antigravity-android-plugins/main/plugins/agy-video-studio/logo.svg",
-        "version": "2.1.3"
+        "version": "2.1.3",
+        "_androidNative": true
       },
       {
         "marketplace": "antigravity-plugins-official",
@@ -30,7 +31,8 @@
         },
         "plugin": {},
         "logo": "https://raw.githubusercontent.com/Yhoanes/antigravity-android-plugins/main/plugins/craft-anything/logo.svg",
-        "version": "0.4.0-r8"
+        "version": "0.4.0-r8",
+        "_androidNative": true
       },
       {
         "marketplace": "antigravity-plugins-official",
@@ -45,7 +47,8 @@
         },
         "plugin": {},
         "logo": "https://raw.githubusercontent.com/Yhoanes/antigravity-android-plugins/main/plugins/github/logo.svg",
-        "version": "2.1.1-android"
+        "version": "2.1.2-android",
+        "_androidNative": true
       },
       {
         "marketplace": "antigravity-plugins-official",
@@ -60,7 +63,8 @@
         },
         "plugin": {},
         "logo": "https://www.gstatic.com/images/branding/productlogos/chrome/v7/192px.svg",
-        "version": "2.0.0-android"
+        "version": "2.0.0-android",
+        "_androidNative": true
       },
       {
         "marketplace": "antigravity-plugins-official",
@@ -75,7 +79,8 @@
         },
         "plugin": {},
         "logo": "https://www.gstatic.com/antigravity/plugins/android-cli-plugin/assets/logo.png?v=9d8234ff50a7",
-        "version": "1.0.16625373-android"
+        "version": "1.0.16625374-android",
+        "_androidNative": true
       },
       {
         "marketplace": "antigravity-plugins-official",
@@ -90,7 +95,8 @@
         },
         "plugin": {},
         "logo": "https://www.gstatic.com/antigravity/buildWithGoogle/science/logo.svg",
-        "version": "1.3.2-android"
+        "version": "1.3.2-android",
+        "_androidNative": true
       },
       {
         "marketplace": "antigravity-plugins-official",
@@ -775,7 +781,7 @@
         },
         "plugin": {},
         "logo": "https://www.gstatic.com/antigravity/plugins/android-cli-plugin/assets/logo.png?v=9d8234ff50a7",
-        "version": "1.0.16625373-android",
+        "version": "1.0.16625374-android",
         "_androidNative": true
       },
       "plugin": {
@@ -797,7 +803,7 @@
         "description": "Core tools and knowledge required to develop for Android.",
         "readme": "<p align=\"center\">\n  <img src=\"assets/logo.png\" alt=\"Android CLI Logo\" width=\"180\" />\n</p>\n\n# Android CLI\n\n**Android CLI** is the official command-line interface that standardizes core Android development competencies for agent-first workflows. It gives coding agents and developers an entry point to the official tools, skills, and documentation needed to build for Android efficiently.\n\nWhether you are scaffolding a new app, launching virtual devices, running fast incremental builds, inspecting live device layouts, or evaluating user journeys, the Android CLI streamlines development directly from your workspace.\n\n---\n\n## 🚀 Key Capabilities\n\n### 🛠️ Project Scaffolding\n- Initialize modern Android projects from official templates using `android create`.\n- Pre-configured with the latest Android Gradle Plugin (AGP), Jetpack Compose, and best practices.\n- Print environment information including SDK location, connected devices, and configuration variables using `android info` (use specific fields to narrow the output).\n\n### 📱 Device & Emulator Management\n- Inspect, create, and launch Android Virtual Devices (AVDs) directly from the terminal with `android emulator`.\n- Deploy and launch applications with fast delta installs using `android run`.\n\n### 🧠 Agent Skills Management\n- The `android skills` command provides an official way to discover, install, update, and manage recommended skills.\n- Skills installed using this command aren't removed if the Android plugin for Antigravity is uninstalled.\n\n### 🔍 UI Layout Inspection & Screen Analysis\n- Extract the live application layout tree in structured JSON using `android layout`.\n- Inspect UI hierarchies, interactive bounds, accessibility attributes, and focus states.\n- Capture device screenshots and resolve visual coordinates for automated interactions using `android screen`.\n\n### 🧪 Journey Testing\n- Test end-to-end user flows with Journey tests defined using natural language, using `android layout` and visual verification.\n- Output structured Markdown reports detailing pass/fail statuses, ADB interaction commands, and verification screenshots.\n\n### 📚 Official Android Knowledge Base\n- Search authoritative, up-to-date Android developer documentation directly from the CLI via `android docs search \"<query>\"`.\n- Fetch full articles and migration guides using `android docs fetch kb://...`.\n\n### 🖥️ Device Hub & Compose Preview Panes\n- **Android Device Hub**: list, start, stop, create, and remove Android Virtual Devices, and mirror and control emulators and physical devices connected to adb, in a side pane.\n- **Android Compose Preview**: render Jetpack Compose `@Preview` functions with `android preview` and review the results in a side pane.\n- Both panes are served by the Android CLI (`android sidecar run <name>`), which downloads their implementation on first use.\n\n---\n\n## 📦 On-Device Android ARM64 Setup (Antigravity for Android)\n\nOn **Antigravity for Android (`aarch64`)**, the native on-device `android` CLI bridge is **bundled and pre-installed automatically** at `$HOME/runtime/bin/android` — no external desktop installer is needed.\n\n1. Enable **Shizuku** on your Android device (via Wireless Debugging) whenever you want live UI inspection, screenshots, or silent APK installs.\n2. Verify connection status from the Antigravity terminal or chat:\n   ```bash\n   android --version\n   android status\n   ```\n\n> [!IMPORTANT]\n> Do **not** run desktop `linux_x86_64/install.sh` scripts on Android Bionic ARM64 devices; use the bundled `android` bridge + `rish` directly.\n\n---\n\n## 💡 Starter Prompts\n\nOnce enabled, try asking your agent:\n\n1. **Creating a new Android project**:\n   > *\"Create a new Android project called MyFirstApp using the empty-activity template\"*\n\n2. **Running on a device**:\n   > *\"Run my app on a Samsung Galaxy Ultra device.\"*\n\n3. **Testing & Play readiness**:\n   > *\"Test my app and make sure that it's ready to publish to Google Play.\"*\n\n---\n\n## 📖 Command Reference\n\n| Command | Description |\n| :--- | :--- |\n| `android create` | Initialize a new Android project from available templates. |\n| `android describe` | Generate descriptive build target and artifact metadata for a project. |\n| `android run` | Build, deploy, and launch an application on a connected device or emulator. |\n| `android layout` | Returns the active UI layout tree in JSON format (supports `--pretty` and `--diff`). |\n| `android screen` | Commands to view, capture, and target UI elements visually on device. |\n| `android emulator` | Create, start, stop, and list Android Virtual Devices (AVDs). |\n| `android sdk` | Manage Android SDK packages, platforms, and build tools. |\n| `android docs` | Search and fetch documentation from the official Android Knowledge Base. |\n| `android info` | Print environment information including SDK location, connected devices, and configuration variables. Use specific fields to narrow the output. |\n| `android init` | Initialize the environment and install default Android CLI agent skills (skills that are installed aren't removed if the Android plugin for Antigravity is uninstalled). |\n| `android skills` | Manage Android CLI skills (search, add, remove, list, update). Skills that are installed aren't removed if the Android plugin for Antigravity is uninstalled. |\n| `android update` | Update the Android CLI to the latest version. |\n\n---\n\nFor more documentation, visit [developer.android.com/tools/agents/android-cli](https://developer.android.com/tools/agents/android-cli).\n",
         "logo": "https://www.gstatic.com/antigravity/plugins/android-cli-plugin/assets/logo.png?v=9d8234ff50a7",
-        "version": "1.0.16625373-android",
+        "version": "1.0.16625374-android",
         "suggestedPrompts": [
           "Create a new Android project called MyFirstApp using the empty-activity template",
           "Run my app on a Samsung Galaxy Ultra device.",
@@ -2174,13 +2180,13 @@
         },
         "plugin": {},
         "logo": "https://raw.githubusercontent.com/Yhoanes/antigravity-android-plugins/main/plugins/github/logo.svg",
-        "version": "2.1.1-android",
+        "version": "2.1.2-android",
         "_androidNative": true
       },
       "plugin": {
         "name": "github",
         "displayName": "GitHub",
-        "version": "2.1.1-android",
+        "version": "2.1.2-android",
         "logo": "https://raw.githubusercontent.com/Yhoanes/antigravity-android-plugins/main/plugins/github/logo.svg",
         "description": "91 native ARM64 GitHub MCP tools (repos, PRs, code review, issues, Actions CI/CD, code search & security) + 1-command Bionic Git/GH OAuth bridge — 100% local on Android without Docker.",
         "readme": "# GitHub (`v2.1.1-android`) — Servidor MCP Nativo ARM64 + Puente Git/OAuth para Android\n\nPlugin oficial nativo **ARM64 (`aarch64`)** para **Antigravity for Android** que ejecuta localmente el motor oficial **`github-mcp-server` (`v2.1.0`) con sus 91 herramientas MCP** sin requerir Docker, integrando además detección automática de sesión (`gh` / `.netrc` / PAT) y parches Bionic para `git` y `gh`.\n\n---\n\n## ¿Por qué este plugin nativo en Android?\n\nEn escritorio, la integración local de GitHub suele requerir **Docker** (`ghcr.io/github/github-mcp-server`), lo cual no puede ejecutarse en teléfonos Android sin root. Esta edición **`Built for Android`** incluye:\n\n| Componente | Descripción |\n| :--- | :--- |\n| **`github-mcp-server` (`v2.1.0` ARM64)** | Binario nativo `aarch64` con los **21 toolsets activados (91 herramientas MCP)**: Repositorios, Ramas, Commits, Pull Requests, Code Review, Issues, GitHub Actions CI/CD, Dependabot, Code Security, Discussions, Gists y Proyectos. |\n| **Auto-Detección de Credenciales (`<2 ms`)** | `start-mcp.sh` detecta automáticamente tu sesión existente en `~/.config/gh/hosts.yml`, `~/.netrc`, `~/.config/github-mcp/token` o variables `GITHUB_PERSONAL_ACCESS_TOKEN` / `GH_TOKEN`. |\n| **`github-mcp-setup` (1 Comando)** | Instala `git` + `gh` si faltan, abre el login OAuth (`https://github.com/login/device`) directo en el navegador de Android vía `xdg-open` y configura `GODEBUG=netdns=cgo`, `GIT_EXEC_PATH` y `~/.netrc` (`0600`) para que `git push` nunca falle por `/bin/sh` ni DNS. |\n| **Modo Zero-Day Siempre En Verde** | Si lo instalas en un teléfono nuevo sin cuenta vinculada, el servidor MCP arranca en `<1s` en verde y guía el inicio de sesión con `github_android_status`. |\n\n---\n\n## Activación Rápida\n\n1. Instálalo con un toque desde **Customizations &rarr; Marketplace &rarr; Built for Android &rarr; GitHub**.\n2. Si ya iniciaste sesión con `gh` en el dispositivo, **las 91 herramientas quedan activas al instante**.\n3. Si aún no has vinculado tu cuenta de GitHub, ejecuta una vez:\n\n```bash\ngithub-mcp-setup\n```\n",
@@ -2195,7 +2201,7 @@
             "serverName": "github",
             "originalServerName": "github",
             "pluginName": "github",
-            "pluginVersion": "2.1.1-android"
+            "pluginVersion": "2.1.2-android"
           }
         ],
         "suggestedPrompts": [

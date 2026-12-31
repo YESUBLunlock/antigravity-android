@@ -1,4 +1,4 @@
-<!-- agy-agents-rev: 2 -->
+<!-- agy-agents-rev: 3 -->
 # Antigravity Android Agent Rules & Environment Guidelines
 
 > [!NOTE]
@@ -72,6 +72,7 @@
   rish -c 'id'
   ```
   (`uid=0` = Root, `uid=2000` = Shizuku/ADB shell, `u0_a*` = standard app permissions.)
+- **Non-interactive calls:** `rish -c` defaults to 120 seconds (exit 124 on timeout). Use `rish -n -T 30 -c 'id'` for a closed stdin and a 30-second limit.
 - **Quoting, Ownership & SELinux Rules:**
   - Prefer single quotes (`rish -c '...'`) so `$VAR`, subshells, and pipes expand inside the privileged shell rather than the outer shell.
   - **Avoid Ownership Pollution & SELinux Read Blocks:** Do not write files directly into `$HOME` as root/shell (breaks normal-user write permissions), and do not assume the normal `u0_a*` process can read root/shell-created files in `/data/local/tmp` (often blocked by SELinux). Instead, pipe stdout from `rish` into a file redirected by the normal shell under `$TMPDIR`.

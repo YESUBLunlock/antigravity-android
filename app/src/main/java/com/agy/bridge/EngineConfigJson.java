@@ -34,7 +34,7 @@ public final class EngineConfigJson {
             o.put("appVersion", RuntimeConfig.CORE_VERSION);
             o.put("releaseChannel", "stable");
             o.put("devMode", false);
-            o.put("enginePort", runtime.getHttpsPort());
+            o.put("enginePort", engine.getPort());
             o.put("engineBaseUrl", engine.getBaseUrl());
             o.put("filesDir", appContext.getFilesDir().getAbsolutePath());
             o.put("runtimeDir", runtime.getRuntimeDir().getAbsolutePath());
@@ -45,10 +45,7 @@ public final class EngineConfigJson {
             o.put("rootAvailable", shizuku.isRootAvailable());
             o.put("privilegeMode", ShizukuBridge.getPrivilegeMode());
             o.put("theme", theme.getTheme());
-            String resolvedLang = com.agy.i18n.AppLanguageManager.resolveLanguage(appContext);
-            String upstreamLocale = "zh-cn".equals(resolvedLang) ? "zh-CN"
-                    : ("zh-tw".equals(resolvedLang) ? "zh-TW"
-                    : ("es".equals(resolvedLang) || "ru".equals(resolvedLang) ? resolvedLang : "en"));
+            String upstreamLocale = com.agy.i18n.AppLanguageManager.resolveUpstreamLocale(appContext);
             o.put("locale", upstreamLocale);
             return o.toString();
         } catch (Exception e) {

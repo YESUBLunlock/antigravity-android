@@ -55,12 +55,16 @@ public final class FileModeUtil {
         }
     }
 
-    /** EnvInstaller semantics: chmod 755 before the Java fallback bits. */
+    /** EnvInstaller semantics: native Os.chmod 0755 with rawChmod fallback. */
     public static void setExec(File file) {
         if (file == null || !file.exists()) {
             return;
         }
-        ChmodRunner.rawChmod(file, "755");
+        try {
+            Os.chmod(file.getAbsolutePath(), 0755);
+        } catch (ErrnoException ignored) {
+            ChmodRunner.rawChmod(file, "755");
+        }
         file.setReadable(true, false);
         if (!file.setExecutable(true, false)) {
             Log.w(TAG, "setExecutable failed: " + file);
@@ -74,11 +78,22 @@ public final class FileModeUtil {
             return;
         }
         for (File file : files) {
+            if (isSymlink(file)) {
+                continue;
+            }
             if (file.isDirectory()) {
                 recursiveSetExec(file);
             } else {
                 setExec(file);
             }
+        }
+    }
+
+    private static boolean isSymlink(File file) {
+        try {
+            return android.system.OsConstants.S_ISLNK(Os.lstat(file.getAbsolutePath()).st_mode);
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 
@@ -94,7 +109,11 @@ public final class FileModeUtil {
     public static void copyPermissions(File src, File dst) {
         try {
             int mode = Os.stat(src.getAbsolutePath()).st_mode & 0777;
-            ChmodRunner.rawChmod(dst, Integer.toOctalString(mode));
+            try {
+                Os.chmod(dst.getAbsolutePath(), mode);
+            } catch (ErrnoException ignored) {
+                ChmodRunner.rawChmod(dst, Integer.toOctalString(mode));
+            }
         } catch (ErrnoException e) {
             Log.w(TAG, "cannot stat mode of " + src + ": " + e);
         }

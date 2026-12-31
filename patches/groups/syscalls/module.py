@@ -144,6 +144,22 @@ def _analyze_enosys_body(body, kind, syscall_imm):
             return "empty", [], body.count(old_mov), 0
         return "ambiguous", [], len(raw_hits), len(pat_hits)
 
+    if kind == "pion_update_interfaces":
+        # Android 11+ blocks bind(AF_NETLINK, NETLINK_ROUTE) with EACCES in untrusted apps,
+        # causing net.Interfaces() to fail in Pion WebRTC stdnet.(*Net).UpdateInterfaces.
+        # Returning nil error when net.Interfaces() fails allows Pion ICE to gather STUN/TURN
+        # candidates instead of aborting webrtc.NewPeerConnection.
+        c_raw = body.count(sig.PION_UPDATE_IF_RAW)
+        c_pat = body.count(sig.PION_UPDATE_IF_PATCH)
+        if c_raw == 1 and c_pat == 0:
+            off = body.find(sig.PION_UPDATE_IF_RAW)
+            return "patch", [(off + 4, sig.PION_UPDATE_IF_PATCH[4:12])], 1, 0
+        if c_raw == 0 and c_pat == 1:
+            return "already", [], 0, 1
+        if c_raw == 0 and c_pat == 0:
+            return "empty", [], 0, 0
+        return "ambiguous", [], c_raw, c_pat
+
     raise ValueError("unknown ENOSYS patch kind: %r" % (kind,))
 
 

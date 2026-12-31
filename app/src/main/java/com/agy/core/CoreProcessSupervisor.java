@@ -6,6 +6,7 @@ import android.system.OsConstants;
 import android.system.StructStat;
 import android.util.Log;
 
+import com.agy.runtime.RuntimeConfig;
 import com.agy.runtime.RuntimeManager;
 import com.agy.runtime.RuntimePaths;
 import com.agy.util.CoreUrl;
@@ -20,7 +21,10 @@ import java.io.InputStreamReader;
 import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 
 /**
  * Supervises the core for its whole life. One pass = install, launch, wait for
@@ -80,17 +84,28 @@ public final class CoreProcessSupervisor {
         }
     }
 
+    private static final int MAX_BIND_CONFLICT_RETRIES = 3;
+
     private void runCoreLocked() {
         int attempt = 0;
+        int bindConflictRetries = 0;
+        Set<Integer> conflictedPorts = new HashSet<>();
         while (!stopping) {
             Writer log = CoreLogWriter.open(appContext.getFilesDir());
             try {
                 CoreRuntimeState.lastError = null;
                 CoreRuntimeState.restarting = false;
-                ensurePortFreeBeforeLaunch(runtime.getHttpsPort(), log);
+                CoreRuntimeState.corePid = 0;
+                CoreRuntimeState.remoteTunnelConnected = false;
+                CoreRuntimeState.remoteTunnelConnecting = false;
+                CoreRuntimeState.remoteWebRtcActive = false;
+                int preferredPort = RuntimeConfig.httpsPort(appContext);
+                int chosenPort = preparePortBeforeLaunch(preferredPort, conflictedPorts, log);
                 if (stopping) {
                     break;
                 }
+                runtime.setHttpsPort(chosenPort);
+                CoreRuntimeState.httpsPort = chosenPort;
                 Process proc = CoreLauncher.launch(runtime, appContext.getFilesDir());
                 process = proc;
 
@@ -99,9 +114,24 @@ public final class CoreProcessSupervisor {
                 streamer.setDaemon(true);
                 streamer.start();
 
-                if (!waitForReady(proc, log)) {
+                if (!waitForReady(proc, chosenPort, log)) {
                     if (stopping) {
                         break;
+                    }
+                    if (bindConflictRetries < MAX_BIND_CONFLICT_RETRIES
+                            && isBindConflictError(CoreRuntimeState.lastError)) {
+                        bindConflictRetries++;
+                        conflictedPorts.add(chosenPort);
+                        Log.w(TAG, "bind conflict on port " + chosenPort
+                                + "; retrying on another loopback port ("
+                                + bindConflictRetries + "/" + MAX_BIND_CONFLICT_RETRIES + ")");
+                        CoreLogWriter.writeLine(log, "bind conflict on port " + chosenPort
+                                + "; retrying on another loopback port ("
+                                + bindConflictRetries + "/" + MAX_BIND_CONFLICT_RETRIES + ")");
+                        destroy(proc);
+                        CoreLogWriter.closeQuietly(log);
+                        log = null;
+                        continue;
                     }
                     // Ready timeout / launch death is fatal: no blind auto-restart.
                     if (CoreRuntimeState.lastError == null) {
@@ -112,6 +142,9 @@ public final class CoreProcessSupervisor {
                     destroy(proc);
                     break;
                 }
+
+                bindConflictRetries = 0;
+                conflictedPorts.clear();
 
                 long readyAt = System.currentTimeMillis();
                 try {
@@ -128,7 +161,14 @@ public final class CoreProcessSupervisor {
                     attempt = 0;
                 }
                 CoreRuntimeState.serverUrl = null;
+                CoreRuntimeState.corePid = 0;
+                CoreRuntimeState.remoteTunnelConnected = false;
+                CoreRuntimeState.remoteTunnelConnecting = false;
+                CoreRuntimeState.remoteWebRtcActive = false;
                 attempt++;
+                if (code == 159 && attempt >= 2 && disableRemoteControlOnSeccompCrash(appContext.getFilesDir(), log)) {
+                    Log.w(TAG, "auto-disabled remoteControlEnabled after repeated SIGSYS (code 159) to prevent crash loop");
+                }
                 String tail = getLastLinesFromLog(appContext.getFilesDir(), 15);
                 if (attempt > CoreRestartPolicy.MAX_RESTARTS) {
                     CoreRuntimeState.restarting = false;
@@ -164,10 +204,9 @@ public final class CoreProcessSupervisor {
         }
     }
 
-    private boolean waitForReady(Process proc, Writer log) {
+    private boolean waitForReady(Process proc, int port, Writer log) {
         long start = System.currentTimeMillis();
         String csrf = runtime.getCsrfToken();
-        int port = CoreRuntimeState.httpsPort;
         while (System.currentTimeMillis() - start < CoreReadyProbe.READY_TIMEOUT_MS) {
             if (stopping) {
                 return false;
@@ -208,11 +247,74 @@ public final class CoreProcessSupervisor {
             while ((line = reader.readLine()) != null) {
                 Log.d(TAG, line);
                 CoreLogWriter.writeLine(log, line);
+                inspectStreamTelemetry(line);
                 openUrlWatcher.handleStreamLine(line);
             }
         } catch (Exception e) {
             if (!stopping) {
                 Log.w(TAG, "log stream ended", e);
+            }
+        }
+    }
+
+    /**
+     * Tracks core PID, Remote Control V2 / WebRTC tunnel state, and active agent
+     * turns directly from the live stdout/stderr stream with zero disk I/O.
+     */
+    private static void inspectStreamTelemetry(String line) {
+        if (line == null || line.isEmpty()) {
+            return;
+        }
+        if (CoreRuntimeState.corePid <= 0) {
+            int pidIdx = line.indexOf("Starting language server process with pid ");
+            if (pidIdx >= 0) {
+                String rest = line.substring(pidIdx + "Starting language server process with pid ".length()).trim();
+                int end = 0;
+                while (end < rest.length() && Character.isDigit(rest.charAt(end))) {
+                    end++;
+                }
+                if (end > 0) {
+                    try {
+                        CoreRuntimeState.corePid = Integer.parseInt(rest.substring(0, end));
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+            }
+        }
+        if (line.contains("Connection status: Connected")) {
+            CoreRuntimeState.remoteTunnelConnected = true;
+            CoreRuntimeState.remoteTunnelConnecting = false;
+        } else if (line.contains("TransportMultiplexer upgraded to authenticated WebRTC DataChannel")) {
+            CoreRuntimeState.remoteTunnelConnected = true;
+            CoreRuntimeState.remoteTunnelConnecting = false;
+            CoreRuntimeState.remoteWebRtcActive = true;
+            CoreRuntimeState.lastRemotePeerActivityMs = System.currentTimeMillis();
+            if (!CoreRuntimeState.wakeLockHeld) {
+                CoreServerService.notifyPowerStateChanged();
+            }
+        } else if (line.contains("TransportMultiplexer detached the WebRTC DataChannel")) {
+            CoreRuntimeState.remoteWebRtcActive = false;
+        } else if (line.contains("Starting V2 remote control connection")) {
+            CoreRuntimeState.remoteTunnelConnecting = true;
+        } else if (line.contains("Staying disconnected:")
+                || line.contains("Remote control disabled, stopping connection")
+                || line.contains("Connection loop exited:")
+                || line.contains("WebChannel OnClose callback triggered")) {
+            CoreRuntimeState.remoteTunnelConnected = false;
+            CoreRuntimeState.remoteTunnelConnecting = false;
+            CoreRuntimeState.remoteWebRtcActive = false;
+        }
+
+        if (line.contains("SEND_USER_CASCADE_MESSAGE")
+                || line.contains(":streamGenerateContent")
+                || line.contains(":generateContent")) {
+            long now = System.currentTimeMillis();
+            CoreRuntimeState.lastAgentActivityMs = now;
+            if (CoreRuntimeState.remoteWebRtcActive) {
+                CoreRuntimeState.lastRemotePeerActivityMs = now;
+            }
+            if (!CoreRuntimeState.wakeLockHeld) {
+                CoreServerService.notifyPowerStateChanged();
             }
         }
     }
@@ -234,38 +336,68 @@ public final class CoreProcessSupervisor {
         }
     }
 
+    /** Returns true when a core startup error indicates a loopback TCP bind collision. */
+    public static boolean isBindConflictError(String error) {
+        if (error == null || error.isEmpty()) {
+            return false;
+        }
+        String lower = error.toLowerCase(Locale.US);
+        return lower.contains("address already in use")
+                || lower.contains("eaddrinuse")
+                || lower.contains("bind:");
+    }
+
     /**
-     * Reaps any orphaned same-UID {@code liblanguage_server.so} process holding {@code port}
-     * and waits up to 2.5s for {@code 127.0.0.1:<port>} to close before spawning a new core.
+     * Reaps any orphaned same-UID {@code liblanguage_server.so} process holding
+     * {@code preferredPort} (or launched from this profile's filesDir), waits briefly
+     * if a stale same-UID process was reaped, and selects a free loopback port so
+     * concurrent Android user profiles (Dual Apps, Work Profile, Multiple Users)
+     * never collide on 127.0.0.1.
      */
-    private void ensurePortFreeBeforeLaunch(int port, Writer log) {
-        List<Integer> stalePids = findSameUidCorePids(port);
+    private int preparePortBeforeLaunch(int preferredPort, Set<Integer> excludedPorts, Writer log) {
+        boolean preferredExcluded = excludedPorts != null && excludedPorts.contains(preferredPort);
+        List<Integer> stalePids = findSameUidCorePids(preferredPort);
         if (!stalePids.isEmpty()) {
             Log.w(TAG, "reaping stale same-UID core process(es) before launch: " + stalePids);
-            CoreLogWriter.writeLine(log, "reaping stale core process(es) on port " + port + ": " + stalePids);
+            CoreLogWriter.writeLine(log, "reaping stale core process(es) on port " + preferredPort + ": " + stalePids);
             signalPids(stalePids, OsConstants.SIGTERM);
             waitForPidsExit(stalePids, 450L);
-            List<Integer> survivors = findSameUidCorePids(port);
+            List<Integer> survivors = findSameUidCorePids(preferredPort);
             if (!survivors.isEmpty()) {
                 signalPids(survivors, OsConstants.SIGKILL);
                 waitForPidsExit(survivors, 450L);
             }
         }
-        if (!CoreReadyProbe.isPortOpen(port, 120)) {
-            return;
-        }
-        Log.w(TAG, "port " + port + " still busy; waiting for socket release");
-        long deadline = System.currentTimeMillis() + 2500L;
-        while (!stopping && System.currentTimeMillis() < deadline) {
-            List<Integer> holders = findSameUidCorePids(port);
-            if (!holders.isEmpty()) {
-                signalPids(holders, OsConstants.SIGKILL);
+        if (!preferredExcluded) {
+            if (!stalePids.isEmpty()) {
+                if (!CoreReadyProbe.isPortBindable(preferredPort)) {
+                    Log.w(TAG, "port " + preferredPort + " still busy after reaping stale core; waiting for socket release");
+                    long deadline = System.currentTimeMillis() + 2500L;
+                    while (!stopping && System.currentTimeMillis() < deadline) {
+                        List<Integer> holders = findSameUidCorePids(preferredPort);
+                        if (!holders.isEmpty()) {
+                            signalPids(holders, OsConstants.SIGKILL);
+                        }
+                        if (CoreReadyProbe.isPortBindable(preferredPort)) {
+                            break;
+                        }
+                        ProcessUtils.sleep(60);
+                    }
+                }
+            } else if (!CoreReadyProbe.isPortBindable(preferredPort)) {
+                // No same-UID core owns the port (likely another Android user profile or app):
+                // pause once briefly instead of stalling for 2.5s before selecting a free port.
+                ProcessUtils.sleep(120);
             }
-            if (!CoreReadyProbe.isPortOpen(port, 120)) {
-                return;
-            }
-            ProcessUtils.sleep(60);
         }
+        int chosen = CoreReadyProbe.findFreeLoopbackPort(preferredPort, excludedPorts);
+        if (chosen != preferredPort) {
+            String msg = "preferred port " + preferredPort
+                    + " is busy (likely another user profile/app); using loopback port " + chosen;
+            Log.i(TAG, msg);
+            CoreLogWriter.writeLine(log, msg);
+        }
+        return chosen;
     }
 
     private List<Integer> findSameUidCorePids(int port) {
@@ -306,9 +438,9 @@ public final class CoreProcessSupervisor {
                 if (cmdline.isEmpty() || !cmdline.contains(RuntimePaths.CORE_NAME)) {
                     continue;
                 }
-                if (cmdline.contains("--https_server_port " + portStr + " ")
-                        || cmdline.endsWith("--https_server_port " + portStr)
-                        || (!cmdline.contains("--https_server_port") && cmdline.contains(filesPath))) {
+                if (cmdline.contains(filesPath)
+                        || cmdline.contains("--https_server_port " + portStr + " ")
+                        || cmdline.endsWith("--https_server_port " + portStr)) {
                     result.add(pid);
                 }
             }
@@ -365,6 +497,33 @@ public final class CoreProcessSupervisor {
             }
             ProcessUtils.sleep(35);
         }
+    }
+
+    private static boolean disableRemoteControlOnSeccompCrash(File filesDir, Writer log) {
+        try {
+            File cfg = new File(filesDir, ".gemini/config/config.json");
+            if (!cfg.isFile() || cfg.length() == 0) {
+                return false;
+            }
+            String raw;
+            try (FileInputStream fis = new FileInputStream(cfg)) {
+                raw = com.agy.util.IoUtil.readAll(fis, "UTF-8").trim();
+            }
+            if (raw.isEmpty()) {
+                return false;
+            }
+            org.json.JSONObject root = new org.json.JSONObject(raw);
+            org.json.JSONObject us = root.optJSONObject("userSettings");
+            if (us != null && us.optBoolean("remoteControlEnabled", false)) {
+                us.put("remoteControlEnabled", false);
+                com.agy.util.AtomicFileWriter.writeText(cfg, root.toString(2) + "\n");
+                CoreLogWriter.writeLine(log,
+                        "[safety] disabled remoteControlEnabled after SIGSYS (159) to recover startup");
+                return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
     }
 
     private static String getLastLinesFromLog(java.io.File filesDir, int maxLines) {

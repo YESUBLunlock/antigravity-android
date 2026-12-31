@@ -42,8 +42,8 @@ public final class LogExporter {
         StringBuilder sb = new StringBuilder();
         sb.append("=== Antigravity Diagnostics ===\n");
         sb.append("Timestamp: ").append(new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date())).append("\n");
-        String verName = "2.41.2";
-        long verCode = 59;
+        String verName = "2.43.10";
+        long verCode = 75;
         if (context != null) {
             try {
                 android.content.pm.PackageInfo pi = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
@@ -53,6 +53,9 @@ public final class LogExporter {
             }
         }
         sb.append("App Version: ").append(verName).append(" (versionCode ").append(verCode).append(")\n");
+        sb.append("Android User Profile: ").append(com.agy.runtime.RuntimeConfig.currentUserId())
+                .append(" (uid=").append(android.os.Process.myUid()).append(")\n");
+        sb.append("Engine Port: ").append(CoreRuntimeState.httpsPort).append("\n");
         sb.append("Device: ").append(Build.MANUFACTURER).append(" ").append(Build.MODEL)
                 .append(" (").append(Build.DEVICE).append(")\n");
         sb.append("Android OS: ").append(Build.VERSION.RELEASE)
@@ -111,7 +114,8 @@ public final class LogExporter {
                         "تم نسخ السجلات إلى الحافظة",
                         "日志已复制到剪贴板",
                         "日誌已複製到剪貼簿",
-                        "Логи скопированы в буфер обмена"), Toast.LENGTH_SHORT).show();
+                        "Логи скопированы в буфер обмена",
+                        "Logs copiados para a área de transferência"), Toast.LENGTH_SHORT).show();
             }
         } catch (Exception e) {
             Toast.makeText(context, com.agy.i18n.AppLanguageManager.tr(
@@ -121,7 +125,8 @@ public final class LogExporter {
                     "فشل نسخ السجلات: ",
                     "复制日志失败：",
                     "複製日誌失敗：",
-                    "Не удалось скопировать логи: ") + e.getMessage(), Toast.LENGTH_SHORT).show();
+                    "Не удалось скопировать логи: ",
+                    "Falha ao copiar logs: ") + e.getMessage(), Toast.LENGTH_SHORT).show();
         }
     }
 

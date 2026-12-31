@@ -21,6 +21,7 @@ import java.nio.charset.StandardCharsets;
 public final class EnvInstaller {
 
     private static final String TAG = "EnvInstaller";
+    private static final String ENV_APK_STAMP = ".env_apk_stamp";
 
     private EnvInstaller() {
     }
@@ -34,6 +35,27 @@ public final class EnvInstaller {
         return new File(prefix, EnvPaths.MARKER).isFile()
                 && new File(prefix, EnvPaths.BASH_REL).exists()
                 && new File(prefix, "lib").isDirectory();
+    }
+
+    /** True when the prefix is installed and already matches the current APK install stamp. */
+    public static boolean isUpToDate(Context context) {
+        if (context == null || !isInstalled(context)) {
+            return false;
+        }
+        String current = currentApkStamp(context);
+        if (current == null || current.isEmpty()) {
+            return false;
+        }
+        File stampFile = new File(prefix(context), ENV_APK_STAMP);
+        if (!stampFile.isFile()) {
+            return false;
+        }
+        try (java.io.FileInputStream in = new java.io.FileInputStream(stampFile)) {
+            String saved = com.agy.util.IoUtil.readAll(in, "UTF-8").trim();
+            return current.equals(saved);
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     /** @return true if the env was extracted this call, false if it was already installed. */
@@ -62,7 +84,11 @@ public final class EnvInstaller {
         // Order matters: an already-installed prefix wins over the asset check so
         // a missing/renamed bootstrap asset cannot block boot on an installed env.
         if (isInstalled(ctx)) {
-            Log.i(TAG, "env already installed at " + prefix);
+            if (isUpToDate(ctx)) {
+                Log.i(TAG, "env already up to date at " + prefix + "; skipping refresh");
+                return false;
+            }
+            Log.i(TAG, "env already installed at " + prefix + "; refreshing for APK update");
             try {
                 PkgInstaller.install(assets, prefix);
                 OverlayCopier.overlay(assets, EnvPaths.ASSET_OVERLAY, prefix);
@@ -71,6 +97,7 @@ public final class EnvInstaller {
                 TermuxPrefixRewriter.rewrite(prefix);
                 FileModeUtil.recursiveSetExec(new File(prefix, "bin"));
                 FileModeUtil.recursiveSetExec(new File(prefix, "libexec"));
+                writeApkStamp(ctx, prefix);
             } catch (Exception e) {
                 Log.w(TAG, "best-effort pkg/overlay refresh skipped: " + e.getMessage());
             }
@@ -118,10 +145,34 @@ public final class EnvInstaller {
             Log.w(TAG, "path fixer missing (asset overlay/bin/agy-fix-paths): " + fixPaths);
         }
         TermuxHooksRemover.remove(prefix);
+        writeApkStamp(ctx, prefix);
         writeMarker(prefix);
 
         Log.i(TAG, "env install complete: " + prefix);
         return true;
+    }
+
+    private static String currentApkStamp(Context ctx) {
+        try {
+            android.content.pm.PackageInfo pi = ctx.getPackageManager()
+                    .getPackageInfo(ctx.getPackageName(), 0);
+            return pi.versionCode + ":" + pi.lastUpdateTime;
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static void writeApkStamp(Context ctx, File prefix) {
+        String stamp = currentApkStamp(ctx);
+        if (stamp == null || stamp.isEmpty()) {
+            return;
+        }
+        File stampFile = new File(prefix, ENV_APK_STAMP);
+        try (OutputStream out = new FileOutputStream(stampFile)) {
+            out.write((stamp + "\n").getBytes(StandardCharsets.UTF_8));
+        } catch (IOException e) {
+            Log.w(TAG, "cannot write apk stamp " + stampFile + ": " + e.getMessage());
+        }
     }
 
     private static void writeMarker(File prefix) {

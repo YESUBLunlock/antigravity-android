@@ -44,8 +44,17 @@ public final class LocalAssetServer {
             return null;
         }
         String relPath = path.startsWith("/") ? path.substring(1) : path;
+        int i18nIdx = relPath.indexOf("/i18n/");
+        if (i18nIdx >= 0 && relPath.endsWith(".json")) {
+            relPath = relPath.substring(i18nIdx + 1);
+        }
         File webDir = new File(context.getFilesDir(), "web");
         File target = new File(webDir, relPath);
+        if ("i18n/ar.json".equals(relPath) && !target.isFile()) {
+            // Arabic is not shipped by upstream; serve en.json as HTTP 200 base
+            // so dict-ar.js translates all 7,577 strings without APK bloat.
+            target = new File(webDir, "i18n/en.json");
+        }
         try {
             String canonicalWeb = webDir.getCanonicalPath();
             String canonicalTarget = target.getCanonicalPath();
@@ -68,6 +77,20 @@ public final class LocalAssetServer {
                 return new WebResourceResponse(mime, encoding, 200, "OK", headers, bis);
             } catch (Exception e) {
                 Log.w(TAG, "intercept failed for " + path, e);
+            }
+        }
+        if (!relPath.isEmpty() && !relPath.startsWith("/") && !relPath.contains("..") && !relPath.contains("\\")) {
+            String assetRel = "i18n/ar.json".equals(relPath) ? "i18n/en.json" : relPath;
+            try {
+                InputStream raw = context.getAssets().open("web/" + assetRel);
+                String mime = MimeTypes.getMimeType(assetRel);
+                String encoding = MimeTypes.isTextMime(mime) ? "UTF-8" : null;
+                Map<String, String> headers = new HashMap<>();
+                headers.put("Access-Control-Allow-Origin", "*");
+                headers.put("Cache-Control", "no-cache");
+                return new WebResourceResponse(mime, encoding, 200, "OK", headers,
+                        new BufferedInputStream(raw, 64 * 1024));
+            } catch (Exception ignored) {
             }
         }
         return null;

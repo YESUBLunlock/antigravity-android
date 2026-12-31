@@ -66,26 +66,49 @@ function isCascadeMutationUrl(url) {
   return /\/(?:startcascade|sendusercascademessage|cancelcascadeinvocation|forcestopcascadetree)(?:\?|$)/i.test(String(url));
 }
 
-function scheduleStaleSummaryCheck() {
-  lastLiveCascadeActivityAt = Date.now();
-  notifyNativeAgentActivity();
+function armSummaryWatchdog(delayMs) {
   if (summaryWatchdogTimer) return;
   summaryWatchdogTimer = setTimeout(function () {
     summaryWatchdogTimer = null;
     var now = Date.now();
     var targetTs = lastLiveCascadeActivityAt;
     if (!targetTs) return;
+    var rearmDelay = Infinity;
     var snapshot = trackedStateStreams.slice();
     for (var i = 0; i < snapshot.length; i++) {
       var entry = snapshot[i];
       if (!entry || entry.closed || entry.kind !== 'summaries') continue;
-      if (now - entry.startedAt < 9000) continue;
+      // Cloud (backend: 2) ACE uVM provisioning can stay quiet for >15s;
+      // defer checks until the 45s grace window expires, re-arming automatically.
+      var ageMs = now - entry.startedAt;
+      if (ageMs < 45000) {
+        if (entry.lastChunkAt < targetTs - 1500) {
+          var remain = Math.max(2000, 45000 - ageMs + 500);
+          if (remain < rearmDelay) rearmDelay = remain;
+        }
+        continue;
+      }
       if (entry.lastChunkAt < targetTs - 1500) {
-        streamResumeStats.summaryWatchdogRecycles++;
-        entry.recycle('stale-summary-sync');
+        var quietMs = now - entry.lastChunkAt;
+        if (quietMs >= 20000) {
+          streamResumeStats.summaryWatchdogRecycles++;
+          entry.recycle('stale-summary-sync');
+        } else {
+          var waitMore = Math.max(2000, 20000 - quietMs + 500);
+          if (waitMore < rearmDelay) rearmDelay = waitMore;
+        }
       }
     }
-  }, 8500);
+    if (rearmDelay < Infinity) {
+      armSummaryWatchdog(rearmDelay);
+    }
+  }, delayMs);
+}
+
+function scheduleStaleSummaryCheck() {
+  lastLiveCascadeActivityAt = Date.now();
+  notifyNativeAgentActivity();
+  armSummaryWatchdog(25000);
 }
 
 function buildGrpcWebOkTrailer() {
@@ -247,7 +270,7 @@ function probeTrackedSockets(reason, explicitAwayMs) {
             ws.close(4000, 'agy-resume-probe-timeout');
           } catch (e) {}
         }
-      }, 1200);
+      }, 5000);
     })(trackedConnectSockets[i]);
   }
 }
@@ -532,7 +555,7 @@ function installWebSocketResumeGuard() {
   global.addEventListener('focus', function () {
     var blurMs = lastBlurredAt > 0 ? Math.max(0, Date.now() - lastBlurredAt) : 0;
     lastBlurredAt = 0;
-    if (blurMs >= 2000) {
+    if (lastHiddenAt > 0 || blurMs >= 15000) {
       probeTrackedSockets('window-focus', blurMs);
     }
   });

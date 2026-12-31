@@ -35,7 +35,8 @@ public final class CoreServerService extends Service {
     public static final String ACTION_STOP = "com.agy.core.ACTION_STOP";
 
     private static final long POWER_CHECK_INTERVAL_MS = 30_000L;
-    private static final long AGENT_ACTIVITY_LEASE_MS = 90_000L;
+    private static final long AGENT_ACTIVITY_LEASE_MS = 120_000L;
+    private static final long REMOTE_PEER_LEASE_MS = 180_000L;
 
     private static volatile CoreServerService runningInstance;
     private static final java.util.concurrent.atomic.AtomicBoolean relaunchInProgress =
@@ -76,6 +77,18 @@ public final class CoreServerService extends Service {
         }
     }
 
+    /** Re-posts the ongoing foreground notification after language or Host Mode changes. */
+    public static void refreshNotification() {
+        CoreServerService inst = runningInstance;
+        if (inst != null) {
+            inst.powerHandler.post(() -> {
+                if (runningInstance == inst && CoreRuntimeState.serviceRunning) {
+                    ForegroundNotification.start(inst);
+                }
+            });
+        }
+    }
+
     /** Cleanly stops CoreServerService and closes MainActivity if visible. */
     public static void requestStopAndExit(android.content.Context context) {
         CoreRuntimeState.intentionalStop = true;
@@ -102,7 +115,9 @@ public final class CoreServerService extends Service {
             return;
         }
         final android.content.Context appCtx = context.getApplicationContext();
-        final int port = CoreRuntimeState.httpsPort > 0 ? CoreRuntimeState.httpsPort : 45157;
+        final int port = CoreRuntimeState.httpsPort > 0
+                ? CoreRuntimeState.httpsPort
+                : com.agy.runtime.RuntimeConfig.httpsPort(appCtx);
         CoreRuntimeState.serverUrl = null;
         new Handler(Looper.getMainLooper()).post(() -> {
             MainActivity act = MainActivity.activeActivity;
@@ -157,7 +172,9 @@ public final class CoreServerService extends Service {
         CoreRuntimeState.intentionalStop = false;
 
         runtime = new RuntimeManager(this);
-        Log.i(TAG, "state paths: HOME=" + getFilesDir().getAbsolutePath()
+        Log.i(TAG, "state paths: userId=" + com.agy.runtime.RuntimeConfig.currentUserId()
+                + " preferredPort=" + runtime.getHttpsPort()
+                + " HOME=" + getFilesDir().getAbsolutePath()
                 + " appData=" + runtime.getAppDataDir().getAbsolutePath()
                 + " projects=" + runtime.getProjectsDir().getAbsolutePath()
                 + " runtime=" + runtime.getRuntimeDir().getAbsolutePath());
@@ -166,6 +183,7 @@ public final class CoreServerService extends Service {
         CoreRuntimeState.restarting = false;
         CoreRuntimeState.lastError = null;
         CoreRuntimeState.serverUrl = null;
+        CoreRuntimeState.uiReady = false;
 
         ForegroundNotification.start(this);
         wakeLock = new WakeLockHolder();
@@ -204,6 +222,10 @@ public final class CoreServerService extends Service {
             runningInstance = null;
         }
         CoreRuntimeState.serviceRunning = false;
+        try {
+            com.agy.voice.NativeVoiceAudioEngine.getInstance(this).stopAll();
+        } catch (Throwable ignored) {
+        }
 
         // Intentional stop: the watchdog must not treat the exit as a crash.
         if (supervisor != null) {
@@ -225,6 +247,7 @@ public final class CoreServerService extends Service {
         }
         CoreRuntimeState.wakeLockHeld = false;
         CoreRuntimeState.serverUrl = null;
+        CoreRuntimeState.uiReady = false;
         CoreRuntimeState.lastError = null;
         CoreRuntimeState.restarting = false;
         super.onDestroy();
@@ -248,14 +271,18 @@ public final class CoreServerService extends Service {
         }
         ForegroundNotification.start(this);
         evaluatePowerState();
-        return PowerPrefs.isKeepAwakeAlways(this) ? START_STICKY : START_NOT_STICKY;
+        return (PowerPrefs.isKeepAwakeAlways(this)
+                || com.agy.host.HostModePrefs.isCompanionHostMode(this))
+                ? START_STICKY : START_NOT_STICKY;
     }
 
     @Override
     public void onTaskRemoved(Intent rootIntent) {
         super.onTaskRemoved(rootIntent);
         CoreRuntimeState.uiInForeground = false;
-        if (PowerPrefs.isStopOnSwipe(this) && !hasActiveBackgroundWork()) {
+        if (PowerPrefs.isStopOnSwipe(this)
+                && !com.agy.host.HostModePrefs.isCompanionHostMode(this)
+                && !hasActiveBackgroundWork()) {
             Log.i(TAG, "onTaskRemoved: idle and stopOnSwipe enabled -> stopping CoreServerService");
             CoreRuntimeState.intentionalStop = true;
             stopCleanly(false);
@@ -313,6 +340,8 @@ public final class CoreServerService extends Service {
             return;
         }
         long now = System.currentTimeMillis();
+        boolean hostModeActive = com.agy.host.HostModePrefs.isCompanionHostMode(this)
+                && com.agy.host.HostModePrefs.isRemoteControlEnabled(this);
         boolean keepAwakeAlways = PowerPrefs.isKeepAwakeAlways(this);
         boolean inForeground = CoreRuntimeState.uiInForeground;
         boolean activeWork = hasActiveBackgroundWork(now);
@@ -331,7 +360,8 @@ public final class CoreServerService extends Service {
             CoreRuntimeState.wakeLockHeld = wakeLock.isHeld();
         }
 
-        if (keepAwakeAlways || inForeground || activeWork) {
+        // Never auto-stop CoreServerService on background idle timeout while Companion Host Mode is active.
+        if (keepAwakeAlways || hostModeActive || inForeground || activeWork) {
             idleSinceMs = 0L;
             return;
         }
@@ -367,6 +397,12 @@ public final class CoreServerService extends Service {
         long lastAgent = CoreRuntimeState.lastAgentActivityMs;
         if (lastAgent > 0L && (now - lastAgent) < AGENT_ACTIVITY_LEASE_MS) {
             return true;
+        }
+        if (CoreRuntimeState.remoteWebRtcActive) {
+            long lastPeer = CoreRuntimeState.lastRemotePeerActivityMs;
+            if (lastPeer <= 0L || (now - lastPeer) < REMOTE_PEER_LEASE_MS) {
+                return true;
+            }
         }
         return hasActiveAgyDaemonTasks(getFilesDir());
     }
