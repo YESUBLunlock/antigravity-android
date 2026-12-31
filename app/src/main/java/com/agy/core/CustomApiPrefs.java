@@ -116,11 +116,19 @@ public final class CustomApiPrefs {
         if (raw == null) return "";
         String u = raw.trim();
         if (u.isEmpty()) return "";
-        if (!u.startsWith("http://") && !u.startsWith("https://")) {
+        String lower = u.toLowerCase(Locale.US);
+        if (lower.startsWith("http://")) {
+            u = "http://" + u.substring(7);
+        } else if (lower.startsWith("https://")) {
+            u = "https://" + u.substring(8);
+        } else {
             u = "https://" + u;
         }
         while (u.endsWith("/")) {
             u = u.substring(0, u.length() - 1);
+        }
+        if ("http:".equals(u) || "https:".equals(u)) {
+            return "";
         }
         return u;
     }
@@ -140,7 +148,10 @@ public final class CustomApiPrefs {
         if (THINKING_LOW.equals(v)) return THINKING_LOW;
         if (THINKING_MEDIUM.equals(v) || "med".equals(v)) return THINKING_MEDIUM;
         if (THINKING_HIGH.equals(v)) return THINKING_HIGH;
-        if (THINKING_XHIGH.equals(v) || "max".equals(v) || "extra_high".equals(v) || "very_high".equals(v)) return THINKING_XHIGH;
+        if (THINKING_XHIGH.equals(v) || "max".equals(v) || "extra_high".equals(v) || "very_high".equals(v)
+                || "x-high".equals(v) || "extra-high".equals(v) || "very-high".equals(v) || "x_high".equals(v)) {
+            return THINKING_XHIGH;
+        }
         return THINKING_AUTO;
     }
 

@@ -1,5 +1,25 @@
 # Release Notes
 
+## v2.41.2-fix6 (versionCode 78)
+
+Fixed tool schema 400 errors (`"1" is not of type "integer"`), tool call ID queue mismatches, mid-stream error swallowing, Gemini/Anthropic model list & header issues, duplicate retry billing on read timeouts, and HTTP request parsing edge cases.
+
+### What's Changed
+
+- **Fixed OpenAI / JSON Schema 400s from Proto3 Tool Schemas:**
+  - Converted Proto3 stringified `int64` JSON Schema bounds (`minItems`, `maxItems`, `minLength`, `maxLength`, `minProperties`, `maxProperties`, and snake_case variants) into JSON integers, normalized `type` arrays / `any_of`, stripped `TYPE_UNSPECIFIED`, ensured missing `items` on `array` schemas and root `type: "object"`, and added `parametersJsonSchema` fallback.
+  - Mapped explicit Gemini `toolConfig.functionCallingConfig` (`NONE` / `ANY`) to OpenAI Chat, OpenAI Responses, and Anthropic `tool_choice` (automatically omitting forced `tool_choice` when Anthropic extended thinking is active).
+- **Fixed Tool Call ID Matching & Multimodal Responses Translation:**
+  - Consumed explicitly matched `functionResponse.id` entries from the pending FIFO queue so mixed explicit/generated IDs no longer collide across turns, and replaced constant orphan fallback IDs with unique deterministic IDs.
+  - Added `inlineData` support (images and decoded text) and proper text-before-tool ordering in `buildOpenAiResponsesRequest`, preserved binary attachment placeholders in `extractFunctionResponseContent`, and logged non-object tool arguments.
+- **Fixed Mid-Stream Error Handling, Retry Safety, and Model Listing:**
+  - Propagated upstream SSE `error` / `response.failed` events across OpenAI Chat, OpenAI Responses, Anthropic, and Gemini streams instead of emitting fake `finishReason: "STOP"` completions; flushed unfinished Anthropic `tool_use` blocks on clean EOF and mapped `refusal` / `incomplete` finish reasons.
+  - Prevented `postWithRetry` from retrying `SocketTimeoutException` after the request body was already sent (avoiding duplicate generation/billing while retaining stale keep-alive and transient `502`/`503`/`504` recovery) and bounded retry error preview reads.
+  - Reused cross-protocol `fetchUpstreamModelsJson` in `handleModelsList` with protocol-aware fallbacks, tightened `isModelsEndpoint`, included `baseUrl` + `protocol` in the `/v1internal:fetchAvailableModels` cache key, and added default-badge fallback labeling.
+- **Fixed Gemini Routing, Auth Headers, Thinking Detection, and HTTP Robustness:**
+  - Passed `wrapV1Internal` into `handleGeminiFromV1Internal` (avoiding unwanted `{"response":...}` wrapping on standard Gemini paths and preventing double-wrapping), stripped leading `models/` from overrides, and stopped sending `Authorization: Bearer` alongside `x-goog-api-key` for API keys on `googleapis.com` (plus case-insensitive `Bearer` stripping across all protocols).
+  - Tightened OpenAI/Anthropic/Gemini reasoning model pattern boundaries, set `includeThoughts: false` for Gemini 3 when thinking is `off`, handled `HTTPS://` / bare scheme in `CustomApiPrefs.normalizeBaseUrl`, added hyphenated `xhigh` aliases, prevented base64 media payloads from inflating `:countTokens` estimates, and hardened chunked / `Content-Length` HTTP request body reading with strict EOF and size checks.
+
 ## v2.41.2-fix5 (versionCode 77)
 
 Fixed missing tool results (74-step blind loops & Claude 400s), stale Keep-Alive `Proxy error (OpenAI): null` 502s, `gpt-6*` model compatibility, and Auto-mode `/v1/responses` timeouts.

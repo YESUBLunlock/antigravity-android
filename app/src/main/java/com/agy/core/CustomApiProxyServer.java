@@ -50,6 +50,8 @@ public final class CustomApiProxyServer {
     private static final int CONTROL_PLANE_READ_TIMEOUT_MS = 8_000;
     private static final long MODELS_CACHE_TTL_MS = 5 * 60_000L;
     private static final long MODELS_FALLBACK_TTL_MS = 60_000L;
+    private static final int MAX_REQUEST_BODY_BYTES = 64 * 1024 * 1024;
+    private static final int MAX_HEADER_LINE_BYTES = 64 * 1024;
 
     private final Context appContext;
     private final AtomicBoolean running = new AtomicBoolean(false);
@@ -57,7 +59,7 @@ public final class CustomApiProxyServer {
     private ExecutorService executor;
     private volatile int boundPort = -1;
     private volatile byte[] cachedAvailableModelsBytes;
-    private volatile String cachedAvailableModelsOverride = "";
+    private volatile String cachedAvailableModelsCacheKey = "";
     private volatile long cachedAvailableModelsExpiresAt = 0L;
 
     public CustomApiProxyServer(Context context) {
@@ -133,13 +135,25 @@ public final class CustomApiProxyServer {
             if (requestLine == null || requestLine.isEmpty()) {
                 return;
             }
-            String[] parts = requestLine.split(" ");
-            if (parts.length < 2) {
+            int firstSpace = requestLine.indexOf(' ');
+            if (firstSpace <= 0) {
                 sendJsonError(out, 400, "Malformed HTTP request line");
                 return;
             }
-            String method = parts[0].toUpperCase(Locale.US);
-            String fullTarget = parts[1];
+            String method = requestLine.substring(0, firstSpace).trim().toUpperCase(Locale.US);
+            String rest = requestLine.substring(firstSpace + 1).trim();
+            int lastSpace = rest.lastIndexOf(' ');
+            String fullTarget = lastSpace > 0 ? rest.substring(0, lastSpace).trim() : rest;
+            if (fullTarget.isEmpty()) {
+                sendJsonError(out, 400, "Malformed HTTP request target");
+                return;
+            }
+            if (fullTarget.regionMatches(true, 0, "http://", 0, 7)
+                    || fullTarget.regionMatches(true, 0, "https://", 0, 8)) {
+                int schemeEnd = fullTarget.indexOf("://");
+                int pathStart = fullTarget.indexOf('/', schemeEnd + 3);
+                fullTarget = pathStart >= 0 ? fullTarget.substring(pathStart) : "/";
+            }
 
             Map<String, String> headers = new LinkedHashMap<>();
             String line;
@@ -151,10 +165,16 @@ public final class CustomApiProxyServer {
                 }
             }
 
-            byte[] bodyBytes = readRequestBody(in, headers);
+            byte[] bodyBytes;
+            try {
+                bodyBytes = readRequestBody(in, headers);
+            } catch (IOException bodyEx) {
+                sendJsonError(out, 400, "Invalid HTTP request body: " + formatError(bodyEx));
+                return;
+            }
             dispatch(method, fullTarget, headers, bodyBytes, out);
         } catch (Throwable t) {
-            Log.w(TAG, "client handling error: " + t.getMessage());
+            Log.w(TAG, "client handling error: " + formatError(t));
         }
     }
 
@@ -174,14 +194,14 @@ public final class CustomApiProxyServer {
         String modelOverride = CustomApiPrefs.getModelOverride(appContext);
         String protocol = CustomApiPrefs.resolveProtocol(configuredProtocol, baseUrl, modelOverride);
 
-        if (baseUrl.isEmpty()) {
-            sendJsonError(out, 503, "Custom API base URL is not configured");
-            return;
-        }
-
         if ("OPTIONS".equals(method)) {
             writeHeaders(out, 204, "No Content", "text/plain", -1, false);
             out.flush();
+            return;
+        }
+
+        if (baseUrl.isEmpty()) {
+            sendJsonError(out, 503, "Custom API base URL is not configured");
             return;
         }
 
@@ -190,7 +210,7 @@ public final class CustomApiProxyServer {
         // and ALL LLM generation endpoints are strictly intercepted and routed to the user's Custom API & model.
         boolean isV1Internal = path.startsWith("/v1internal:");
         if ("/v1internal:fetchAvailableModels".equals(path)) {
-            handleFetchAvailableModels(method, path, query, headers, bodyBytes, modelOverride, out);
+            handleFetchAvailableModels(method, path, query, headers, bodyBytes, modelOverride, baseUrl, protocol, out);
             return;
         }
         boolean isV1InternalGen = "/v1internal:streamGenerateContent".equals(path)
@@ -249,8 +269,12 @@ public final class CustomApiProxyServer {
             if (!envModel.isEmpty()) {
                 requestedModel = envModel.startsWith("models/") ? envModel.substring("models/".length()) : envModel;
             }
-            JSONObject inner = outerReq.optJSONObject("request");
-            if (inner != null) {
+            if (outerReq.has("request") && !outerReq.isNull("request")) {
+                JSONObject inner = outerReq.optJSONObject("request");
+                if (inner == null) {
+                    sendJsonError(out, 400, "Invalid v1internal request envelope");
+                    return;
+                }
                 geminiReq = inner;
             }
         }
@@ -273,6 +297,9 @@ public final class CustomApiProxyServer {
             }
         }
 
+        if (effectiveModel.startsWith("models/")) {
+            effectiveModel = effectiveModel.substring("models/".length()).trim();
+        }
         if (effectiveModel.isEmpty()) {
             effectiveModel = CustomApiPrefs.PROTOCOL_GEMINI.equals(protocol) ? "gemini-2.5-pro" : "gpt-4o";
         }
@@ -280,14 +307,14 @@ public final class CustomApiProxyServer {
 
         boolean isStream = path.contains(":streamGenerateContent")
                 || path.contains(":streamGenerateChat")
-                || query.toLowerCase(Locale.US).contains("alt=sse");
+                || hasQueryParam(query, "alt", "sse");
 
         Log.i(TAG, "routing " + path + " -> protocol=" + protocol + " model=" + effectiveModel
                 + " thinking=" + thinkingLevel + " orch=" + isOrchestrator
                 + " stream=" + isStream + " v1internal=" + isV1InternalGen);
 
         if (CustomApiPrefs.PROTOCOL_GEMINI.equals(protocol)) {
-            handleGeminiFromV1Internal(geminiReq, baseUrl, apiKey, effectiveModel, thinkingLevel, isStream, out);
+            handleGeminiFromV1Internal(geminiReq, baseUrl, apiKey, effectiveModel, thinkingLevel, isStream, isV1InternalGen, out);
         } else if (CustomApiPrefs.PROTOCOL_ANTHROPIC.equals(protocol)) {
             handleAnthropic(geminiReq, baseUrl, apiKey, effectiveModel, thinkingLevel, isStream, isV1InternalGen, out);
         } else if (CustomApiPrefs.PROTOCOL_OPENAI_RESPONSES.equals(protocol)) {
@@ -303,11 +330,12 @@ public final class CustomApiProxyServer {
 
     private void handleFetchAvailableModels(String method, String path, String query,
                                             Map<String, String> headers, byte[] bodyBytes,
-                                            String modelOverride, OutputStream out) throws IOException {
+                                            String modelOverride, String baseUrl, String protocol, OutputStream out) throws IOException {
         long now = System.currentTimeMillis();
         String safeOverride = modelOverride == null ? "" : modelOverride;
+        String cacheKey = safeOverride + "|" + (baseUrl == null ? "" : baseUrl) + "|" + (protocol == null ? "" : protocol);
         byte[] cached = cachedAvailableModelsBytes;
-        if (cached != null && now < cachedAvailableModelsExpiresAt && safeOverride.equals(cachedAvailableModelsOverride)) {
+        if (cached != null && now < cachedAvailableModelsExpiresAt && cacheKey.equals(cachedAvailableModelsCacheKey)) {
             writeHeaders(out, 200, "OK", "application/json; charset=utf-8", cached.length, false);
             out.write(cached);
             out.flush();
@@ -350,7 +378,7 @@ public final class CustomApiProxyServer {
             Log.w(TAG, "fetchAvailableModels upstream unreachable, using local fallback: " + ioEx.getMessage());
             byte[] fallback = buildLocalAvailableModelsFallback(safeOverride);
             cachedAvailableModelsBytes = fallback;
-            cachedAvailableModelsOverride = safeOverride;
+            cachedAvailableModelsCacheKey = cacheKey;
             cachedAvailableModelsExpiresAt = System.currentTimeMillis() + MODELS_FALLBACK_TTL_MS;
             writeHeaders(out, 200, "OK", "application/json; charset=utf-8", fallback.length, false);
             out.write(fallback);
@@ -366,10 +394,12 @@ public final class CustomApiProxyServer {
                     String defId = root.optString("defaultAgentModelId", "");
                     Iterator<String> it = modelsObj.keys();
                     boolean labeledDefault = false;
+                    JSONObject firstInfo = null;
                     while (it.hasNext()) {
                         String mid = it.next();
                         JSONObject info = modelsObj.optJSONObject(mid);
                         if (info == null) continue;
+                        if (firstInfo == null) firstInfo = info;
                         info.put("disabled", false);
                         JSONObject quota = info.optJSONObject("quotaInfo");
                         if (quota == null) {
@@ -383,10 +413,14 @@ public final class CustomApiProxyServer {
                             labeledDefault = true;
                         }
                     }
+                    if (!safeOverride.isEmpty() && !labeledDefault && firstInfo != null) {
+                        firstInfo.put("displayName", safeOverride + " (Custom API)");
+                        firstInfo.put("tagTitle", "Custom API");
+                    }
                 }
                 byte[] modified = root.toString().getBytes(StandardCharsets.UTF_8);
                 cachedAvailableModelsBytes = modified;
-                cachedAvailableModelsOverride = safeOverride;
+                cachedAvailableModelsCacheKey = cacheKey;
                 cachedAvailableModelsExpiresAt = System.currentTimeMillis() + MODELS_CACHE_TTL_MS;
                 writeHeaders(out, 200, "OK", "application/json; charset=utf-8", modified.length, false);
                 out.write(modified);
@@ -395,6 +429,10 @@ public final class CustomApiProxyServer {
             } catch (Exception ex) {
                 Log.w(TAG, "fetchAvailableModels rewrite skipped: " + ex.getMessage());
             }
+        }
+        if (code >= 400 && respBytes.length == 0) {
+            sendJsonError(out, code, "Upstream Cloud Code HTTP " + code);
+            return;
         }
         writeHeaders(out, code, statusText(code), ct, respBytes.length, false);
         out.write(respBytes);
@@ -428,7 +466,46 @@ public final class CustomApiProxyServer {
         int asciiChars = 0;
         int cjkChars = 0;
         int otherChars = 0;
-        for (int i = 0; i < text.length(); i++) {
+        int mediaBlobTokens = 0;
+        int n = text.length();
+        boolean mayHaveInlineData = n > 1024 && text.contains("\"data\"");
+        for (int i = 0; i < n; i++) {
+            if (mayHaveInlineData && text.charAt(i) == '"' && text.startsWith("\"data\"", i)) {
+                int j = i + 6;
+                while (j < n && (text.charAt(j) == ' ' || text.charAt(j) == '\t' || text.charAt(j) == '\n' || text.charAt(j) == '\r')) {
+                    j++;
+                }
+                if (j < n && text.charAt(j) == ':') {
+                    j++;
+                    while (j < n && (text.charAt(j) == ' ' || text.charAt(j) == '\t' || text.charAt(j) == '\n' || text.charAt(j) == '\r')) {
+                        j++;
+                    }
+                    if (j < n && text.charAt(j) == '"') {
+                        int valStart = j + 1;
+                        int valEnd = valStart;
+                        boolean allBase64 = true;
+                        while (valEnd < n && text.charAt(valEnd) != '"') {
+                            char ch = text.charAt(valEnd);
+                            if (ch == '\\') {
+                                allBase64 = false;
+                                break;
+                            }
+                            if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')
+                                    || (ch >= '0' && ch <= '9') || ch == '+' || ch == '/'
+                                    || ch == '=' || ch == '-' || ch == '_' || ch == '\r' || ch == '\n')) {
+                                allBase64 = false;
+                                break;
+                            }
+                            valEnd++;
+                        }
+                        if (allBase64 && valEnd < n && (valEnd - valStart) >= 512) {
+                            mediaBlobTokens += 512;
+                            i = valEnd;
+                            continue;
+                        }
+                    }
+                }
+            }
             char c = text.charAt(i);
             if (c < 128) {
                 asciiChars++;
@@ -440,7 +517,7 @@ public final class CustomApiProxyServer {
             }
         }
         // JSON envelope punctuation/keys inflate raw ASCII by ~15%
-        double est = (asciiChars * 0.85) / 4.0 + (cjkChars / 1.5) + (otherChars / 2.5);
+        double est = (asciiChars * 0.85) / 4.0 + (cjkChars / 1.5) + (otherChars / 2.5) + mediaBlobTokens;
         return Math.max(1, (int) Math.round(est));
     }
 
@@ -599,8 +676,8 @@ public final class CustomApiProxyServer {
     private static boolean isOpenAiReasoningModel(String model) {
         if (model == null) return false;
         String m = model.toLowerCase(Locale.US);
-        if (m.contains("gpt-5-chat") || m.contains("gpt-6-chat")) return false;
-        return m.matches(".*(^|[-_/])(o1|o3|o4|gpt-5|gpt-6|gpt-7|codex|reasoning|astra|sol).*");
+        if (m.contains("gpt-5-chat") || m.contains("gpt-6-chat") || m.contains("gpt-7-chat")) return false;
+        return m.matches(".*(^|[-_/])(o1|o3|o4|gpt-5|gpt-6|gpt-7|codex|reasoning|astra|sol)($|[-_./:]).*");
     }
 
     private static boolean isDeepSeekReasonerModel(String model) {
@@ -620,7 +697,7 @@ public final class CustomApiProxyServer {
         return m.contains("claude-3-7") || m.contains("claude-3.7")
                 || m.contains("claude-sonnet-4") || m.contains("claude-opus-4")
                 || m.contains("claude-haiku-4") || m.contains("claude-4")
-                || m.contains("thinking");
+                || (m.contains("claude") && m.contains("thinking"));
     }
 
     private static boolean isGemini3Model(String model) {
@@ -638,7 +715,8 @@ public final class CustomApiProxyServer {
     private static boolean supportsGeminiThinking(String model) {
         if (model == null) return false;
         String m = model.toLowerCase(Locale.US);
-        return isGemini25Model(m) || isGemini3Model(m) || m.contains("thinking");
+        return isGemini25Model(m) || isGemini3Model(m)
+                || (m.contains("gemini") && m.contains("thinking"));
     }
 
     private static boolean supportsOpenAiReasoningEffort(String model) {
@@ -693,7 +771,8 @@ public final class CustomApiProxyServer {
     }
 
     private void handleGeminiFromV1Internal(JSONObject geminiReq, String baseUrl, String apiKey,
-                                            String model, String thinkingLevel, boolean isStream, OutputStream out) throws IOException {
+                                            String model, String thinkingLevel, boolean isStream, boolean wrapV1Internal, OutputStream out) throws IOException {
+        boolean headersWritten = false;
         try {
             // Strip Google-internal cachedContent handles when routing to third-party relays
             // so relays do not 404 or reject requests.
@@ -731,14 +810,26 @@ public final class CustomApiProxyServer {
                         }
                         tc.remove("thinkingBudget");
                         tc.remove("thinking_budget");
+                        tc.remove("thinking_level");
                         tc.put("thinkingLevel", g3Level);
-                        if (CustomApiPrefs.THINKING_OFF.equals(normLevel) && "MINIMAL".equals(g3Level)) {
-                            tc.remove("includeThoughts");
+                        if (CustomApiPrefs.THINKING_OFF.equals(normLevel)) {
+                            tc.put("includeThoughts", false);
                         } else {
                             tc.put("includeThoughts", true);
                         }
-                    } else if (tc != null && tc.has("thinkingLevel") && tc.has("thinkingBudget")) {
-                        tc.remove("thinkingBudget");
+                    } else if (tc != null) {
+                        String rawLvl = tc.optString("thinkingLevel", tc.optString("thinking_level", "")).trim();
+                        if (!rawLvl.isEmpty()) {
+                            tc.remove("thinkingBudget");
+                            tc.remove("thinking_budget");
+                            tc.remove("thinking_level");
+                            String mappedRaw = mapGemini3ThinkingLevel(model, rawLvl);
+                            if (mappedRaw != null) {
+                                tc.put("thinkingLevel", mappedRaw);
+                            } else {
+                                tc.remove("thinkingLevel");
+                            }
+                        }
                     }
                 } else {
                     // Gemini 2.5 uses numeric thinkingBudget and rejects thinkingLevel string.
@@ -750,6 +841,7 @@ public final class CustomApiProxyServer {
                         }
                         tc.remove("thinkingLevel");
                         tc.remove("thinking_level");
+                        tc.remove("thinking_budget");
                         boolean is25Pro = model != null && model.toLowerCase(Locale.US).contains("2.5-pro");
                         int effBudget = budget > 24576 ? 24576 : budget;
                         if (effBudget == 0 && is25Pro) {
@@ -762,8 +854,8 @@ public final class CustomApiProxyServer {
                         } else {
                             tc.remove("includeThoughts");
                         }
-                    } else if (tc != null && tc.has("thinkingLevel")) {
-                        String rawLvl = tc.optString("thinkingLevel", "");
+                    } else if (tc != null && (tc.has("thinkingLevel") || tc.has("thinking_level"))) {
+                        String rawLvl = tc.optString("thinkingLevel", tc.optString("thinking_level", ""));
                         tc.remove("thinkingLevel");
                         tc.remove("thinking_level");
                         int derived = thinkingBudgetForLevel(rawLvl);
@@ -779,8 +871,17 @@ public final class CustomApiProxyServer {
             Map<String, String> reqHeaders = new LinkedHashMap<>();
             reqHeaders.put("Content-Type", "application/json; charset=utf-8");
             if (!apiKey.isEmpty()) {
-                reqHeaders.put("x-goog-api-key", apiKey);
-                reqHeaders.put("Authorization", formatBearer(apiKey));
+                String cleanKey = stripBearer(apiKey);
+                if (lowerBase.contains("googleapis.com")) {
+                    if (cleanKey.startsWith("ya29.")) {
+                        reqHeaders.put("Authorization", formatBearer(cleanKey));
+                    } else {
+                        reqHeaders.put("x-goog-api-key", cleanKey);
+                    }
+                } else {
+                    reqHeaders.put("x-goog-api-key", cleanKey);
+                    reqHeaders.put("Authorization", formatBearer(cleanKey));
+                }
             }
             byte[] reqBytes = geminiReq.toString().getBytes(StandardCharsets.UTF_8);
             HttpURLConnection conn = postWithRetry(targetUrl, reqHeaders, reqBytes, "Gemini", model);
@@ -791,7 +892,6 @@ public final class CustomApiProxyServer {
                 sendJsonError(out, code, "Upstream Gemini error (" + code + "): " + err);
                 return;
             }
-            boolean headersWritten = false;
             try (InputStream respIn = conn.getInputStream()) {
                 if (isStream) {
                     writeHeaders(out, 200, "OK", "text/event-stream; charset=utf-8", -1, true);
@@ -803,31 +903,40 @@ public final class CustomApiProxyServer {
                         String data = line.substring(5).trim();
                         if (data.isEmpty() || "[DONE]".equals(data)) continue;
                         if (data.startsWith("{")) {
-                            byte[] wrapped = ("data: {\"response\":" + data + "}\n\n").getBytes(StandardCharsets.UTF_8);
-                            out.write(wrapped);
+                            boolean alreadyWrapped = data.startsWith("{\"response\"") || data.startsWith("{\"error\"");
+                            String payloadStr = (wrapV1Internal && !alreadyWrapped)
+                                    ? ("{\"response\":" + data + "}")
+                                    : data;
+                            byte[] frame = ("data: " + payloadStr + "\n\n").getBytes(StandardCharsets.UTF_8);
+                            out.write(frame);
                             out.flush();
                         }
                     }
                     out.flush();
                 } else {
                     String respStr = readStreamAsString(respIn).trim();
-                    if (respStr.startsWith("{")) {
-                        sendJson(out, 200, "{\"response\":" + respStr + "}");
-                    } else {
-                        JSONObject resp = new JSONObject(respStr);
-                        sendJson(out, 200, wrapResponseIfNeeded(resp, true).toString());
-                    }
+                    JSONObject resp = new JSONObject(respStr);
+                    boolean alreadyWrapped = resp.has("response") && resp.optJSONObject("response") != null;
+                    sendJson(out, 200, (wrapV1Internal && !alreadyWrapped)
+                            ? wrapResponseIfNeeded(resp, true).toString()
+                            : resp.toString());
                 }
             } catch (Exception streamEx) {
                 Log.e(TAG, "Gemini stream read error: " + formatError(streamEx), streamEx);
                 conn.disconnect();
                 if (!headersWritten) {
                     sendJsonError(out, 502, "Proxy error (Gemini): " + formatError(streamEx));
+                } else {
+                    tryWriteSseError(out, 502, "Proxy stream error (Gemini): " + formatError(streamEx));
                 }
             }
         } catch (Exception e) {
             Log.e(TAG, "Gemini v1internal proxy failed: " + formatError(e), e);
-            sendJsonError(out, 502, "Proxy error (Gemini): " + formatError(e));
+            if (!headersWritten) {
+                sendJsonError(out, 502, "Proxy error (Gemini): " + formatError(e));
+            } else {
+                tryWriteSseError(out, 502, "Proxy error (Gemini): " + formatError(e));
+            }
         }
     }
 
@@ -847,15 +956,38 @@ public final class CustomApiProxyServer {
         if (!modelOverride.isEmpty()) {
             String requestedModel = extractModelFromGeminiPath(path);
             if (!requestedModel.isEmpty()) {
-                effectivePath = path.replace("/models/" + requestedModel, "/models/" + modelOverride);
+                String cleanOverride = modelOverride.startsWith("models/")
+                        ? modelOverride.substring("models/".length()).trim()
+                        : modelOverride;
+                String needle = "/models/" + requestedModel;
+                int pos = path.indexOf(needle);
+                if (pos >= 0 && !cleanOverride.isEmpty()) {
+                    effectivePath = path.substring(0, pos) + "/models/" + cleanOverride + path.substring(pos + needle.length());
+                }
             }
         }
         String targetUrl = joinGeminiUrl(baseUrl, effectivePath, query);
+        String lowerBase = baseUrl == null ? "" : baseUrl.toLowerCase(Locale.US);
         HttpURLConnection conn = openConnection(targetUrl, method);
         conn.setRequestProperty("Content-Type",
                 headers.getOrDefault("content-type", "application/json; charset=utf-8"));
         if (!apiKey.isEmpty()) {
-            conn.setRequestProperty("x-goog-api-key", apiKey);
+            String cleanKey = stripBearer(apiKey);
+            if (lowerBase.contains("googleapis.com")) {
+                if (cleanKey.startsWith("ya29.")) {
+                    conn.setRequestProperty("Authorization", formatBearer(cleanKey));
+                } else {
+                    conn.setRequestProperty("x-goog-api-key", cleanKey);
+                }
+            } else {
+                conn.setRequestProperty("x-goog-api-key", cleanKey);
+                conn.setRequestProperty("Authorization", formatBearer(cleanKey));
+            }
+        } else {
+            String auth = headers.get("authorization");
+            if (auth != null && !auth.isEmpty()) {
+                conn.setRequestProperty("Authorization", auth);
+            }
         }
         String accept = headers.get("accept");
         if (accept != null && !accept.isEmpty()) {
@@ -884,9 +1016,13 @@ public final class CustomApiProxyServer {
                 }
             } else {
                 byte[] respBytes = respIn != null ? readAllBytes(respIn) : new byte[0];
-                writeHeaders(out, code, statusText(code), ct, respBytes.length, false);
-                out.write(respBytes);
-                out.flush();
+                if (code >= 400 && respBytes.length == 0) {
+                    sendJsonError(out, code, "Upstream Gemini HTTP " + code);
+                } else {
+                    writeHeaders(out, code, statusText(code), ct, respBytes.length, false);
+                    out.write(respBytes);
+                    out.flush();
+                }
             }
         }
         if (code >= 400) {
@@ -908,7 +1044,7 @@ public final class CustomApiProxyServer {
             reqHeaders.put("Content-Type", "application/json; charset=utf-8");
             if (!apiKey.isEmpty()) {
                 reqHeaders.put("Authorization", formatBearer(apiKey));
-                reqHeaders.put("api-key", apiKey);
+                reqHeaders.put("api-key", stripBearer(apiKey));
             }
             byte[] reqBytes = payload.toString().getBytes(StandardCharsets.UTF_8);
             HttpURLConnection conn = postWithRetry(endpoint, reqHeaders, reqBytes, "OpenAI Chat", model);
@@ -935,6 +1071,8 @@ public final class CustomApiProxyServer {
             Log.e(TAG, "OpenAI chat proxy failed: " + formatError(e), e);
             if (!headersWritten) {
                 sendJsonError(out, 502, "Proxy error (OpenAI): " + formatError(e));
+            } else {
+                tryWriteSseError(out, 502, "Proxy stream error (OpenAI): " + formatError(e));
             }
         }
     }
@@ -1010,10 +1148,8 @@ public final class CustomApiProxyServer {
                         if (fr == null) fr = part.optJSONObject("function_response");
                         if (fr != null) {
                             String name = fr.optString("name", "tool");
-                            String callId = fr.optString("id", "").trim();
-                            if (callId.isEmpty()) {
-                                callId = dequeueCallId(pendingCallIdsByName, name, "call_" + name);
-                            }
+                            String callId = consumeCallId(pendingCallIdsByName, name,
+                                    fr.optString("id", "").trim(), "call", i, p);
                             JSONObject tm = new JSONObject();
                             tm.put("role", "tool");
                             tm.put("tool_call_id", callId);
@@ -1047,11 +1183,13 @@ public final class CustomApiProxyServer {
                         if (part == null) continue;
                         if (part.has("text")) {
                             String t = part.optString("text", "");
-                            textBuf.append(t);
-                            JSONObject tp = new JSONObject();
-                            tp.put("type", "text");
-                            tp.put("text", t);
-                            contentParts.put(tp);
+                            if (!t.isEmpty()) {
+                                textBuf.append(t);
+                                JSONObject tp = new JSONObject();
+                                tp.put("type", "text");
+                                tp.put("text", t);
+                                contentParts.put(tp);
+                            }
                         }
                         JSONObject inline = part.optJSONObject("inlineData");
                         if (inline == null) inline = part.optJSONObject("inline_data");
@@ -1081,10 +1219,8 @@ public final class CustomApiProxyServer {
                         if (fr == null) fr = part.optJSONObject("function_response");
                         if (fr != null) {
                             String name = fr.optString("name", "tool");
-                            String callId = fr.optString("id", "").trim();
-                            if (callId.isEmpty()) {
-                                callId = dequeueCallId(pendingCallIdsByName, name, "call_" + name);
-                            }
+                            String callId = consumeCallId(pendingCallIdsByName, name,
+                                    fr.optString("id", "").trim(), "call", i, p);
                             JSONObject tm = new JSONObject();
                             tm.put("role", "tool");
                             tm.put("tool_call_id", callId);
@@ -1114,6 +1250,10 @@ public final class CustomApiProxyServer {
         JSONArray oaiTools = convertGeminiToolsToOpenAi(geminiReq.optJSONArray("tools"));
         if (oaiTools.length() > 0) {
             req.put("tools", oaiTools);
+            Object toolChoice = mapGeminiToolChoiceForOpenAi(geminiReq, false);
+            if (toolChoice != null) {
+                req.put("tool_choice", toolChoice);
+            }
         }
 
         JSONObject genCfg = geminiReq.optJSONObject("generationConfig");
@@ -1153,6 +1293,13 @@ public final class CustomApiProxyServer {
                 chunk = new JSONObject(data);
             } catch (Exception ignored) {
                 continue;
+            }
+            if (chunk.has("error") && !chunk.isNull("error")) {
+                JSONObject errObj = chunk.optJSONObject("error");
+                String errMsg = errObj != null ? errObj.optString("message", data) : chunk.optString("error", data);
+                Log.w(TAG, "OpenAI Chat stream error event: " + errMsg);
+                tryWriteSseError(out, 502, "Upstream OpenAI stream error: " + errMsg);
+                return;
             }
             if (chunk.has("usage") && !chunk.isNull("usage")) {
                 lastUsage = chunk.optJSONObject("usage");
@@ -1223,7 +1370,8 @@ public final class CustomApiProxyServer {
         if (choices != null && choices.length() > 0) {
             JSONObject choice = choices.optJSONObject(0);
             if (choice != null) {
-                finishReason = mapOpenAiFinishReason(choice.optString("finish_reason", "stop"));
+                String mappedFr = mapOpenAiFinishReason(choice.optString("finish_reason", "stop"));
+                finishReason = mappedFr != null ? mappedFr : "STOP";
                 JSONObject msg = choice.optJSONObject("message");
                 if (msg != null) {
                     String reasoning = msg.optString("reasoning_content", msg.optString("reasoning", ""));
@@ -1273,7 +1421,7 @@ public final class CustomApiProxyServer {
             reqHeaders.put("Content-Type", "application/json; charset=utf-8");
             if (!apiKey.isEmpty()) {
                 reqHeaders.put("Authorization", formatBearer(apiKey));
-                reqHeaders.put("api-key", apiKey);
+                reqHeaders.put("api-key", stripBearer(apiKey));
             }
             byte[] reqBytes = payload.toString().getBytes(StandardCharsets.UTF_8);
             HttpURLConnection conn = postWithRetry(endpoint, reqHeaders, reqBytes, "OpenAI Responses", model);
@@ -1298,6 +1446,8 @@ public final class CustomApiProxyServer {
             Log.e(TAG, "OpenAI Responses proxy failed: " + formatError(e), e);
             if (!headersWritten) {
                 sendJsonError(out, 502, "Proxy error (OpenAI Responses): " + formatError(e));
+            } else {
+                tryWriteSseError(out, 502, "Proxy stream error (OpenAI Responses): " + formatError(e));
             }
         }
     }
@@ -1331,15 +1481,55 @@ public final class CustomApiProxyServer {
                 JSONArray parts = item.optJSONArray("parts");
                 if (parts == null) continue;
                 StringBuilder textBuf = new StringBuilder();
+                JSONArray mediaContent = new JSONArray();
+                boolean hasMedia = false;
                 for (int p = 0; p < parts.length(); p++) {
                     JSONObject part = parts.optJSONObject(p);
                     if (part == null || part.optBoolean("thought", false)) continue;
                     if (part.has("text")) {
-                        textBuf.append(part.optString("text", ""));
+                        String t = part.optString("text", "");
+                        if (!t.isEmpty()) {
+                            textBuf.append(t);
+                            JSONObject tp = new JSONObject();
+                            tp.put("type", isAssistant ? "output_text" : "input_text");
+                            tp.put("text", t);
+                            mediaContent.put(tp);
+                        }
+                    }
+                    JSONObject inline = part.optJSONObject("inlineData");
+                    if (inline == null) inline = part.optJSONObject("inline_data");
+                    if (inline != null) {
+                        String mime = inline.optString("mimeType", inline.optString("mime_type", "image/png"));
+                        String data = inline.optString("data", "");
+                        if (!data.isEmpty() && mime.startsWith("image/") && !isAssistant) {
+                            hasMedia = true;
+                            JSONObject ip = new JSONObject();
+                            ip.put("type", "input_image");
+                            ip.put("image_url", "data:" + mime + ";base64," + data);
+                            mediaContent.put(ip);
+                        } else {
+                            String decoded = decodeInlineText(inline);
+                            if (!decoded.isEmpty()) {
+                                textBuf.append(decoded);
+                                JSONObject tp = new JSONObject();
+                                tp.put("type", isAssistant ? "output_text" : "input_text");
+                                tp.put("text", decoded);
+                                mediaContent.put(tp);
+                            }
+                        }
                     }
                     JSONObject fc = part.optJSONObject("functionCall");
                     if (fc == null) fc = part.optJSONObject("function_call");
                     if (fc != null) {
+                        if (hasMedia || textBuf.length() > 0) {
+                            JSONObject msg = new JSONObject();
+                            msg.put("role", isAssistant ? "assistant" : "user");
+                            msg.put("content", hasMedia ? mediaContent : textBuf.toString());
+                            input.put(msg);
+                            textBuf.setLength(0);
+                            mediaContent = new JSONArray();
+                            hasMedia = false;
+                        }
                         String name = fc.optString("name", "tool");
                         Object args = fc.opt("args");
                         String canonicalArgs = args != null ? canonicalJsonString(args) : "{}";
@@ -1358,11 +1548,18 @@ public final class CustomApiProxyServer {
                     JSONObject fr = part.optJSONObject("functionResponse");
                     if (fr == null) fr = part.optJSONObject("function_response");
                     if (fr != null) {
-                        String name = fr.optString("name", "tool");
-                        String callId = fr.optString("id", "").trim();
-                        if (callId.isEmpty()) {
-                            callId = dequeueCallId(pendingCallIdsByName, name, "call_" + name);
+                        if (hasMedia || textBuf.length() > 0) {
+                            JSONObject msg = new JSONObject();
+                            msg.put("role", isAssistant ? "assistant" : "user");
+                            msg.put("content", hasMedia ? mediaContent : textBuf.toString());
+                            input.put(msg);
+                            textBuf.setLength(0);
+                            mediaContent = new JSONArray();
+                            hasMedia = false;
                         }
+                        String name = fr.optString("name", "tool");
+                        String callId = consumeCallId(pendingCallIdsByName, name,
+                                fr.optString("id", "").trim(), "call", i, p);
                         JSONObject outItem = new JSONObject();
                         outItem.put("type", "function_call_output");
                         outItem.put("call_id", callId);
@@ -1370,10 +1567,10 @@ public final class CustomApiProxyServer {
                         input.put(outItem);
                     }
                 }
-                if (textBuf.length() > 0) {
+                if (hasMedia || textBuf.length() > 0) {
                     JSONObject msg = new JSONObject();
                     msg.put("role", isAssistant ? "assistant" : "user");
-                    msg.put("content", textBuf.toString());
+                    msg.put("content", hasMedia ? mediaContent : textBuf.toString());
                     input.put(msg);
                 }
             }
@@ -1397,20 +1594,23 @@ public final class CustomApiProxyServer {
                     t.put("type", "function");
                     t.put("name", decl.optString("name", "tool"));
                     if (decl.has("description")) t.put("description", decl.optString("description"));
-                    JSONObject params = decl.optJSONObject("parameters");
-                    t.put("parameters", params != null ? normalizeSchemaTypes(params) : defaultEmptySchema());
+                    t.put("parameters", extractToolParameters(decl));
                     respTools.put(t);
                 }
             }
         }
         if (respTools.length() > 0) {
             req.put("tools", respTools);
+            Object toolChoice = mapGeminiToolChoiceForOpenAi(geminiReq, true);
+            if (toolChoice != null) {
+                req.put("tool_choice", toolChoice);
+            }
         }
 
         JSONObject genCfg = geminiReq.optJSONObject("generationConfig");
         if (genCfg == null) genCfg = geminiReq.optJSONObject("generation_config");
         if (genCfg != null) {
-            if (genCfg.has("temperature") && !isOpenAiReasoningModel(model)) {
+            if (genCfg.has("temperature") && !isOpenAiReasoningModel(model) && !isDeepSeekReasonerModel(model)) {
                 req.put("temperature", genCfg.optDouble("temperature"));
             }
             if (genCfg.has("maxOutputTokens")) req.put("max_output_tokens", genCfg.optInt("maxOutputTokens"));
@@ -1422,6 +1622,7 @@ public final class CustomApiProxyServer {
         writeHeaders(out, 200, "OK", "text/event-stream; charset=utf-8", -1, true);
         BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8), 1024);
         JSONObject usageMeta = null;
+        String finishReason = "STOP";
         String line;
         while ((line = reader.readLine()) != null) {
             if (!line.startsWith("data:")) continue;
@@ -1434,7 +1635,12 @@ public final class CustomApiProxyServer {
                 continue;
             }
             String type = ev.optString("type", "");
-            if ("response.output_text.delta".equals(type)) {
+            if ("error".equals(type) || "response.failed".equals(type)) {
+                String errMsg = extractResponsesErrorMessage(ev, data);
+                Log.w(TAG, "OpenAI Responses stream error event (" + type + "): " + errMsg);
+                tryWriteSseError(out, 502, "Upstream Responses stream error: " + errMsg);
+                return;
+            } else if ("response.output_text.delta".equals(type)) {
                 String delta = ev.optString("delta", "");
                 if (!delta.isEmpty()) {
                     JSONArray parts = new JSONArray();
@@ -1463,14 +1669,17 @@ public final class CustomApiProxyServer {
                             item.optString("call_id", "")));
                     writeSseEvent(out, wrapResponseIfNeeded(buildGeminiChunk(parts, null, null), wrapV1Internal));
                 }
-            } else if ("response.completed".equals(type)) {
+            } else if ("response.completed".equals(type) || "response.incomplete".equals(type)) {
                 JSONObject resp = ev.optJSONObject("response");
-                if (resp != null && resp.has("usage")) {
-                    usageMeta = mapOpenAiUsage(resp.optJSONObject("usage"));
+                if (resp != null) {
+                    finishReason = mapResponsesFinishReason(resp);
+                    if (resp.has("usage")) {
+                        usageMeta = mapOpenAiUsage(resp.optJSONObject("usage"));
+                    }
                 }
             }
         }
-        writeSseEvent(out, wrapResponseIfNeeded(buildGeminiChunk(new JSONArray(), "STOP", usageMeta), wrapV1Internal));
+        writeSseEvent(out, wrapResponseIfNeeded(buildGeminiChunk(new JSONArray(), finishReason, usageMeta), wrapV1Internal));
         out.flush();
     }
 
@@ -1506,7 +1715,7 @@ public final class CustomApiProxyServer {
             p.put("text", resp.optString("output_text", ""));
             parts.put(p);
         }
-        return buildGeminiChunk(parts, "STOP", mapOpenAiUsage(resp.optJSONObject("usage")));
+        return buildGeminiChunk(parts, mapResponsesFinishReason(resp), mapOpenAiUsage(resp.optJSONObject("usage")));
     }
 
     // -------------------------------------------------------------------------
@@ -1524,8 +1733,7 @@ public final class CustomApiProxyServer {
             reqHeaders.put("anthropic-version", "2023-06-01");
             reqHeaders.put("anthropic-beta", "prompt-caching-2024-07-31");
             if (!apiKey.isEmpty()) {
-                String cleanKey = apiKey.startsWith("Bearer ") ? apiKey.substring(7).trim() : apiKey;
-                reqHeaders.put("x-api-key", cleanKey);
+                reqHeaders.put("x-api-key", stripBearer(apiKey));
             }
             byte[] reqBytes = payload.toString().getBytes(StandardCharsets.UTF_8);
             HttpURLConnection conn = postWithRetry(endpoint, reqHeaders, reqBytes, "Anthropic", model);
@@ -1550,6 +1758,8 @@ public final class CustomApiProxyServer {
             Log.e(TAG, "Anthropic proxy failed: " + formatError(e), e);
             if (!headersWritten) {
                 sendJsonError(out, 502, "Proxy error (Anthropic): " + formatError(e));
+            } else {
+                tryWriteSseError(out, 502, "Proxy stream error (Anthropic): " + formatError(e));
             }
         }
     }
@@ -1671,10 +1881,8 @@ public final class CustomApiProxyServer {
                     if (fr == null) fr = part.optJSONObject("function_response");
                     if (fr != null) {
                         String name = fr.optString("name", "tool");
-                        String callId = fr.optString("id", "").trim();
-                        if (callId.isEmpty()) {
-                            callId = dequeueCallId(pendingCallIdsByName, name, "toolu_" + name);
-                        }
+                        String callId = consumeCallId(pendingCallIdsByName, name,
+                                fr.optString("id", "").trim(), "toolu", i, p);
                         JSONObject tr = new JSONObject();
                         tr.put("type", "tool_result");
                         tr.put("tool_use_id", callId);
@@ -1733,8 +1941,7 @@ public final class CustomApiProxyServer {
                     JSONObject ct = new JSONObject();
                     ct.put("name", decl.optString("name", "tool"));
                     if (decl.has("description")) ct.put("description", decl.optString("description"));
-                    JSONObject params = decl.optJSONObject("parameters");
-                    ct.put("input_schema", params != null ? normalizeSchemaTypes(params) : defaultEmptySchema());
+                    ct.put("input_schema", extractToolParameters(decl));
                     claudeTools.put(ct);
                 }
             }
@@ -1745,6 +1952,10 @@ public final class CustomApiProxyServer {
                 lastTool.put("cache_control", makeEphemeralCacheControl());
             }
             req.put("tools", claudeTools);
+            JSONObject toolChoice = mapGeminiToolChoiceForAnthropic(geminiReq, req.has("thinking"));
+            if (toolChoice != null) {
+                req.put("tool_choice", toolChoice);
+            }
         }
         return req;
     }
@@ -1801,6 +2012,13 @@ public final class CustomApiProxyServer {
                     if (!decoded.isEmpty()) {
                         if (extra.length() > 0) extra.append('\n');
                         extra.append(decoded);
+                    } else {
+                        String mime = inline.optString("mimeType", inline.optString("mime_type", ""));
+                        String data = inline.optString("data", "");
+                        if (!data.isEmpty() && !mime.isEmpty()) {
+                            if (extra.length() > 0) extra.append('\n');
+                            extra.append("[inline ").append(mime).append(" data]");
+                        }
                     }
                 }
             }
@@ -1854,18 +2072,20 @@ public final class CustomApiProxyServer {
                 conn.setRequestProperty(e.getKey(), e.getValue());
             }
             long t0 = System.currentTimeMillis();
+            boolean bodyWritten = false;
             try {
                 conn.setDoOutput(true);
                 conn.setFixedLengthStreamingMode(reqBytes.length);
                 try (OutputStream cos = conn.getOutputStream()) {
                     cos.write(reqBytes);
                 }
+                bodyWritten = true;
                 int code = conn.getResponseCode();
                 Log.i(TAG, label + " model=" + model + " attempt=" + (attempt + 1)
                         + " reqBytes=" + reqBytes.length + " code=" + code
                         + " headersMs=" + (System.currentTimeMillis() - t0));
                 if (attempt == 0 && (code == 502 || code == 503 || code == 504)) {
-                    String errPreview = readStreamAsString(conn.getErrorStream());
+                    String errPreview = readStreamPreview(conn.getErrorStream(), 4096);
                     conn.disconnect();
                     Log.w(TAG, label + " transient HTTP " + code + ", retrying once: "
                             + (errPreview.length() > 160 ? errPreview.substring(0, 160) : errPreview));
@@ -1882,7 +2102,10 @@ public final class CustomApiProxyServer {
                 lastIo = ioEx;
                 conn.disconnect();
                 Log.w(TAG, label + " transport error on attempt " + (attempt + 1) + ": " + formatError(ioEx));
-                if (attempt == 0) {
+                // Do not retry after request body was already sent if upstream timed out waiting
+                // for generation, as that would duplicate non-idempotent LLM requests & billing.
+                boolean retryable = !bodyWritten || !(ioEx instanceof java.net.SocketTimeoutException);
+                if (attempt == 0 && retryable) {
                     continue;
                 }
                 throw ioEx;
@@ -1918,7 +2141,13 @@ public final class CustomApiProxyServer {
                 continue;
             }
             String type = ev.optString("type", "");
-            if ("message_start".equals(type)) {
+            if ("error".equals(type)) {
+                JSONObject errObj = ev.optJSONObject("error");
+                String errMsg = errObj != null ? errObj.optString("message", data) : data;
+                Log.w(TAG, "Anthropic stream error event: " + errMsg);
+                tryWriteSseError(out, 502, "Upstream Anthropic stream error: " + errMsg);
+                return;
+            } else if ("message_start".equals(type)) {
                 JSONObject msg = ev.optJSONObject("message");
                 if (msg != null && msg.has("usage")) {
                     JSONObject u = msg.optJSONObject("usage");
@@ -1977,8 +2206,13 @@ public final class CustomApiProxyServer {
                 }
             } else if ("message_delta".equals(type)) {
                 JSONObject delta = ev.optJSONObject("delta");
-                if (delta != null && "max_tokens".equals(delta.optString("stop_reason"))) {
-                    finishReason = "MAX_TOKENS";
+                if (delta != null) {
+                    String sr = delta.optString("stop_reason", "");
+                    if ("max_tokens".equals(sr)) {
+                        finishReason = "MAX_TOKENS";
+                    } else if ("refusal".equals(sr)) {
+                        finishReason = "SAFETY";
+                    }
                 }
                 JSONObject usage = ev.optJSONObject("usage");
                 if (usage != null) {
@@ -1993,6 +2227,17 @@ public final class CustomApiProxyServer {
                         cacheReadTokens = Math.max(cacheReadTokens, usage.optInt("cache_read_input_tokens", 0));
                     }
                 }
+            }
+        }
+        // Flush any tool_use blocks if upstream closed cleanly without content_block_stop
+        if (!toolAcc.isEmpty()) {
+            JSONArray pendingParts = new JSONArray();
+            for (ToolCallAcc acc : toolAcc.values()) {
+                if (acc.name == null || acc.name.isEmpty()) continue;
+                pendingParts.put(makeGeminiFunctionCallPart(acc.name, acc.args.toString(), acc.id));
+            }
+            if (pendingParts.length() > 0) {
+                writeSseEvent(out, wrapResponseIfNeeded(buildGeminiChunk(pendingParts, null, null), wrapV1Internal));
             }
         }
         Log.i(TAG, "Anthropic usage in=" + inputTokens + " cacheCreate=" + cacheCreationTokens
@@ -2035,7 +2280,8 @@ public final class CustomApiProxyServer {
                 }
             }
         }
-        String fr = "max_tokens".equals(resp.optString("stop_reason")) ? "MAX_TOKENS" : "STOP";
+        String sr = resp.optString("stop_reason", "");
+        String fr = "max_tokens".equals(sr) ? "MAX_TOKENS" : ("refusal".equals(sr) ? "SAFETY" : "STOP");
         JSONObject usageMeta = null;
         JSONObject usage = resp.optJSONObject("usage");
         if (usage != null) {
@@ -2070,32 +2316,31 @@ public final class CustomApiProxyServer {
             JSONArray models = new JSONArray();
             if (!modelOverride.isEmpty()) {
                 models.put(makeGeminiModelEntry(modelOverride));
-            } else if (!CustomApiPrefs.PROTOCOL_ANTHROPIC.equals(protocol)) {
+            } else {
                 try {
-                    String modelsUrl = resolveOpenAiEndpoint(baseUrl, "/models");
-                    HttpURLConnection conn = openConnection(modelsUrl, "GET");
-                    if (!apiKey.isEmpty()) {
-                        conn.setRequestProperty("Authorization", formatBearer(apiKey));
-                    }
-                    if (conn.getResponseCode() == 200) {
-                        JSONObject raw = new JSONObject(readStreamAsString(conn.getInputStream()));
-                        JSONArray data = raw.optJSONArray("data");
-                        if (data != null) {
-                            for (int i = 0; i < data.length(); i++) {
-                                JSONObject m = data.optJSONObject(i);
-                                if (m != null && !m.optString("id", "").isEmpty()) {
-                                    models.put(makeGeminiModelEntry(m.optString("id")));
-                                }
+                    JSONObject fetched = new JSONObject(fetchUpstreamModelsJson(protocol, baseUrl, apiKey));
+                    JSONArray fetchedModels = fetched.optJSONArray("models");
+                    if (fetchedModels != null) {
+                        for (int i = 0; i < fetchedModels.length(); i++) {
+                            String id = fetchedModels.optString(i, "").trim();
+                            if (!id.isEmpty()) {
+                                models.put(makeGeminiModelEntry(id));
                             }
                         }
                     }
-                    conn.disconnect();
                 } catch (Throwable ignored) {
                 }
             }
             if (models.length() == 0) {
-                models.put(makeGeminiModelEntry("gemini-2.5-pro"));
-                models.put(makeGeminiModelEntry("gemini-2.5-flash"));
+                if (CustomApiPrefs.PROTOCOL_ANTHROPIC.equals(protocol)) {
+                    models.put(makeGeminiModelEntry("claude-sonnet-4-20250514"));
+                } else if (CustomApiPrefs.PROTOCOL_OPENAI.equals(protocol)
+                        || CustomApiPrefs.PROTOCOL_OPENAI_RESPONSES.equals(protocol)) {
+                    models.put(makeGeminiModelEntry("gpt-4o"));
+                } else {
+                    models.put(makeGeminiModelEntry("gemini-2.5-pro"));
+                    models.put(makeGeminiModelEntry("gemini-2.5-flash"));
+                }
             }
             JSONObject resp = new JSONObject();
             resp.put("models", models);
@@ -2147,7 +2392,17 @@ public final class CustomApiProxyServer {
                         conn.setConnectTimeout(10_000);
                         conn.setReadTimeout(15_000);
                         if (apiKey != null && !apiKey.isEmpty()) {
-                            conn.setRequestProperty("x-goog-api-key", apiKey);
+                            String ck = stripBearer(apiKey);
+                            if (baseUrl.toLowerCase(Locale.US).contains("googleapis.com")) {
+                                if (ck.startsWith("ya29.")) {
+                                    conn.setRequestProperty("Authorization", formatBearer(ck));
+                                } else {
+                                    conn.setRequestProperty("x-goog-api-key", ck);
+                                }
+                            } else {
+                                conn.setRequestProperty("x-goog-api-key", ck);
+                                conn.setRequestProperty("Authorization", formatBearer(ck));
+                            }
                         }
                         int code = conn.getResponseCode();
                         if (code == 200) {
@@ -2167,12 +2422,10 @@ public final class CustomApiProxyServer {
                         }
                         conn.disconnect();
                     } else if ("anthropic".equals(mode)) {
-                        String clean = baseUrl;
+                        String clean = stripKnownEndpointSuffix(baseUrl);
                         String lower = clean.toLowerCase(Locale.US);
                         String url;
-                        if (lower.endsWith("/messages")) {
-                            url = clean.substring(0, clean.length() - "/messages".length()) + "/models";
-                        } else if (lower.matches(".*/v\\d+([a-z0-9]*)?$")) {
+                        if (lower.matches(".*/v\\d+([a-z0-9]*)?$")) {
                             url = clean + "/models";
                         } else {
                             url = clean + "/v1/models";
@@ -2182,9 +2435,9 @@ public final class CustomApiProxyServer {
                         conn.setReadTimeout(15_000);
                         conn.setRequestProperty("anthropic-version", "2023-06-01");
                         if (apiKey != null && !apiKey.isEmpty()) {
-                            String ck = apiKey.startsWith("Bearer ") ? apiKey.substring(7).trim() : apiKey;
+                            String ck = stripBearer(apiKey);
                             conn.setRequestProperty("x-api-key", ck);
-                            conn.setRequestProperty("Authorization", formatBearer(apiKey));
+                            conn.setRequestProperty("Authorization", formatBearer(ck));
                         }
                         int code = conn.getResponseCode();
                         if (code == 200) {
@@ -2209,7 +2462,7 @@ public final class CustomApiProxyServer {
                         conn.setReadTimeout(15_000);
                         if (apiKey != null && !apiKey.isEmpty()) {
                             conn.setRequestProperty("Authorization", formatBearer(apiKey));
-                            conn.setRequestProperty("api-key", apiKey);
+                            conn.setRequestProperty("api-key", stripBearer(apiKey));
                         }
                         int code = conn.getResponseCode();
                         if (code == 200) {
@@ -2298,8 +2551,7 @@ public final class CustomApiProxyServer {
                 JSONObject fn = new JSONObject();
                 fn.put("name", decl.optString("name", "tool"));
                 if (decl.has("description")) fn.put("description", decl.optString("description"));
-                JSONObject params = decl.optJSONObject("parameters");
-                fn.put("parameters", params != null ? normalizeSchemaTypes(params) : defaultEmptySchema());
+                fn.put("parameters", extractToolParameters(decl));
                 JSONObject wrapper = new JSONObject();
                 wrapper.put("type", "function");
                 wrapper.put("function", fn);
@@ -2307,6 +2559,120 @@ public final class CustomApiProxyServer {
             }
         }
         return out;
+    }
+
+    private static JSONObject extractToolParameters(JSONObject decl) throws Exception {
+        if (decl == null) return defaultEmptySchema();
+        JSONObject params = decl.optJSONObject("parameters");
+        if (params == null) params = decl.optJSONObject("parametersJsonSchema");
+        if (params == null) params = decl.optJSONObject("parameters_json_schema");
+        if (params == null) return defaultEmptySchema();
+        JSONObject normalized = normalizeSchemaTypes(params);
+        if (!normalized.has("type")) {
+            normalized.put("type", "object");
+        }
+        if ("object".equals(normalized.optString("type")) && !normalized.has("properties")) {
+            normalized.put("properties", new JSONObject());
+        }
+        return normalized;
+    }
+
+    private static JSONObject extractFunctionCallingConfig(JSONObject geminiReq) {
+        if (geminiReq == null) return null;
+        JSONObject toolCfg = geminiReq.optJSONObject("toolConfig");
+        if (toolCfg == null) toolCfg = geminiReq.optJSONObject("tool_config");
+        if (toolCfg == null) return null;
+        JSONObject fcc = toolCfg.optJSONObject("functionCallingConfig");
+        if (fcc == null) fcc = toolCfg.optJSONObject("function_calling_config");
+        return fcc;
+    }
+
+    private static Object mapGeminiToolChoiceForOpenAi(JSONObject geminiReq, boolean responsesApi) throws Exception {
+        JSONObject fcc = extractFunctionCallingConfig(geminiReq);
+        if (fcc == null) return null;
+        String mode = fcc.optString("mode", "").trim().toUpperCase(Locale.US);
+        if ("NONE".equals(mode)) {
+            return "none";
+        }
+        if ("ANY".equals(mode)) {
+            JSONArray allowed = fcc.optJSONArray("allowedFunctionNames");
+            if (allowed == null) allowed = fcc.optJSONArray("allowed_function_names");
+            if (allowed != null && allowed.length() == 1) {
+                String fnName = allowed.optString(0, "").trim();
+                if (!fnName.isEmpty()) {
+                    JSONObject tc = new JSONObject();
+                    tc.put("type", "function");
+                    if (responsesApi) {
+                        tc.put("name", fnName);
+                    } else {
+                        JSONObject fn = new JSONObject();
+                        fn.put("name", fnName);
+                        tc.put("function", fn);
+                    }
+                    return tc;
+                }
+            }
+            return "required";
+        }
+        return null;
+    }
+
+    private static JSONObject mapGeminiToolChoiceForAnthropic(JSONObject geminiReq, boolean thinkingEnabled) throws Exception {
+        JSONObject fcc = extractFunctionCallingConfig(geminiReq);
+        if (fcc == null) return null;
+        String mode = fcc.optString("mode", "").trim().toUpperCase(Locale.US);
+        if ("NONE".equals(mode)) {
+            JSONObject tc = new JSONObject();
+            tc.put("type", "none");
+            return tc;
+        }
+        // Anthropic rejects forced tool_choice ("any" / "tool") when extended thinking is enabled.
+        if ("ANY".equals(mode) && !thinkingEnabled) {
+            JSONArray allowed = fcc.optJSONArray("allowedFunctionNames");
+            if (allowed == null) allowed = fcc.optJSONArray("allowed_function_names");
+            if (allowed != null && allowed.length() == 1) {
+                String fnName = allowed.optString(0, "").trim();
+                if (!fnName.isEmpty()) {
+                    JSONObject tc = new JSONObject();
+                    tc.put("type", "tool");
+                    tc.put("name", fnName);
+                    return tc;
+                }
+            }
+            JSONObject tc = new JSONObject();
+            tc.put("type", "any");
+            return tc;
+        }
+        return null;
+    }
+
+    private static String mapResponsesFinishReason(JSONObject resp) {
+        if (resp == null) return "STOP";
+        String status = resp.optString("status", "");
+        if ("incomplete".equals(status)) {
+            JSONObject details = resp.optJSONObject("incomplete_details");
+            String reason = details != null ? details.optString("reason", "") : "";
+            if ("max_output_tokens".equals(reason)) return "MAX_TOKENS";
+            if ("content_filter".equals(reason)) return "SAFETY";
+        }
+        return "STOP";
+    }
+
+    private static String extractResponsesErrorMessage(JSONObject ev, String fallback) {
+        if (ev == null) return fallback;
+        JSONObject err = ev.optJSONObject("error");
+        if (err != null && !err.optString("message", "").isEmpty()) {
+            return err.optString("message");
+        }
+        JSONObject resp = ev.optJSONObject("response");
+        if (resp != null) {
+            JSONObject rErr = resp.optJSONObject("error");
+            if (rErr != null && !rErr.optString("message", "").isEmpty()) {
+                return rErr.optString("message");
+            }
+        }
+        String msg = ev.optString("message", "");
+        return !msg.isEmpty() ? msg : fallback;
     }
 
     private static JSONObject defaultEmptySchema() throws Exception {
@@ -2335,12 +2701,19 @@ public final class CustomApiProxyServer {
         q.addLast(callId);
     }
 
-    private static String dequeueCallId(Map<String, Deque<String>> pending, String name, String fallback) {
+    private static String consumeCallId(Map<String, Deque<String>> pending, String name, String explicitId,
+                                        String fallbackPrefix, int turnIndex, int partIndex) {
         Deque<String> q = pending.get(name);
+        if (explicitId != null && !explicitId.isEmpty()) {
+            if (q != null) {
+                q.removeFirstOccurrence(explicitId);
+            }
+            return explicitId;
+        }
         if (q != null && !q.isEmpty()) {
             return q.removeFirst();
         }
-        return fallback;
+        return deterministicCallId(fallbackPrefix, turnIndex, partIndex, name, "");
     }
 
     /**
@@ -2413,6 +2786,16 @@ public final class CustomApiProxyServer {
         return obj.toString();
     }
 
+    private static String canonicalSchemaIntegerKeyword(String k) {
+        if ("minItems".equals(k) || "min_items".equals(k)) return "minItems";
+        if ("maxItems".equals(k) || "max_items".equals(k)) return "maxItems";
+        if ("minLength".equals(k) || "min_length".equals(k)) return "minLength";
+        if ("maxLength".equals(k) || "max_length".equals(k)) return "maxLength";
+        if ("minProperties".equals(k) || "min_properties".equals(k)) return "minProperties";
+        if ("maxProperties".equals(k) || "max_properties".equals(k)) return "maxProperties";
+        return null;
+    }
+
     private static JSONObject normalizeSchemaTypes(JSONObject schema) throws Exception {
         JSONObject copy = new JSONObject();
         TreeSet<String> sortedKeys = new TreeSet<>();
@@ -2422,21 +2805,58 @@ public final class CustomApiProxyServer {
         }
         for (String k : sortedKeys) {
             Object v = schema.opt(k);
+            String intKey = (v instanceof String || v instanceof Number) ? canonicalSchemaIntegerKeyword(k) : null;
             if ("type".equals(k) && v instanceof String) {
-                copy.put(k, ((String) v).toLowerCase(Locale.US));
+                String lower = ((String) v).toLowerCase(Locale.US);
+                if (!"type_unspecified".equals(lower)) {
+                    copy.put(k, lower);
+                }
+            } else if ("type".equals(k) && v instanceof JSONArray) {
+                JSONArray typeArr = (JSONArray) v;
+                JSONArray lowerArr = new JSONArray();
+                for (int i = 0; i < typeArr.length(); i++) {
+                    Object elem = typeArr.opt(i);
+                    if (elem instanceof String) {
+                        String lower = ((String) elem).toLowerCase(Locale.US);
+                        if (!"type_unspecified".equals(lower)) {
+                            lowerArr.put(lower);
+                        }
+                    } else {
+                        lowerArr.put(elem);
+                    }
+                }
+                if (lowerArr.length() > 0) {
+                    copy.put(k, lowerArr);
+                }
+            } else if (intKey != null) {
+                // Proto3 JSON encodes int64 schema bounds (minItems/maxLength/etc.) as strings;
+                // OpenAI & JSON Schema validators reject stringified integers with HTTP 400.
+                if (v instanceof String) {
+                    try {
+                        copy.put(intKey, Long.parseLong(((String) v).trim()));
+                    } catch (NumberFormatException ignored) {
+                        copy.put(intKey, v);
+                    }
+                } else {
+                    copy.put(intKey, ((Number) v).longValue());
+                }
             } else if (v instanceof JSONObject) {
                 copy.put(k, normalizeSchemaTypes((JSONObject) v));
             } else if (v instanceof JSONArray) {
+                String outKey = "any_of".equals(k) ? "anyOf" : k;
                 JSONArray arr = (JSONArray) v;
                 JSONArray arrCopy = new JSONArray();
                 for (int i = 0; i < arr.length(); i++) {
                     Object elem = arr.opt(i);
                     arrCopy.put(elem instanceof JSONObject ? normalizeSchemaTypes((JSONObject) elem) : elem);
                 }
-                copy.put(k, arrCopy);
+                copy.put(outKey, arrCopy);
             } else {
                 copy.put(k, v);
             }
+        }
+        if (copy.opt("type") instanceof String && "array".equals(copy.optString("type")) && !copy.has("items")) {
+            copy.put("items", new JSONObject());
         }
         return copy;
     }
@@ -2448,6 +2868,7 @@ public final class CustomApiProxyServer {
             argsObj = (rawArgs != null && !rawArgs.trim().isEmpty())
                     ? new JSONObject(rawArgs) : new JSONObject();
         } catch (Exception e) {
+            Log.w(TAG, "Non-object tool arguments for '" + name + "', wrapping as raw: " + formatError(e));
             argsObj = new JSONObject();
             argsObj.put("raw", rawArgs != null ? rawArgs : "");
         }
@@ -2535,8 +2956,35 @@ public final class CustomApiProxyServer {
         return "";
     }
 
+    private static String stripBearer(String key) {
+        if (key == null) return "";
+        String k = key.trim();
+        if (k.regionMatches(true, 0, "Bearer ", 0, 7)) {
+            return k.substring(7).trim();
+        }
+        return k;
+    }
+
     private static String formatBearer(String key) {
-        return key.startsWith("Bearer ") ? key : "Bearer " + key;
+        return "Bearer " + stripBearer(key);
+    }
+
+    private static boolean hasQueryParam(String query, String key, String expectedValue) {
+        if (query == null || query.isEmpty()) return false;
+        for (String pair : query.split("&")) {
+            int eq = pair.indexOf('=');
+            if (eq > 0 && key.equalsIgnoreCase(pair.substring(0, eq).trim())) {
+                String val = pair.substring(eq + 1).trim();
+                try {
+                    val = URLDecoder.decode(val, "UTF-8");
+                } catch (Exception ignored) {
+                }
+                if (expectedValue.equalsIgnoreCase(val)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static String stripKnownEndpointSuffix(String cleanUrl) {
@@ -2597,8 +3045,13 @@ public final class CustomApiProxyServer {
     }
 
     private static boolean isModelsEndpoint(String path) {
-        return path.endsWith("/models") || path.endsWith("/models/")
-                || (path.contains("/models/") && !path.contains(":"));
+        if (path.endsWith("/models") || path.endsWith("/models/")) return true;
+        int idx = path.indexOf("/models/");
+        if (idx >= 0 && !path.contains(":")) {
+            String rest = path.substring(idx + "/models/".length());
+            return !rest.isEmpty() && !rest.contains("/");
+        }
+        return false;
     }
 
     static String extractModelFromGeminiPath(String path) {
@@ -2629,6 +3082,19 @@ public final class CustomApiProxyServer {
         byte[] bytes = ("data: " + payload.toString() + "\n\n").getBytes(StandardCharsets.UTF_8);
         out.write(bytes);
         out.flush();
+    }
+
+    private static void tryWriteSseError(OutputStream out, int code, String message) {
+        try {
+            JSONObject err = new JSONObject();
+            JSONObject inner = new JSONObject();
+            inner.put("code", code);
+            inner.put("message", message != null ? message : "Unknown stream error");
+            inner.put("status", code >= 500 ? "INTERNAL" : "INVALID_ARGUMENT");
+            err.put("error", inner);
+            writeSseEvent(out, err);
+        } catch (Throwable ignored) {
+        }
     }
 
     private static void sendJson(OutputStream out, int code, String json) throws IOException {
@@ -2694,6 +3160,9 @@ public final class CustomApiProxyServer {
                 if (len > 0 && arr[len - 1] == '\r') len--;
                 return new String(arr, 0, len, StandardCharsets.US_ASCII);
             }
+            if (buf.size() >= MAX_HEADER_LINE_BYTES) {
+                throw new IOException("HTTP header line too long");
+            }
             buf.write(b);
             prev = b;
         }
@@ -2705,40 +3174,88 @@ public final class CustomApiProxyServer {
         String te = headers.get("transfer-encoding");
         if (te != null && te.toLowerCase(Locale.US).contains("chunked")) {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] copyBuf = new byte[8192];
             while (true) {
                 String sizeLine = readLine(in);
-                if (sizeLine == null) break;
+                if (sizeLine == null) {
+                    throw new IOException("Unexpected EOF reading chunk size");
+                }
                 int semi = sizeLine.indexOf(';');
                 if (semi >= 0) sizeLine = sizeLine.substring(0, semi);
-                int chunkSize = Integer.parseInt(sizeLine.trim(), 16);
+                String trimmed = sizeLine.trim();
+                if (trimmed.isEmpty()) continue;
+                int chunkSize;
+                try {
+                    chunkSize = Integer.parseInt(trimmed, 16);
+                } catch (NumberFormatException nfe) {
+                    throw new IOException("Invalid chunk size: " + trimmed, nfe);
+                }
+                if (chunkSize < 0) {
+                    throw new IOException("Negative chunk size: " + chunkSize);
+                }
                 if (chunkSize == 0) {
-                    readLine(in);
+                    String trailer;
+                    while ((trailer = readLine(in)) != null && !trailer.isEmpty()) {
+                        // consume optional trailers
+                    }
                     break;
                 }
-                byte[] chunk = new byte[chunkSize];
-                int read = 0;
-                while (read < chunkSize) {
-                    int n = in.read(chunk, read, chunkSize - read);
-                    if (n == -1) break;
-                    read += n;
+                if (out.size() + (long) chunkSize > MAX_REQUEST_BODY_BYTES) {
+                    throw new IOException("Chunked request body exceeds limit");
                 }
-                out.write(chunk, 0, read);
+                int remaining = chunkSize;
+                while (remaining > 0) {
+                    int n = in.read(copyBuf, 0, Math.min(copyBuf.length, remaining));
+                    if (n == -1) {
+                        throw new IOException("Unexpected EOF in chunked request body");
+                    }
+                    out.write(copyBuf, 0, n);
+                    remaining -= n;
+                }
                 readLine(in);
             }
             return out.toByteArray();
         }
         String cl = headers.get("content-length");
         if (cl == null) return new byte[0];
-        int len = Integer.parseInt(cl.trim());
-        if (len <= 0) return new byte[0];
-        byte[] buf = new byte[len];
-        int read = 0;
-        while (read < len) {
-            int n = in.read(buf, read, len - read);
-            if (n == -1) break;
-            read += n;
+        int len;
+        try {
+            len = Integer.parseInt(cl.trim());
+        } catch (NumberFormatException nfe) {
+            throw new IOException("Invalid Content-Length: " + cl, nfe);
         }
-        return buf;
+        if (len < 0) {
+            throw new IOException("Negative Content-Length: " + len);
+        }
+        if (len == 0) return new byte[0];
+        if (len > MAX_REQUEST_BODY_BYTES) {
+            throw new IOException("Content-Length exceeds limit: " + len);
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream(Math.min(len, 65536));
+        byte[] copyBuf = new byte[8192];
+        int remaining = len;
+        while (remaining > 0) {
+            int n = in.read(copyBuf, 0, Math.min(copyBuf.length, remaining));
+            if (n == -1) {
+                throw new IOException("Unexpected EOF in request body (read " + (len - remaining) + "/" + len + ")");
+            }
+            out.write(copyBuf, 0, n);
+            remaining -= n;
+        }
+        return out.toByteArray();
+    }
+
+    private static String readStreamPreview(InputStream in, int maxBytes) throws IOException {
+        if (in == null || maxBytes <= 0) return "";
+        ByteArrayOutputStream out = new ByteArrayOutputStream(Math.min(maxBytes, 4096));
+        byte[] buf = new byte[Math.min(maxBytes, 4096)];
+        int remaining = maxBytes;
+        int n;
+        while (remaining > 0 && (n = in.read(buf, 0, Math.min(buf.length, remaining))) != -1) {
+            out.write(buf, 0, n);
+            remaining -= n;
+        }
+        return new String(out.toByteArray(), StandardCharsets.UTF_8);
     }
 
     private static byte[] readAllBytes(InputStream in) throws IOException {
