@@ -20,6 +20,7 @@ function customApiT(en, zhCn, zhTw) {
   return en;
 }
 
+var chatGptBaseUrl = 'https://api.openai.com/v1';
 var customApiSelectedId = '';
 var customApiDraft = null;
 var customApiFetchTimer = null;
@@ -30,7 +31,8 @@ function normalizeCustomProvider(p) {
   return {
     id: String(p.id || ''), name: String(p.name || ''), enabled: !!p.enabled,
     protocol: String(p.protocol || 'auto'), resolvedProtocol: String(p.resolvedProtocol || ''),
-    baseUrl: String(p.baseUrl || ''), hasApiKey: !!p.hasApiKey,
+    baseUrl: p.protocol === 'chatgpt' ? chatGptBaseUrl : String(p.baseUrl || ''),
+    hasApiKey: p.protocol !== 'chatgpt' && !!p.hasApiKey,
     modelOverride: String(p.modelOverride || ''), thinkingLevel: String(p.thinkingLevel || 'auto'),
     orchestratorModel: String(p.orchestratorModel || ''), executorModel: String(p.executorModel || ''),
     executorSource: p.executorSource === 'native' ? 'native' : 'custom', nativeExecutorId: String(p.nativeExecutorId || ''),
@@ -123,7 +125,8 @@ function fillModelSelect(selectEl, models, currentValue) {
   models.forEach(function(id) {
     var option = document.createElement('option');
     option.value = id;
-    option.textContent = id;
+    var names = customApiDraft && customApiDraft.displayNames;
+    option.textContent = names && typeof names[id] === 'string' ? names[id] : id;
     selectEl.appendChild(option);
   });
   selectEl.value = models.indexOf(currentValue) >= 0 ? currentValue : '';
@@ -148,6 +151,7 @@ function cancelProviderFetch(clearCatalog) {
   }
   if (!clearCatalog || !customApiDraft) return;
   customApiDraft.catalog = [];
+  customApiDraft.displayNames = null;
   syncAllModelSelects([]);
   var note = document.getElementById('agy-custom-api-model-desc');
   if (note) note.textContent = '';
@@ -180,14 +184,16 @@ window.addEventListener('agy-native-executors', refreshNativeExecutors);
 function currentEditorProvider(draft) {
   var el = function(id) { return document.getElementById(id); };
   var baseUrl = el('agy-custom-api-provider-base-url');
-  var keyEl = el('agy-custom-api-provider-key');
+  var protocol = el('agy-custom-api-provider-protocol')?.value || draft.protocol;
+  var chatGpt = protocol === 'chatgpt';
+  var keyEl = chatGpt ? null : el('agy-custom-api-provider-key');
   return {
     id: draft ? draft.id : '', name: el('agy-custom-api-provider-name') ? el('agy-custom-api-provider-name').value.trim() : '',
     enabled: el('agy-custom-api-provider-enabled') ? el('agy-custom-api-provider-enabled').getAttribute('aria-checked') === 'true' : !!(draft && draft.enabled),
-    protocol: el('agy-custom-api-provider-protocol') ? el('agy-custom-api-provider-protocol').value : 'auto',
-    baseUrl: baseUrl ? baseUrl.value.trim() : '', apiKey: keyEl ? keyEl.value : '',
+    protocol: protocol, baseUrl: chatGpt ? chatGptBaseUrl : (baseUrl ? baseUrl.value.trim() : ''),
+    apiKey: keyEl ? keyEl.value : undefined,
     keepExistingApiKey: !!(draft && draft.hasApiKey && keyEl && keyEl.value === ''),
-    clearApiKey: !!(keyEl && keyEl.getAttribute('data-clear') === '1'),
+    clearApiKey: chatGpt || !!draft.clearApiKey || !!(keyEl && keyEl.getAttribute('data-clear') === '1'),
     modelOverride: el('agy-custom-api-provider-model') ? el('agy-custom-api-provider-model').value.trim() : '',
     thinkingLevel: el('agy-custom-api-provider-thinking') ? el('agy-custom-api-provider-thinking').value : 'auto',
     orchestratorModel: el('agy-custom-api-provider-planner') ? el('agy-custom-api-provider-planner').value.trim() : '',
@@ -229,7 +235,7 @@ function saveSelectedProvider(relaunchAfter) {
   var parsed = null;
   try { parsed = raw && typeof raw === 'string' ? JSON.parse(raw) : raw; } catch (e) {}
   if (!parsed || !parsed.ok) {
-    if (note) note.textContent = customApiT('Save failed. Check the URL and key.', '保存失败，请检查地址和密钥。', '儲存失敗，請檢查位址和金鑰。');
+    if (note) note.textContent = value.protocol === 'chatgpt' ? customApiT('Save failed.', '保存失败。', '儲存失敗。') : customApiT('Save failed. Check the URL and key.', '保存失败，请检查地址和密钥。', '儲存失敗，請檢查位址和金鑰。');
     return;
   }
   cancelProviderFetch();
@@ -313,6 +319,7 @@ function fetchCurrentProviderModels() {
     var models = Array.isArray(res.models) ? res.models.map(String).filter(Boolean) : [];
     if (res.ok && models.length) {
       draft.catalog = models.slice();
+      draft.displayNames = draft.protocol === 'chatgpt' ? res.displayNames : null;
       sec.setAttribute('data-dirty', '1');
       if (modelInput && !modelInput.value) draft.modelOverride = modelInput.value = models[0];
       syncAllModelSelects(models);
@@ -323,13 +330,78 @@ function fetchCurrentProviderModels() {
   }, 250);
 }
 
+function addChatGptAccount(sec, body, fetchBtn) {
+  var field = makeFieldRow(sec, customApiT('ChatGPT account · shared on this device', 'ChatGPT 账号 · 本机所有 ChatGPT 配置共用', 'ChatGPT 帳號 · 本機所有 ChatGPT 設定共用'));
+  var info = document.createElement('span');
+  info.className = 'text-sm text-muted-foreground';
+  info.textContent = customApiT('Eligible requests use your ChatGPT plan or credits. Signing out affects all ChatGPT providers.', '符合条件的请求会使用你的 ChatGPT 套餐或点数。退出登录会影响所有 ChatGPT 配置。', '符合條件的請求會使用你的 ChatGPT 方案或點數。登出會影響所有 ChatGPT 設定。');
+  var status = document.createElement('span');
+  status.setAttribute('role', 'status');
+  var action = makeBtn('', true, 'agy-custom-api-chatgpt-auth');
+  var usage = document.createElement('a');
+  usage.href = 'https://chatgpt.com/settings/usage';
+  usage.target = '_blank';
+  usage.rel = 'noopener noreferrer';
+  usage.textContent = customApiT('Manage usage', '管理用量', '管理用量');
+  field.row.append(info, status, action, usage);
+  body.appendChild(field.row);
+
+  var timer, nextOp;
+  function update(op) {
+    clearTimeout(timer);
+    if (!field.row.isConnected) return;
+    if (op === 'logout') cancelProviderFetch(true);
+    var result;
+    try { result = JSON.parse(window.Android.chatGptAuth(op)); } catch (_) {}
+    var state = result && result.state;
+    var signedIn = state === 'signed_in';
+    var pending = state === 'pending';
+    var signingOut = pending && result.operation === 'logout';
+    action.disabled = signingOut;
+    if (op === 'logout') window.dispatchEvent(new Event('agy-custom-models'));
+    nextOp = signedIn ? 'logout' : pending ? 'cancel' : 'login';
+    fetchBtn.disabled = !signedIn;
+    usage.style.display = signedIn ? '' : 'none';
+    var message = signedIn ? customApiT('Using ChatGPT plan', '正在使用 ChatGPT 套餐', '正在使用 ChatGPT 方案')
+      : pending ? customApiT('Waiting for browser sign-in…', '等待在浏览器中完成登录…', '等待在瀏覽器中完成登入…')
+      : state === 'signed_out' ? customApiT('Signed out', '未登录', '未登入')
+      : customApiT('ChatGPT sign-in failed. Try again.', 'ChatGPT 登录失败，请重试。', 'ChatGPT 登入失敗，請重試。');
+    if (signingOut) message = customApiT('Signing out…', '正在退出登录…', '正在登出…');
+    if (state === 'error' && result.error) {
+      message = result.error.indexOf('Signed out locally') === 0
+        ? customApiT(result.error, '已在本机退出，未能确认远端撤销。请在 ChatGPT 设置中断开连接。', '已在本機登出，未能確認遠端撤銷。請在 ChatGPT 設定中中斷連線。')
+        : String(result.error);
+    }
+    if (signedIn && result.email) message += ' · ' + result.email;
+    if (status.textContent !== message) status.textContent = message;
+    var label = signedIn ? customApiT('Sign out', '退出登录', '登出')
+      : pending ? customApiT('Cancel sign-in', '取消登录', '取消登入')
+      : customApiT('Continue with ChatGPT', '使用 ChatGPT 继续', '使用 ChatGPT 繼續');
+    if (signingOut) label = message;
+    if (action.textContent !== label) action.textContent = label;
+    action.toggleAttribute('data-oai-siwc-button', nextOp === 'login');
+    action.style.cssText = nextOp === 'login' ? 'background:#000;color:#fff;min-height:40px' : '';
+    if (pending) timer = setTimeout(function() { update('status'); }, 1000);
+    if (signedIn) {
+      try {
+        if (!localStorage.getItem('agy-chatgpt-plan-notice')) {
+          localStorage.setItem('agy-chatgpt-plan-notice', '1');
+          window.alert(info.textContent + '\n' + customApiT('Manage usage in ChatGPT settings.', '可在 ChatGPT 设置中管理用量。', '可在 ChatGPT 設定中管理用量。'));
+        }
+      } catch (_) {}
+    }
+  }
+  action.addEventListener('click', function() { update(nextOp); });
+  update('status');
+}
+
 function renderSettingsCustomApiSection(force) {
   if (typeof document === 'undefined') return;
   var container = findModelsSettingsMount();
   if (!container) return;
   var sec = document.getElementById('agy-settings-custom-api-section');
   if (!force && sec && sec.parentElement === container && sec.querySelector('#agy-custom-api-provider-list')
-      && sec.querySelector('#agy-custom-api-provider-body') && (!customApiDraft || sec.querySelector('#agy-custom-api-provider-key'))) return;
+      && sec.querySelector('#agy-custom-api-provider-body') && (!customApiDraft || sec.querySelector('#agy-custom-api-provider-protocol'))) return;
   cancelProviderFetch();
   var st = readNativeCustomApiSettings();
   var providers = st.providers || [];
@@ -428,6 +500,17 @@ function renderSettingsCustomApiSection(force) {
       sec.setAttribute('data-dirty', '1');
       var field = draftFieldFor(input);
       if ((field === 'baseUrl' || field === 'protocol') && draft[field] !== input.value) cancelProviderFetch(true);
+      if (field === 'protocol' && (draft.protocol === 'chatgpt') !== (input.value === 'chatgpt')) {
+        // Never reuse an endpoint or credentials across authentication modes.
+        if (keyInp) keyInp.value = '';
+        draft.hasApiKey = false;
+        draft.clearApiKey = true;
+        draft.baseUrl = input.value === 'chatgpt' ? chatGptBaseUrl : '';
+        draft.protocol = input.value;
+        renderSettingsCustomApiSection(true);
+        document.getElementById('agy-settings-custom-api-section').setAttribute('data-dirty', '1');
+        return;
+      }
       if (field) syncDraftField(draft, field, input.value);
     }
     input.addEventListener('input', onEdit);
@@ -446,22 +529,29 @@ function renderSettingsCustomApiSection(force) {
   styleCustomApiSwitch(toggleBtn, draft.enabled);
   var nameInp = document.createElement('input'); nameInp.id = 'agy-custom-api-provider-name'; nameInp.type = 'text'; nameInp.value = draft.name || ''; nameInp.placeholder = customApiT('Name', '名称', '名稱'); nameInp.autocomplete = 'off'; nameInp.spellcheck = false; addField(customApiT('Name', '名称', '名稱'), nameInp);
   var protoSel = document.createElement('select'); protoSel.id = 'agy-custom-api-provider-protocol'; protoSel.className = 'bg-secondary text-secondary-foreground border-none cursor-pointer'; protoSel.style.cssText = fieldStyle;
-  [['auto', customApiT('Auto', '自动', '自動')], ['gemini', 'Gemini'], ['openai', 'OpenAI Chat'], ['openai_responses', 'OpenAI Responses'], ['anthropic', 'Anthropic']].forEach(function(o) { var opt = document.createElement('option'); opt.value = o[0]; opt.textContent = o[1]; protoSel.appendChild(opt); });
+  [['auto', customApiT('Auto', '自动', '自動')], ['gemini', 'Gemini'], ['chatgpt', 'ChatGPT'], ['openai', 'OpenAI Chat'], ['openai_responses', 'OpenAI Responses'], ['anthropic', 'Anthropic']].forEach(function(o) { var opt = document.createElement('option'); opt.value = o[0]; opt.textContent = o[1]; protoSel.appendChild(opt); });
   protoSel.value = draft.protocol || 'auto'; addField(customApiT('Protocol', '协议', '協議'), protoSel);
   var urlInp = document.createElement('input'); urlInp.id = 'agy-custom-api-provider-base-url'; urlInp.type = 'url'; urlInp.value = draft.baseUrl || ''; urlInp.placeholder = 'https://example.com/v1'; urlInp.autocomplete = 'off'; urlInp.spellcheck = false; addField(customApiT('Base URL', '地址', '位址'), urlInp);
-  var keyRowMade = makeFieldRow(sec, customApiT('API key', 'API 密钥', 'API 金鑰'));
-  var keyTop = document.createElement('div'); keyTop.className = 'flex items-center justify-between gap-2';
-  var keyLbl = keyRowMade.label;
-  var clearBtn = document.createElement('button'); clearBtn.type = 'button'; clearBtn.className = 'h-8 px-2.5 rounded-lg text-base gap-1.5 bg-secondary text-secondary-foreground border-none cursor-pointer'; clearBtn.textContent = customApiT('Clear saved key', '清除已保存密钥', '清除已儲存金鑰');
-  var keyInp = document.createElement('input'); keyInp.id = 'agy-custom-api-provider-key'; keyInp.type = 'password'; keyInp.value = ''; keyInp.placeholder = draft.hasApiKey ? customApiT('Saved key — leave blank to keep', '已保存密钥，留空保持', '已儲存金鑰，留空保持') : ''; keyInp.setAttribute('autocomplete', 'new-password'); keyInp.setAttribute('autocapitalize', 'off'); keyInp.setAttribute('autocorrect', 'off'); keyInp.spellcheck = false; keyInp.className = fieldClass; keyInp.style.cssText = fieldStyle; protectCustomApiInput(keyInp, sec);
-  keyInp.addEventListener('input', function() { cancelProviderFetch(true); keyInp.removeAttribute('data-clear'); sec.setAttribute('data-dirty', '1'); });
-  clearBtn.addEventListener('click', function() { cancelProviderFetch(true); keyInp.value = ''; keyInp.placeholder = ''; keyInp.setAttribute('data-clear', '1'); sec.setAttribute('data-dirty', '1'); if (draft) draft.hasApiKey = false; });
-  keyTop.appendChild(keyLbl); keyTop.appendChild(clearBtn); keyRowMade.row.appendChild(keyTop); keyRowMade.row.appendChild(keyInp); bodyEl.appendChild(keyRowMade.row);
+  var chatGpt = draft.protocol === 'chatgpt';
+  if (chatGpt) {
+    urlInp.readOnly = true;
+    urlInp.value = chatGptBaseUrl;
+  } else {
+    var keyRowMade = makeFieldRow(sec, customApiT('API key', 'API 密钥', 'API 金鑰'));
+    var keyTop = document.createElement('div'); keyTop.className = 'flex items-center justify-between gap-2';
+    var keyLbl = keyRowMade.label;
+    var clearBtn = document.createElement('button'); clearBtn.type = 'button'; clearBtn.className = 'h-8 px-2.5 rounded-lg text-base gap-1.5 bg-secondary text-secondary-foreground border-none cursor-pointer'; clearBtn.textContent = customApiT('Clear saved key', '清除已保存密钥', '清除已儲存金鑰');
+    var keyInp = document.createElement('input'); keyInp.id = 'agy-custom-api-provider-key'; keyInp.type = 'password'; keyInp.value = ''; keyInp.placeholder = draft.hasApiKey ? customApiT('Saved key — leave blank to keep', '已保存密钥，留空保持', '已儲存金鑰，留空保持') : ''; keyInp.setAttribute('autocomplete', 'new-password'); keyInp.setAttribute('autocapitalize', 'off'); keyInp.setAttribute('autocorrect', 'off'); keyInp.spellcheck = false; keyInp.className = fieldClass; keyInp.style.cssText = fieldStyle; protectCustomApiInput(keyInp, sec);
+    keyInp.addEventListener('input', function() { cancelProviderFetch(true); draft.clearApiKey = false; keyInp.removeAttribute('data-clear'); sec.setAttribute('data-dirty', '1'); });
+    clearBtn.addEventListener('click', function() { cancelProviderFetch(true); keyInp.value = ''; keyInp.placeholder = ''; keyInp.setAttribute('data-clear', '1'); sec.setAttribute('data-dirty', '1'); draft.hasApiKey = false; draft.clearApiKey = true; });
+    keyTop.appendChild(keyLbl); keyTop.appendChild(clearBtn); keyRowMade.row.appendChild(keyTop); keyRowMade.row.appendChild(keyInp); bodyEl.appendChild(keyRowMade.row);
+  }
   var modelRowMade = makeFieldRow(sec, customApiT('Pinned model', '置顶模型', '置頂模型'));
   var modelTop = document.createElement('div'); modelTop.className = 'flex items-center justify-between gap-2';
   var modelLbl = modelRowMade.label;
   var fetchBtn = makeBtn(customApiT('Fetch models', '获取模型', '取得模型'), false, 'agy-custom-api-provider-fetch-btn');
   fetchBtn.addEventListener('click', function(ev) { ev.preventDefault(); fetchCurrentProviderModels(); });
+  if (chatGpt) addChatGptAccount(sec, bodyEl, fetchBtn);
   modelTop.appendChild(modelLbl); modelTop.appendChild(fetchBtn);
   function addModelSelect(input, field, label) {
     var select = document.createElement('select');

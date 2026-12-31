@@ -61,7 +61,7 @@ const agyPicker = (() => {
         const native = raw.executorSource === 'native';
         const executor = native ? '' : clean(raw.executorModel);
         const models = list([raw.modelOverride, raw.orchestratorModel, executor, ...(raw.catalog || [])]);
-        providers.push({ id, name: displayName(raw), models, thinkingLevel: cleanThinking(raw.thinkingLevel),
+        providers.push({ id, name: displayName(raw), chatGpt: raw.protocol === 'chatgpt', models, thinkingLevel: cleanThinking(raw.thinkingLevel),
           planners: list([raw.orchestratorModel, ...models]),
           executor, native, nativeExecutorId: native ? String(raw.nativeExecutorId || '').trim() : '', modelOverride: clean(raw.modelOverride),
           orchestratorModel: clean(raw.orchestratorModel) });
@@ -227,7 +227,10 @@ const agyPicker = (() => {
       const ids = planner ? provider.planners : provider.models;
       return I.createElement('div', {key: provider.id},
         I.createElement('div', {className: 'group flex select-none items-center justify-between gap-1 p-1 pl-2 text-sm font-medium'},
-          I.createElement('span', {className: 'opacity-50'}, provider.name)),
+          I.createElement('span', {className: 'opacity-50'}, provider.name),
+          provider.chatGpt ? I.createElement('a', {className: 'text-xs text-muted-foreground',
+            href: 'https://chatgpt.com/settings/usage', target: '_blank', rel: 'noopener noreferrer',
+            onClick: e => e.stopPropagation()}, localText('ChatGPT plan usage', 'ChatGPT 套餐用量', 'ChatGPT 方案用量')) : null),
         I.createElement('div', {className: 'flex flex-col gap-px'}, ids.map((modelId) => modelRow(provider, modelId))));
     }));
   }

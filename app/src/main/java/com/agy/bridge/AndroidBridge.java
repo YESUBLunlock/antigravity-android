@@ -656,6 +656,7 @@ public final class AndroidBridge {
     public synchronized boolean resetCustomApiSettingsAuth(String authToken) {
         if (!isAuthorized(authToken)) return false;
         synchronized (fetchLock) { fetchResults.clear(); }
+        chatGptAuth(authToken, "logout");
         com.agy.core.CustomApiPrefs.reset(appContext);
         return true;
     }
@@ -672,30 +673,50 @@ public final class AndroidBridge {
         }
     }
 
+    private volatile long chatGptGeneration;
+
+    @JavascriptInterface
+    public synchronized String chatGptAuth(String authToken, String op) {
+        if (!isAuthorized(authToken)) return "";
+        String result = com.agy.core.ChatGptOAuth.action(appContext, op);
+        if ("logout".equals(op)) {
+            chatGptGeneration++;
+            com.agy.core.CustomApiPrefs.clearChatGptCatalogs(appContext);
+        }
+        return result;
+    }
+
     @JavascriptInterface
     public String fetchCustomApiModelsAuth(String authToken, String providerJson) {
         if (!isAuthorized(authToken)) return "";
         final String requestId = java.util.UUID.randomUUID().toString();
         final org.json.JSONObject input;
         try { input = new org.json.JSONObject(String.valueOf(providerJson)); } catch (Throwable t) { return ""; }
+        final long generation = chatGptGeneration;
         rememberFetch(requestId, "");
         Thread t = new Thread(() -> {
             String value;
             String key = "";
             try {
                 String providerId = input.optString("id", "");
-                String url = com.agy.core.CustomApiPrefs.normalizeBaseUrl(input.optString("baseUrl", ""));
-                if (!com.agy.core.CustomApiPrefs.validProviderUrl(url)) throw new IllegalArgumentException("Invalid URL");
                 String protocol = com.agy.core.CustomApiPrefs.normalizeProtocol(input.optString("protocol", "auto"));
+                boolean oauth = com.agy.core.CustomApiPrefs.PROTOCOL_CHATGPT.equals(protocol);
+                String url = oauth ? com.agy.core.CustomApiPrefs.CHATGPT_URL
+                        : com.agy.core.CustomApiPrefs.normalizeBaseUrl(input.optString("baseUrl", ""));
+                if (!com.agy.core.CustomApiPrefs.validProviderUrl(url)) throw new IllegalArgumentException("Invalid URL");
                 org.json.JSONObject saved = providerId.isEmpty() ? null : com.agy.core.CustomApiPrefs.snapshotProviderForFetch(appContext, providerId);
                 boolean sameUrl = saved != null && url.equals(saved.optString("baseUrl", ""));
                 key = input.has("apiKey") ? input.optString("apiKey", "").trim() : "";
-                if (input.optBoolean("clearApiKey", false)) key = "";
+                if (oauth || input.optBoolean("clearApiKey", false)) key = "";
                 else if (key.isEmpty() && sameUrl && input.optBoolean("keepExistingApiKey", false)) key = saved.optString("apiKey", "");
-                String result = com.agy.core.CustomApiProxyServer.fetchUpstreamModelsJson(protocol, url, key);
+                String result = oauth ? com.agy.core.CustomApiProxyServer.fetchChatGptModelsJson(appContext)
+                        : com.agy.core.CustomApiProxyServer.fetchUpstreamModelsJson(protocol, url, key);
                 org.json.JSONObject parsed = new org.json.JSONObject(result);
-                if (!providerId.isEmpty() && parsed.optBoolean("ok") && sameUrl) {
-                    com.agy.core.CustomApiPrefs.updateCatalog(appContext, providerId, url, key, protocol, parsed.optJSONArray("models"));
+                synchronized (this) {
+                    if (oauth && generation != chatGptGeneration) throw new IllegalStateException();
+                    if (!providerId.isEmpty() && parsed.optBoolean("ok") && sameUrl) {
+                        com.agy.core.CustomApiPrefs.updateCatalog(appContext, providerId, url, key, protocol, parsed.optJSONArray("models"));
+                    }
                 }
                 value = result;
             } catch (Throwable ex) {

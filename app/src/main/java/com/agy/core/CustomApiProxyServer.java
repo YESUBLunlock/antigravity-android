@@ -307,7 +307,9 @@ public final class CustomApiProxyServer {
                 + " thinking=" + thinkingLevel + " orch=" + isOrchestrator
                 + " stream=" + isStream + " v1internal=" + isV1InternalGen);
 
-        if (CustomApiPrefs.PROTOCOL_GEMINI.equals(protocol)) {
+        if (CustomApiPrefs.PROTOCOL_CHATGPT.equals(protocol)) {
+            handleChatGpt(geminiReq, effectiveModel, thinkingLevel, isStream, isV1InternalGen, out);
+        } else if (CustomApiPrefs.PROTOCOL_GEMINI.equals(protocol)) {
             handleGeminiFromV1Internal(geminiReq, baseUrl, apiKey, effectiveModel, thinkingLevel, isStream, isV1InternalGen, out);
         } else if (CustomApiPrefs.PROTOCOL_ANTHROPIC.equals(protocol)) {
             handleAnthropic(geminiReq, baseUrl, apiKey, effectiveModel, thinkingLevel, isStream, isV1InternalGen, out);
@@ -560,9 +562,10 @@ public final class CustomApiProxyServer {
                 JSONObject tc = genCfg.optJSONObject("thinkingConfig");
                 if (tc == null) tc = genCfg.optJSONObject("thinking_config");
                 if (tc != null) {
-                    String nativeLevel = tc.optString("thinkingLevel", tc.optString("thinking_level", "")).trim();
+                    Object rawLevel = tc.has("thinkingLevel") ? tc.opt("thinkingLevel") : tc.opt("thinking_level");
+                    String nativeLevel = normalizeGeminiThinkingLevel(rawLevel);
                     if (!nativeLevel.isEmpty()) {
-                        return CustomApiPrefs.normalizeThinkingLevel(nativeLevel);
+                        return nativeLevel;
                     }
                     if (tc.has("thinkingBudget") || tc.has("thinking_budget")) {
                         int b = tc.has("thinkingBudget") ? tc.optInt("thinkingBudget", -1) : tc.optInt("thinking_budget", -1);
@@ -710,6 +713,7 @@ public final class CustomApiProxyServer {
                 geminiReq.remove("cachedContent");
                 geminiReq.remove("cached_content");
             }
+            normalizeGeminiEnumNumbersForRelay(geminiReq);
 
             JSONObject genCfg = geminiReq.optJSONObject("generationConfig");
             if (genCfg == null) genCfg = geminiReq.optJSONObject("generation_config");
@@ -747,8 +751,9 @@ public final class CustomApiProxyServer {
                             tc.put("includeThoughts", true);
                         }
                     } else if (tc != null) {
-                        String rawLvl = tc.optString("thinkingLevel", tc.optString("thinking_level", "")).trim();
-                        if (!rawLvl.isEmpty()) {
+                        Object rawObj = tc.has("thinkingLevel") ? tc.opt("thinkingLevel") : tc.opt("thinking_level");
+                        String rawLvl = normalizeGeminiThinkingLevel(rawObj);
+                        if (!rawLvl.isEmpty() || tc.has("thinkingLevel") || tc.has("thinking_level")) {
                             tc.remove("thinkingBudget");
                             tc.remove("thinking_budget");
                             tc.remove("thinking_level");
@@ -784,7 +789,8 @@ public final class CustomApiProxyServer {
                             tc.remove("includeThoughts");
                         }
                     } else if (tc != null && (tc.has("thinkingLevel") || tc.has("thinking_level"))) {
-                        String rawLvl = tc.optString("thinkingLevel", tc.optString("thinking_level", ""));
+                        Object rawObj = tc.has("thinkingLevel") ? tc.opt("thinkingLevel") : tc.opt("thinking_level");
+                        String rawLvl = normalizeGeminiThinkingLevel(rawObj);
                         tc.remove("thinkingLevel");
                         tc.remove("thinking_level");
                         int derived = thinkingBudgetForLevel(rawLvl);
@@ -1254,6 +1260,184 @@ public final class CustomApiProxyServer {
     // -------------------------------------------------------------------------
     // 3. OpenAI Responses API (/v1/responses)
     // -------------------------------------------------------------------------
+
+    // Worker threads only. Neither endpoint nor credentials come from the relay profile.
+    private static HttpURLConnection openChatGpt(Context context, boolean inference) throws IOException {
+        String token;
+        try {
+            token = ChatGptOAuth.accessToken(context);
+        } catch (Exception authFailure) {
+            throw new IOException("ChatGPT sign-in required");
+        }
+        if (token == null || !token.matches("[A-Za-z0-9._~+/-]+=*")) {
+            throw new IOException("ChatGPT sign-in required");
+        }
+        HttpURLConnection conn = openConnection(CustomApiPrefs.CHATGPT_URL + (inference ? "/responses" : "/models"),
+                inference ? "POST" : "GET", false);
+        conn.setRequestProperty("Authorization", "Bearer " + token);
+        conn.setRequestProperty("Accept", inference ? "text/event-stream" : "application/json");
+        return conn;
+    }
+
+    public static String fetchChatGptModelsJson(android.content.Context context) throws Exception {
+        HttpURLConnection conn = openChatGpt(context, false);
+        try {
+            conn.setReadTimeout(15_000);
+            int status = conn.getResponseCode();
+            JSONArray ids = new JSONArray();
+            JSONObject labels = new JSONObject();
+            if (status == 200) {
+                try (InputStream in = conn.getInputStream()) {
+                    JSONArray models = new JSONObject(readStreamAsString(in)).getJSONArray("models");
+                    for (int i = 0; i < models.length(); i++) {
+                        JSONObject m = models.optJSONObject(i);
+                        if (m == null || !"list".equals(m.optString("visibility")) || m.isNull("slug")) continue;
+                        String slug = m.optString("slug").trim();
+                        if (slug.isEmpty() || labels.has(slug)) continue;
+                        ids.put(slug);
+                        labels.put(slug, m.optString("display_name", slug));
+                    }
+                }
+            }
+            return new JSONObject().put("fetching", false).put("baseUrl", CustomApiPrefs.CHATGPT_URL)
+                    .put("models", ids).put("displayNames", labels).put("ok", ids.length() > 0)
+                    .put("error", status != 200 ? "HTTP " + status : ids.length() == 0 ? "No models returned" : "")
+                    .toString();
+        } catch (Exception failure) {
+            throw new IOException("ChatGPT model fetch failed");
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    static JSONObject buildChatGptRequest(JSONObject geminiReq, String model, String thinkingLevel) throws Exception {
+        JSONObject req = buildOpenAiResponsesRequest(geminiReq, model, thinkingLevel, true);
+        req.put("store", false);
+        req.remove("temperature");
+        req.remove("max_output_tokens");
+        // Declare tools before replaying calls so their original names and call IDs stay valid.
+        JSONArray tools = (JSONArray) req.remove("tools");
+        if (tools != null) {
+            for (int i = 0; i < tools.length(); i++) tools.getJSONObject(i).put("strict", false);
+            JSONArray history = req.getJSONArray("input");
+            JSONArray input = new JSONArray().put(new JSONObject().put("type", "additional_tools")
+                    .put("role", "developer").put("tools", tools));
+            for (int i = 0; i < history.length(); i++) input.put(history.get(i));
+            req.put("input", input);
+        }
+        return req;
+    }
+
+    private void handleChatGpt(JSONObject request, String model, String thinking, boolean stream,
+                               boolean wrap, OutputStream out) throws IOException {
+        HttpURLConnection conn = null;
+        boolean started = false;
+        try {
+            byte[] body = buildChatGptRequest(request, model, thinking).toString().getBytes(StandardCharsets.UTF_8);
+            conn = openChatGpt(appContext, true);
+            conn.setDoOutput(true);
+            conn.setFixedLengthStreamingMode(body.length);
+            conn.setRequestProperty("Content-Type", "application/json");
+            try (OutputStream upstream = conn.getOutputStream()) {
+                upstream.write(body);
+            }
+            int status = conn.getResponseCode();
+            if (status != 200) {
+                sendJsonError(out, status >= 400 && status <= 599 ? status : 502, "ChatGPT HTTP " + status);
+                return;
+            }
+            try (InputStream in = conn.getInputStream()) {
+                if (stream) {
+                    writeHeaders(out, 200, "OK", "text/event-stream; charset=utf-8", -1, true);
+                    started = true;
+                }
+                readChatGptStream(in, stream, wrap, out);
+            }
+        } catch (Exception failure) {
+            String message = "ChatGPT request failed before response.completed";
+            if (started) tryWriteSseError(out, 502, message);
+            else if ("ChatGPT sign-in required".equals(failure.getMessage())) sendJsonError(out, 401, failure.getMessage());
+            else sendJsonError(out, 502, message);
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    // SIWC always streams upstream. Hold tool calls until completion, even for SSE clients:
+    // a late quota error must not cause local execution of a failed turn.
+    static void readChatGptStream(InputStream in, boolean stream, boolean wrap, OutputStream out) throws Exception {
+        BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
+        StringBuilder data = new StringBuilder();
+        Map<Integer, JSONObject> items = new java.util.TreeMap<>();
+        Map<Integer, StringBuilder> text = new java.util.TreeMap<>();
+        String line;
+        while ((line = reader.readLine()) != null) {
+            if (line.startsWith("data:")) {
+                if (data.length() > 0) data.append('\n');
+                data.append(line.substring(5).trim());
+            }
+            if (!line.isEmpty() || data.length() == 0) continue;
+            if ("[DONE]".contentEquals(data)) break;
+            JSONObject event = new JSONObject(data.toString());
+            data.setLength(0);
+            String type = event.optString("type");
+            int index = event.optInt("output_index", 0);
+            JSONObject response = event.optJSONObject("response");
+            if ("response.failed".equals(type) || "response.incomplete".equals(type) || "error".equals(type)) {
+                JSONObject error = response != null ? response.optJSONObject("error") : event.optJSONObject("error");
+                String code = (error != null ? error : event).optString("code");
+                int status = 502;
+                String message = "ChatGPT " + type;
+                if ("subscription_sharing_usage_limit_exceeded".equals(code)) {
+                    status = 429;
+                    message = code + ": https://chatgpt.com/settings/usage";
+                } else if ("subscription_sharing_usage_unavailable".equals(code)) {
+                    status = 503;
+                    message = code + ": try again later";
+                }
+                if (stream) tryWriteSseError(out, status, message);
+                else sendJsonError(out, status, message);
+                return;
+            }
+            if ("response.output_text.delta".equals(type) || "response.reasoning_summary_text.delta".equals(type)) {
+                boolean thought = type.startsWith("response.reasoning");
+                String delta = event.optString("delta", "");
+                if (!thought && !delta.isEmpty()) {
+                    StringBuilder buffer = text.computeIfAbsent(index, k -> new StringBuilder());
+                    if (!stream) buffer.append(delta);
+                }
+                if (stream && !delta.isEmpty()) {
+                    JSONObject part = new JSONObject().put("text", delta);
+                    if (thought) part.put("thought", true);
+                    writeSseEvent(out, wrapResponseIfNeeded(buildGeminiChunk(new JSONArray().put(part), null, null), wrap));
+                }
+            } else if ("response.output_item.done".equals(type)) {
+                items.put(index, event.getJSONObject("item"));
+            } else if ("response.completed".equals(type)) {
+                if (response == null) response = new JSONObject();
+                JSONArray full = response.optJSONArray("output");
+                if (full != null) {
+                    for (int i = 0; i < full.length(); i++) items.put(i, full.getJSONObject(i));
+                }
+                for (Map.Entry<Integer, StringBuilder> entry : text.entrySet()) {
+                    if (stream) {
+                        JSONObject item = items.get(entry.getKey());
+                        if (item != null && "message".equals(item.optString("type"))) items.remove(entry.getKey());
+                    } else if (!items.containsKey(entry.getKey())) {
+                        JSONObject part = new JSONObject().put("text", entry.getValue().toString());
+                        items.put(entry.getKey(), new JSONObject().put("type", "message")
+                                .put("content", new JSONArray().put(part)));
+                    }
+                }
+                response.put("output", new JSONArray(items.values()));
+                JSONObject result = wrapResponseIfNeeded(openAiResponsesToGemini(response), wrap);
+                if (stream) writeSseEvent(out, result);
+                else sendJson(out, 200, result.toString());
+                return;
+            }
+        }
+        throw new IOException("Missing response.completed");
+    }
 
     private void handleOpenAiResponses(JSONObject geminiReq, String baseUrl, String apiKey,
                                        String model, String thinkingLevel, boolean isStream, boolean wrapV1Internal, OutputStream out) throws IOException {
@@ -2152,6 +2336,10 @@ public final class CustomApiProxyServer {
     public static String fetchUpstreamModelsJson(String protocol, String rawBaseUrl, String apiKey) {
         JSONObject out = new JSONObject();
         try {
+            if (CustomApiPrefs.PROTOCOL_CHATGPT.equals(CustomApiPrefs.normalizeProtocol(protocol))) {
+                return out.put("fetching", false).put("ok", false).put("baseUrl", CustomApiPrefs.CHATGPT_URL)
+                        .put("models", new JSONArray()).put("error", "ChatGPT sign-in required").toString();
+            }
             String baseUrl = CustomApiPrefs.normalizeBaseUrl(rawBaseUrl);
             out.put("fetching", false);
             out.put("baseUrl", baseUrl);
@@ -2370,10 +2558,105 @@ public final class CustomApiProxyServer {
         return fcc;
     }
 
+    private static String normalizeGeminiThinkingLevel(Object raw) {
+        if (raw == null || raw == JSONObject.NULL) return "";
+        if (raw instanceof Number) {
+            switch (((Number) raw).intValue()) {
+                case 1: return CustomApiPrefs.THINKING_LOW;
+                case 2: return CustomApiPrefs.THINKING_MEDIUM;
+                case 3: return CustomApiPrefs.THINKING_HIGH;
+                case 4: return CustomApiPrefs.THINKING_MINIMAL;
+                case 5:
+                case 6:
+                case 7: return CustomApiPrefs.THINKING_XHIGH;
+                default: return "";
+            }
+        }
+        String v = String.valueOf(raw).trim().toLowerCase(Locale.US);
+        if (v.isEmpty()) return "";
+        switch (v) {
+            case "0": return "";
+            case "1": return CustomApiPrefs.THINKING_LOW;
+            case "2": return CustomApiPrefs.THINKING_MEDIUM;
+            case "3": return CustomApiPrefs.THINKING_HIGH;
+            case "4": return CustomApiPrefs.THINKING_MINIMAL;
+            case "5":
+            case "6":
+            case "7": return CustomApiPrefs.THINKING_XHIGH;
+            default: break;
+        }
+        if (v.startsWith("thinking_level_")) v = v.substring("thinking_level_".length());
+        if ("extra_high".equals(v) || "extra-high".equals(v) || "max".equals(v)) return CustomApiPrefs.THINKING_XHIGH;
+        if ("unspecified".equals(v) || "auto".equals(v)) return "";
+        String norm = CustomApiPrefs.normalizeThinkingLevel(v);
+        return CustomApiPrefs.THINKING_AUTO.equals(norm) ? "" : norm;
+    }
+
+    private static String normalizeFunctionCallingMode(Object raw) {
+        if (raw == null || raw == JSONObject.NULL) return "";
+        if (raw instanceof Number) {
+            switch (((Number) raw).intValue()) {
+                case 1: return "AUTO";
+                case 2: return "ANY";
+                case 3: return "NONE";
+                case 4: return "COMPOSITIONAL";
+                case 5: return "VALIDATED";
+                default: return "";
+            }
+        }
+        String m = String.valueOf(raw).trim().toUpperCase(Locale.US);
+        switch (m) {
+            case "0":
+            case "MODE_UNSPECIFIED": return "";
+            case "1": return "AUTO";
+            case "2": return "ANY";
+            case "3": return "NONE";
+            case "4": return "COMPOSITIONAL";
+            case "5": return "VALIDATED";
+            default: return m;
+        }
+    }
+
+    private static void normalizeGeminiEnumNumbersForRelay(JSONObject geminiReq) throws Exception {
+        if (geminiReq == null) return;
+        JSONArray tools = geminiReq.optJSONArray("tools");
+        if (tools != null) {
+            for (int i = 0; i < tools.length(); i++) {
+                JSONObject tool = tools.optJSONObject(i);
+                if (tool == null) continue;
+                JSONArray decls = tool.optJSONArray("functionDeclarations");
+                if (decls == null) decls = tool.optJSONArray("function_declarations");
+                if (decls == null) continue;
+                for (int j = 0; j < decls.length(); j++) {
+                    JSONObject decl = decls.optJSONObject(j);
+                    if (decl == null) continue;
+                    JSONObject params = decl.optJSONObject("parameters");
+                    if (params != null) {
+                        decl.put("parameters", normalizeSchemaTypes(params, true));
+                    }
+                }
+            }
+        }
+        JSONObject fcc = extractFunctionCallingConfig(geminiReq);
+        if (fcc != null && fcc.has("mode") && fcc.opt("mode") instanceof Number) {
+            String mode = normalizeFunctionCallingMode(fcc.opt("mode"));
+            if (mode.isEmpty()) fcc.remove("mode");
+            else fcc.put("mode", mode);
+        }
+        JSONObject genCfg = geminiReq.optJSONObject("generationConfig");
+        if (genCfg == null) genCfg = geminiReq.optJSONObject("generation_config");
+        if (genCfg != null) {
+            JSONObject rs = genCfg.optJSONObject("responseSchema");
+            if (rs != null) genCfg.put("responseSchema", normalizeSchemaTypes(rs, true));
+            JSONObject rsSnake = genCfg.optJSONObject("response_schema");
+            if (rsSnake != null) genCfg.put("response_schema", normalizeSchemaTypes(rsSnake, true));
+        }
+    }
+
     private static Object mapGeminiToolChoiceForOpenAi(JSONObject geminiReq, boolean responsesApi) throws Exception {
         JSONObject fcc = extractFunctionCallingConfig(geminiReq);
         if (fcc == null) return null;
-        String mode = fcc.optString("mode", "").trim().toUpperCase(Locale.US);
+        String mode = normalizeFunctionCallingMode(fcc.opt("mode"));
         if ("NONE".equals(mode)) {
             return "none";
         }
@@ -2403,7 +2686,7 @@ public final class CustomApiProxyServer {
     private static JSONObject mapGeminiToolChoiceForAnthropic(JSONObject geminiReq, boolean thinkingEnabled) throws Exception {
         JSONObject fcc = extractFunctionCallingConfig(geminiReq);
         if (fcc == null) return null;
-        String mode = fcc.optString("mode", "").trim().toUpperCase(Locale.US);
+        String mode = normalizeFunctionCallingMode(fcc.opt("mode"));
         if ("NONE".equals(mode)) {
             JSONObject tc = new JSONObject();
             tc.put("type", "none");
@@ -2579,7 +2862,44 @@ public final class CustomApiProxyServer {
         return null;
     }
 
+    private static String normalizeSchemaTypeToken(Object raw, boolean uppercase) {
+        if (raw == null || raw == JSONObject.NULL) return null;
+        String mapped = null;
+        if (raw instanceof Number) {
+            switch (((Number) raw).intValue()) {
+                case 1: mapped = "string"; break;
+                case 2: mapped = "number"; break;
+                case 3: mapped = "integer"; break;
+                case 4: mapped = "boolean"; break;
+                case 5: mapped = "array"; break;
+                case 6: mapped = "object"; break;
+                case 7: mapped = "null"; break;
+                default: return null;
+            }
+        } else if (raw instanceof String) {
+            String lower = ((String) raw).trim().toLowerCase(Locale.US);
+            if (lower.isEmpty() || "type_unspecified".equals(lower) || "0".equals(lower)) return null;
+            switch (lower) {
+                case "1": mapped = "string"; break;
+                case "2": mapped = "number"; break;
+                case "3": mapped = "integer"; break;
+                case "4": mapped = "boolean"; break;
+                case "5": mapped = "array"; break;
+                case "6": mapped = "object"; break;
+                case "7": mapped = "null"; break;
+                default: mapped = lower; break;
+            }
+        } else {
+            return null;
+        }
+        return uppercase ? mapped.toUpperCase(Locale.US) : mapped;
+    }
+
     private static JSONObject normalizeSchemaTypes(JSONObject schema) throws Exception {
+        return normalizeSchemaTypes(schema, false);
+    }
+
+    private static JSONObject normalizeSchemaTypes(JSONObject schema, boolean uppercaseTypes) throws Exception {
         JSONObject copy = new JSONObject();
         TreeSet<String> sortedKeys = new TreeSet<>();
         Iterator<String> keys = schema.keys();
@@ -2589,20 +2909,22 @@ public final class CustomApiProxyServer {
         for (String k : sortedKeys) {
             Object v = schema.opt(k);
             String intKey = (v instanceof String || v instanceof Number) ? canonicalSchemaIntegerKeyword(k) : null;
-            if ("type".equals(k) && v instanceof String) {
-                String lower = ((String) v).toLowerCase(Locale.US);
-                if (!"type_unspecified".equals(lower)) {
-                    copy.put(k, lower);
+            if ("type".equals(k) && (v instanceof String || v instanceof Number)) {
+                // Core v2.43.10 sets protojson.MarshalOptions{UseEnumNumbers: true} when
+                // ThinkingLevel > 4 (e.g. XHigh / Orchestrator), emitting Schema.Type as 1..7.
+                String normType = normalizeSchemaTypeToken(v, uppercaseTypes);
+                if (normType != null) {
+                    copy.put(k, normType);
                 }
             } else if ("type".equals(k) && v instanceof JSONArray) {
                 JSONArray typeArr = (JSONArray) v;
                 JSONArray lowerArr = new JSONArray();
                 for (int i = 0; i < typeArr.length(); i++) {
                     Object elem = typeArr.opt(i);
-                    if (elem instanceof String) {
-                        String lower = ((String) elem).toLowerCase(Locale.US);
-                        if (!"type_unspecified".equals(lower)) {
-                            lowerArr.put(lower);
+                    if (elem instanceof String || elem instanceof Number) {
+                        String normType = normalizeSchemaTypeToken(elem, uppercaseTypes);
+                        if (normType != null) {
+                            lowerArr.put(normType);
                         }
                     } else {
                         lowerArr.put(elem);
@@ -2624,21 +2946,23 @@ public final class CustomApiProxyServer {
                     copy.put(intKey, ((Number) v).longValue());
                 }
             } else if (v instanceof JSONObject) {
-                copy.put(k, normalizeSchemaTypes((JSONObject) v));
+                copy.put(k, normalizeSchemaTypes((JSONObject) v, uppercaseTypes));
             } else if (v instanceof JSONArray) {
-                String outKey = "any_of".equals(k) ? "anyOf" : k;
+                String outKey = "any_of".equals(k) ? "anyOf"
+                        : "one_of".equals(k) ? "oneOf"
+                        : "all_of".equals(k) ? "allOf" : k;
                 JSONArray arr = (JSONArray) v;
                 JSONArray arrCopy = new JSONArray();
                 for (int i = 0; i < arr.length(); i++) {
                     Object elem = arr.opt(i);
-                    arrCopy.put(elem instanceof JSONObject ? normalizeSchemaTypes((JSONObject) elem) : elem);
+                    arrCopy.put(elem instanceof JSONObject ? normalizeSchemaTypes((JSONObject) elem, uppercaseTypes) : elem);
                 }
                 copy.put(outKey, arrCopy);
             } else {
                 copy.put(k, v);
             }
         }
-        if (copy.opt("type") instanceof String && "array".equals(copy.optString("type")) && !copy.has("items")) {
+        if (copy.opt("type") instanceof String && "array".equalsIgnoreCase(copy.optString("type")) && !copy.has("items")) {
             copy.put("items", new JSONObject());
         }
         return copy;

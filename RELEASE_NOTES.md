@@ -1,5 +1,14 @@
 # Release Notes
 
+## v2.43.10-fix1 (versionCode 82)
+
+Added Sign in with ChatGPT OAuth provider support in Custom API and fixed HTTP 400 tool schema errors in Orchestrator and XHigh thinking modes for both standard and region-bypass editions.
+
+### What's Changed
+
+- **ChatGPT OAuth provider (Sign in with ChatGPT):** Added `ChatGPT` as a provider protocol under Settings -> Models using the official open-source OAuth 2.0 + PKCE system-browser flow (`auth.openai.com` dynamic registration, JWKS RS256 ID token verification, Android Keystore AES-GCM encrypted token storage, automatic token refresh, sign-out revocation, and loopback callback outside reserved ports). All ChatGPT providers on a device share one local session, keep credentials isolated from WebView and API-key providers, fetch account-visible models from `https://api.openai.com/v1/models`, and route eligible requests to `https://api.openai.com/v1/responses` with streaming, tool declarations, and thinking effort support.
+- **Orchestrator & XHigh Proto3 numeric enum fix:** Core v2.43.10 enables `protojson.MarshalOptions{UseEnumNumbers: true}` whenever `ThinkingLevel > 4` (Orchestrator default carrier and XHigh thinking), serializing `Schema.Type` (`1..7`), `ThinkingLevel` (`1..7`), and `FunctionCallingConfig.Mode` (`1..5`) as integers. `CustomApiProxyServer` now decodes these numeric enums back to valid JSON Schema types, thinking effort levels, and tool-choice modes across OpenAI Chat, OpenAI Responses, ChatGPT, Anthropic, and Gemini relays, resolving upstream HTTP 400 `Invalid schema for function` errors.
+
 ## v2.43.10 (versionCode 81)
 
 Android upstream v2.43.10 integrated for both standard and region-bypass editions, with multi-provider Custom API, in-list thinking effort selection, Orchestrator executor routing, and M556/catalog hardening.

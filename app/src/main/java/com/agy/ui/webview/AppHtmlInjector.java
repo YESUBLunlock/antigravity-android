@@ -105,6 +105,7 @@ public final class AppHtmlInjector {
                     + "saveCustomApiProvider:function(p){return _nb.saveCustomApiProviderAuth(_bt,String(p||''));},"
                     + "deleteCustomApiProvider:function(id){return _nb.deleteCustomApiProviderAuth(_bt,String(id||''));},"
                     + "resetCustomApiSettings:function(){return _nb.resetCustomApiSettingsAuth(_bt);},"
+                    + "chatGptAuth:function(op){return _nb.chatGptAuth(_bt,String(op||'status'));},"
                     + "customApiRoute:function(m,pid,e,id,t,pair){return _nb.customApiRouteAuth(_bt,String(m||''),String(pid||''),String(e||''),String(id||''),String(t||''),String(pair||''));},"
                     + "fetchCustomApiModels:function(p){return _nb.fetchCustomApiModelsAuth(_bt,String(p||'{}'));},"
                     + "getCustomApiModelsJson:function(rid){return _nb.getCustomApiModelsJson(_bt,String(rid||''));},"

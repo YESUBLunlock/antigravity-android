@@ -50,6 +50,9 @@ public final class CustomApiPrefs {
     private static final String KEY_ORCHESTRATOR_THINKING = "orchestrator_thinking";
     private static final Object LOCK = new Object();
 
+    public static final String PROTOCOL_CHATGPT = "chatgpt";
+    public static final String CHATGPT_URL = "https://api.openai.com/v1";
+
     private CustomApiPrefs() { }
 
     private static SharedPreferences prefs(Context context) {
@@ -59,6 +62,7 @@ public final class CustomApiPrefs {
     public static String normalizeProtocol(String protocol) {
         if (protocol == null) return PROTOCOL_AUTO;
         String p = protocol.trim().toLowerCase(Locale.US);
+        if (PROTOCOL_CHATGPT.equals(p)) return PROTOCOL_CHATGPT;
         if (PROTOCOL_GEMINI.equals(p)) return PROTOCOL_GEMINI;
         if (PROTOCOL_OPENAI.equals(p) || "openai_chat".equals(p)) return PROTOCOL_OPENAI;
         if (PROTOCOL_OPENAI_RESPONSES.equals(p) || "responses".equals(p)) return PROTOCOL_OPENAI_RESPONSES;
@@ -199,8 +203,9 @@ public final class CustomApiPrefs {
                 p.put("name", cleanName(id, src.optString("name", ""), src.optString("baseUrl", "")));
                 p.put("enabled", src.optBoolean("enabled", false));
                 p.put("protocol", normalizeProtocol(src.optString("protocol", PROTOCOL_AUTO)));
-                p.put("baseUrl", normalizeBaseUrl(src.optString("baseUrl", "")));
-                p.put("apiKey", cleanModel(src.optString("apiKey", "")));
+                boolean oauth = PROTOCOL_CHATGPT.equals(p.optString("protocol"));
+                p.put("baseUrl", oauth ? CHATGPT_URL : normalizeBaseUrl(src.optString("baseUrl", "")));
+                p.put("apiKey", oauth ? "" : cleanModel(src.optString("apiKey", "")));
                 p.put("modelOverride", cleanModel(src.optString("modelOverride", "")));
                 p.put("thinkingLevel", normalizeThinkingLevel(src.optString("thinkingLevel", THINKING_AUTO)));
                 p.put("orchestratorModel", cleanModel(src.optString("orchestratorModel", "")));
@@ -325,20 +330,22 @@ public final class CustomApiPrefs {
                     p = findInternal(providers, id);
                     if (p == null) throw new IllegalArgumentException("Unknown provider");
                 }
-                String url = normalizeBaseUrl(input.optString("baseUrl", ""));
+                String protocol = normalizeProtocol(input.optString("protocol", PROTOCOL_AUTO));
+                boolean oauth = PROTOCOL_CHATGPT.equals(protocol);
+                String url = oauth ? CHATGPT_URL : normalizeBaseUrl(input.optString("baseUrl", ""));
                 if (url.isEmpty() || !validProviderUrl(url)) throw new IllegalArgumentException("Invalid URL");
                 String oldUrl = p.optString("baseUrl", "");
-                String protocol = normalizeProtocol(input.optString("protocol", PROTOCOL_AUTO));
                 boolean identityChanged = !url.equals(oldUrl) || !protocol.equals(p.optString("protocol", PROTOCOL_AUTO));
                 String suppliedKey = input.has("apiKey") ? cleanModel(input.optString("apiKey", "")) : null;
                 boolean clearKey = input.optBoolean("clearApiKey", false);
                 String key;
-                if (clearKey) key = "";
+                if (oauth || clearKey) key = "";
                 else if (suppliedKey != null && !suppliedKey.isEmpty()) key = suppliedKey;
                 else if (url.equals(oldUrl)) key = p.optString("apiKey", "");
                 else key = "";
                 identityChanged |= !key.equals(p.optString("apiKey", ""));
-                p.put("name", cleanName(id, input.optString("name", ""), url));
+                String name = input.optString("name", "").trim();
+                p.put("name", oauth && name.isEmpty() ? "ChatGPT" : cleanName(id, name, url));
                 p.put("enabled", input.optBoolean("enabled", false));
                 p.put("protocol", protocol);
                 p.put("baseUrl", url);
@@ -385,6 +392,20 @@ public final class CustomApiPrefs {
         return result;
     }
 
+    public static void clearChatGptCatalogs(Context context) {
+        synchronized (LOCK) {
+            List<JSONObject> providers = readInternal(context);
+            boolean changed = false;
+            for (JSONObject p : providers) {
+                if (!PROTOCOL_CHATGPT.equals(p.optString("protocol"))) continue;
+                CustomApiRoutes.unregisterProvider(p.optString("id"));
+                p.remove("catalog");
+                changed = true;
+            }
+            if (changed) persistInternal(context, providers);
+        }
+    }
+
     public static boolean updateCatalog(Context context, String id, String expectedUrl, String expectedKey, String expectedProtocol, JSONArray models) {
         if (context == null || id == null) return false;
         synchronized (LOCK) {
@@ -405,7 +426,9 @@ public final class CustomApiPrefs {
         JSONObject p = new JSONObject();
         try {
             p.put("id", "legacy"); p.put("enabled", enabled); p.put("protocol", normalizeProtocol(protocol));
-            p.put("baseUrl", normalizeBaseUrl(baseUrl)); p.put("apiKey", apiKey == null ? "" : apiKey.trim());
+            boolean oauth = PROTOCOL_CHATGPT.equals(p.optString("protocol"));
+            p.put("baseUrl", oauth ? CHATGPT_URL : normalizeBaseUrl(baseUrl));
+            p.put("apiKey", oauth || apiKey == null ? "" : apiKey.trim());
             p.put("modelOverride", modelOverride == null ? "" : modelOverride.trim());
             p.put("catalog", new JSONArray());
             synchronized (LOCK) {
