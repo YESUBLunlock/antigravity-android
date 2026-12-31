@@ -577,11 +577,13 @@ function renderSettingsCustomApiSection() {
     thinkSel.className = 'bg-secondary text-secondary-foreground border border-border cursor-pointer';
     thinkSel.style.cssText = fieldStyle;
     var thinkOpts = [
-      { v: 'auto', t: customApiT('Auto (Native / Recommended)', '跟随原生（推荐，不强行覆盖）', '跟隨原生（推薦，不強行覆蓋）') },
+      { v: 'auto', t: customApiT('Auto (Follow Native Level)', '跟随原生思考强度（推荐）', '跟隨原生思考強度（推薦）') },
       { v: 'off', t: customApiT('Off (Fastest TTFT)', '关闭思考（首字最快）', '關閉思考（首字最快）') },
+      { v: 'minimal', t: customApiT('Minimal (1K budget)', '极简（1K 预算）', '極簡（1K 預算）') },
       { v: 'low', t: customApiT('Low (2K budget)', '低（2K 预算）', '低（2K 預算）') },
       { v: 'medium', t: customApiT('Medium (8K budget)', '中（8K 预算）', '中（8K 預算）') },
-      { v: 'high', t: customApiT('High (24K budget)', '高（24K 预算）', '高（24K 預算）') }
+      { v: 'high', t: customApiT('High (16K budget)', '高（16K 预算）', '高（16K 預算）') },
+      { v: 'xhigh', t: customApiT('XHigh (32K budget)', '超高（32K 预算）', '超高（32K 預算）') }
     ];
     for (var ti = 0; ti < thinkOpts.length; ti++) {
       var to = document.createElement('option');

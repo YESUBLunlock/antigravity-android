@@ -26,9 +26,11 @@ public final class CustomApiPrefs {
 
     public static final String THINKING_AUTO = "auto";
     public static final String THINKING_OFF = "off";
+    public static final String THINKING_MINIMAL = "minimal";
     public static final String THINKING_LOW = "low";
     public static final String THINKING_MEDIUM = "medium";
     public static final String THINKING_HIGH = "high";
+    public static final String THINKING_XHIGH = "xhigh";
 
     public static final String ORCHESTRATOR_MODE_CUSTOM_API = "custom_api";
     public static final String ORCHESTRATOR_MODE_SUBSCRIPTION = "subscription";
@@ -133,10 +135,12 @@ public final class CustomApiPrefs {
         if (level == null) return THINKING_AUTO;
         String v = level.trim().toLowerCase(Locale.US);
         if (v.isEmpty() || THINKING_AUTO.equals(v) || "default".equals(v)) return THINKING_AUTO;
-        if (THINKING_OFF.equals(v) || "none".equals(v)) return THINKING_OFF;
+        if (THINKING_OFF.equals(v) || "none".equals(v) || "disabled".equals(v)) return THINKING_OFF;
+        if (THINKING_MINIMAL.equals(v) || "min".equals(v)) return THINKING_MINIMAL;
         if (THINKING_LOW.equals(v)) return THINKING_LOW;
-        if (THINKING_MEDIUM.equals(v)) return THINKING_MEDIUM;
+        if (THINKING_MEDIUM.equals(v) || "med".equals(v)) return THINKING_MEDIUM;
         if (THINKING_HIGH.equals(v)) return THINKING_HIGH;
+        if (THINKING_XHIGH.equals(v) || "max".equals(v) || "extra_high".equals(v) || "very_high".equals(v)) return THINKING_XHIGH;
         return THINKING_AUTO;
     }
 

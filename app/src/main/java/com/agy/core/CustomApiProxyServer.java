@@ -20,14 +20,17 @@ import java.net.Socket;
 import java.net.URL;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.UUID;
+import java.util.TreeSet;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -253,7 +256,8 @@ public final class CustomApiProxyServer {
 
         boolean isOrchestrator = isOrchestratorRequest(requestedModel, outerReq, geminiReq);
         boolean isExecutor = !isOrchestrator && isExecutorRequest(requestedModel, outerReq, geminiReq);
-        String thinkingLevel = CustomApiPrefs.getThinkingLevel(appContext);
+        String configuredThinking = CustomApiPrefs.getThinkingLevel(appContext);
+        String thinkingLevel = resolveEffectiveThinkingLevel(configuredThinking, geminiReq, requestedModel);
         String effectiveModel = !modelOverride.isEmpty() ? modelOverride : requestedModel;
 
         if (isOrchestrator) {
@@ -526,12 +530,59 @@ public final class CustomApiProxyServer {
         return false;
     }
 
+    private static String resolveEffectiveThinkingLevel(String configuredLevel, JSONObject geminiReq, String requestedModel) {
+        String norm = CustomApiPrefs.normalizeThinkingLevel(configuredLevel);
+        if (!CustomApiPrefs.THINKING_AUTO.equals(norm)) {
+            return norm;
+        }
+        // In Auto mode, respect the native client's thinkingConfig / model suffix
+        // instead of silently dropping it when translating to OpenAI/Anthropic/Gemini relays.
+        if (geminiReq != null) {
+            JSONObject genCfg = geminiReq.optJSONObject("generationConfig");
+            if (genCfg == null) genCfg = geminiReq.optJSONObject("generation_config");
+            if (genCfg != null) {
+                JSONObject tc = genCfg.optJSONObject("thinkingConfig");
+                if (tc == null) tc = genCfg.optJSONObject("thinking_config");
+                if (tc != null) {
+                    String nativeLevel = tc.optString("thinkingLevel", tc.optString("thinking_level", "")).trim();
+                    if (!nativeLevel.isEmpty()) {
+                        return CustomApiPrefs.normalizeThinkingLevel(nativeLevel);
+                    }
+                    if (tc.has("thinkingBudget") || tc.has("thinking_budget")) {
+                        int b = tc.has("thinkingBudget") ? tc.optInt("thinkingBudget", -1) : tc.optInt("thinking_budget", -1);
+                        if (b == 0) return CustomApiPrefs.THINKING_OFF;
+                        if (b > 0 && b <= 1536) return CustomApiPrefs.THINKING_MINIMAL;
+                        if (b > 1536 && b <= 4096) return CustomApiPrefs.THINKING_LOW;
+                        if (b > 4096 && b <= 12288) return CustomApiPrefs.THINKING_MEDIUM;
+                        if (b > 12288 && b <= 24576) return CustomApiPrefs.THINKING_HIGH;
+                        if (b > 24576) return CustomApiPrefs.THINKING_XHIGH;
+                    }
+                    if (tc.has("includeThoughts") && !tc.optBoolean("includeThoughts", true)) {
+                        return CustomApiPrefs.THINKING_OFF;
+                    }
+                }
+            }
+        }
+        if (requestedModel != null && !requestedModel.isEmpty()) {
+            String rm = requestedModel.toLowerCase(Locale.US);
+            if (rm.contains("xhigh") || rm.contains("extra-high") || rm.contains("max-thinking")) return CustomApiPrefs.THINKING_XHIGH;
+            if (rm.endsWith("-high") || rm.contains("(high)")) return CustomApiPrefs.THINKING_HIGH;
+            if (rm.endsWith("-medium") || rm.contains("(medium)")) return CustomApiPrefs.THINKING_MEDIUM;
+            if (rm.endsWith("-low") || rm.contains("(low)")) return CustomApiPrefs.THINKING_LOW;
+            if (rm.endsWith("-minimal") || rm.contains("(minimal)")) return CustomApiPrefs.THINKING_MINIMAL;
+        }
+        return CustomApiPrefs.THINKING_AUTO;
+    }
+
     private static int thinkingBudgetForLevel(String level) {
         String l = CustomApiPrefs.normalizeThinkingLevel(level);
         if (CustomApiPrefs.THINKING_AUTO.equals(l)) return -1;
         if (CustomApiPrefs.THINKING_OFF.equals(l)) return 0;
+        if (CustomApiPrefs.THINKING_MINIMAL.equals(l)) return 1024;
         if (CustomApiPrefs.THINKING_LOW.equals(l)) return 2048;
-        if (CustomApiPrefs.THINKING_HIGH.equals(l)) return 24576;
+        if (CustomApiPrefs.THINKING_MEDIUM.equals(l)) return 8192;
+        if (CustomApiPrefs.THINKING_HIGH.equals(l)) return 16384;
+        if (CustomApiPrefs.THINKING_XHIGH.equals(l)) return 32768;
         return 8192;
     }
 
@@ -549,43 +600,167 @@ public final class CustomApiProxyServer {
                 || m.matches(".*(^|[-_/])r1($|[-_.0-9]).*");
     }
 
-    private static boolean supportsReasoningEffort(String model) {
+    private static boolean supportsAnthropicThinking(String model) {
         if (model == null) return false;
-        if (isOpenAiReasoningModel(model) || isDeepSeekReasonerModel(model)) return true;
         String m = model.toLowerCase(Locale.US);
-        return m.contains("gemini-2.5") || m.contains("gemini-3")
-                || m.contains("grok-3-mini") || m.contains("qwq") || m.contains("qwen3")
-                || m.contains("claude-3-7") || m.contains("claude-sonnet-4")
-                || m.contains("claude-opus-4") || m.contains("claude-4")
+        if (m.contains("claude-3-5") || m.contains("claude-3.5") || m.contains("claude-3-opus")
+                || m.contains("claude-3-sonnet") || m.contains("claude-3-haiku")) {
+            return false;
+        }
+        return m.contains("claude-3-7") || m.contains("claude-3.7")
+                || m.contains("claude-sonnet-4") || m.contains("claude-opus-4")
+                || m.contains("claude-haiku-4") || m.contains("claude-4")
                 || m.contains("thinking");
+    }
+
+    private static boolean isGemini3Model(String model) {
+        if (model == null) return false;
+        String m = model.toLowerCase(Locale.US);
+        return m.contains("gemini-3") || m.contains("gemini3");
+    }
+
+    private static boolean isGemini25Model(String model) {
+        if (model == null) return false;
+        String m = model.toLowerCase(Locale.US);
+        return m.contains("gemini-2.5") || m.contains("gemini-2-5");
     }
 
     private static boolean supportsGeminiThinking(String model) {
         if (model == null) return false;
         String m = model.toLowerCase(Locale.US);
-        return m.contains("gemini-2.5") || m.contains("gemini-3") || m.contains("thinking");
+        return isGemini25Model(m) || isGemini3Model(m) || m.contains("thinking");
+    }
+
+    private static boolean supportsOpenAiReasoningEffort(String model) {
+        if (model == null) return false;
+        // DeepSeek Reasoner natively thinks and many relays reject reasoning_effort with 400.
+        if (isDeepSeekReasonerModel(model)) return false;
+        if (isOpenAiReasoningModel(model)) return true;
+        String m = model.toLowerCase(Locale.US);
+        return supportsGeminiThinking(m) || supportsAnthropicThinking(m)
+                || m.contains("grok-3-mini") || m.contains("qwq") || m.contains("qwen3")
+                || m.contains("thinking");
+    }
+
+    /**
+     * Maps normalized thinking level to a relay-safe OpenAI reasoning_effort value
+     * tailored to the target model family. Returns null when the field must be omitted.
+     */
+    private static String mapOpenAiReasoningEffort(String model, String level) {
+        if (!supportsOpenAiReasoningEffort(model)) return null;
+        String norm = CustomApiPrefs.normalizeThinkingLevel(level);
+        if (CustomApiPrefs.THINKING_AUTO.equals(norm) || CustomApiPrefs.THINKING_OFF.equals(norm)) {
+            return null;
+        }
+        String m = model.toLowerCase(Locale.US);
+        if (m.contains("grok-3-mini")) {
+            return (CustomApiPrefs.THINKING_MINIMAL.equals(norm) || CustomApiPrefs.THINKING_LOW.equals(norm))
+                    ? "low" : "high";
+        }
+        if (CustomApiPrefs.THINKING_MINIMAL.equals(norm)) {
+            if (m.contains("gpt-5") && !m.contains("gpt-5-chat")) {
+                return "minimal";
+            }
+            return "low";
+        }
+        if (CustomApiPrefs.THINKING_XHIGH.equals(norm)) {
+            // Most OpenAI-compatible relays strictly validate effort in {low, medium, high}.
+            return "high";
+        }
+        return norm;
+    }
+
+    private static String mapGemini3ThinkingLevel(String model, String level) {
+        String norm = CustomApiPrefs.normalizeThinkingLevel(level);
+        boolean isPro = model != null && model.toLowerCase(Locale.US).contains("pro");
+        if (CustomApiPrefs.THINKING_OFF.equals(norm) || CustomApiPrefs.THINKING_MINIMAL.equals(norm)) {
+            return isPro ? "LOW" : "MINIMAL";
+        }
+        if (CustomApiPrefs.THINKING_LOW.equals(norm)) return "LOW";
+        if (CustomApiPrefs.THINKING_MEDIUM.equals(norm)) return "MEDIUM";
+        if (CustomApiPrefs.THINKING_HIGH.equals(norm) || CustomApiPrefs.THINKING_XHIGH.equals(norm)) return "HIGH";
+        return null;
     }
 
     private void handleGeminiFromV1Internal(JSONObject geminiReq, String baseUrl, String apiKey,
                                             String model, String thinkingLevel, boolean isStream, OutputStream out) throws IOException {
         try {
-            int budget = thinkingBudgetForLevel(thinkingLevel);
-            if (budget >= 0 && supportsGeminiThinking(model)) {
-                JSONObject genCfg = geminiReq.optJSONObject("generationConfig");
+            // Strip Google-internal cachedContent handles when routing to third-party relays
+            // so relays do not 404 or reject requests.
+            String lowerBase = baseUrl == null ? "" : baseUrl.toLowerCase(Locale.US);
+            if (!lowerBase.contains("googleapis.com")) {
+                geminiReq.remove("cachedContent");
+                geminiReq.remove("cached_content");
+            }
+
+            JSONObject genCfg = geminiReq.optJSONObject("generationConfig");
+            if (genCfg == null) genCfg = geminiReq.optJSONObject("generation_config");
+
+            if (!supportsGeminiThinking(model)) {
+                // Non-thinking Gemini models (e.g. 2.0-flash, 1.5-pro) reject thinkingConfig with 400.
+                if (genCfg != null) {
+                    genCfg.remove("thinkingConfig");
+                    genCfg.remove("thinking_config");
+                }
+            } else {
                 if (genCfg == null) {
                     genCfg = new JSONObject();
                     geminiReq.put("generationConfig", genCfg);
                 }
                 JSONObject tc = genCfg.optJSONObject("thinkingConfig");
-                if (tc == null) {
-                    tc = new JSONObject();
-                    genCfg.put("thinkingConfig", tc);
-                }
-                tc.put("thinkingBudget", budget);
-                if (budget > 0) {
-                    tc.put("includeThoughts", true);
+                if (tc == null) tc = genCfg.optJSONObject("thinking_config");
+                String normLevel = CustomApiPrefs.normalizeThinkingLevel(thinkingLevel);
+
+                if (isGemini3Model(model)) {
+                    // Gemini 3 uses thinkingLevel and rejects simultaneous thinkingBudget + thinkingLevel.
+                    String g3Level = mapGemini3ThinkingLevel(model, normLevel);
+                    if (g3Level != null) {
+                        if (tc == null) {
+                            tc = new JSONObject();
+                            genCfg.put("thinkingConfig", tc);
+                        }
+                        tc.remove("thinkingBudget");
+                        tc.remove("thinking_budget");
+                        tc.put("thinkingLevel", g3Level);
+                        if (CustomApiPrefs.THINKING_OFF.equals(normLevel) && "MINIMAL".equals(g3Level)) {
+                            tc.remove("includeThoughts");
+                        } else {
+                            tc.put("includeThoughts", true);
+                        }
+                    } else if (tc != null && tc.has("thinkingLevel") && tc.has("thinkingBudget")) {
+                        tc.remove("thinkingBudget");
+                    }
                 } else {
-                    tc.remove("includeThoughts");
+                    // Gemini 2.5 uses numeric thinkingBudget and rejects thinkingLevel string.
+                    int budget = thinkingBudgetForLevel(normLevel);
+                    if (budget >= 0) {
+                        if (tc == null) {
+                            tc = new JSONObject();
+                            genCfg.put("thinkingConfig", tc);
+                        }
+                        tc.remove("thinkingLevel");
+                        tc.remove("thinking_level");
+                        boolean is25Pro = model != null && model.toLowerCase(Locale.US).contains("2.5-pro");
+                        int effBudget = budget > 24576 ? 24576 : budget;
+                        if (effBudget == 0 && is25Pro) {
+                            // gemini-2.5-pro rejects thinkingBudget=0 (minimum is 128).
+                            effBudget = 128;
+                        }
+                        tc.put("thinkingBudget", effBudget);
+                        if (effBudget > 0) {
+                            tc.put("includeThoughts", true);
+                        } else {
+                            tc.remove("includeThoughts");
+                        }
+                    } else if (tc != null && tc.has("thinkingLevel")) {
+                        String rawLvl = tc.optString("thinkingLevel", "");
+                        tc.remove("thinkingLevel");
+                        tc.remove("thinking_level");
+                        int derived = thinkingBudgetForLevel(rawLvl);
+                        if (derived >= 0) {
+                            tc.put("thinkingBudget", Math.min(24576, derived));
+                        }
+                    }
                 }
             }
             String geminiPath = "/v1beta/models/" + model + (isStream ? ":streamGenerateContent" : ":generateContent");
@@ -760,9 +935,9 @@ public final class CustomApiProxyServer {
         JSONObject req = new JSONObject();
         req.put("model", model);
         req.put("stream", isStream);
-        String normThink = CustomApiPrefs.normalizeThinkingLevel(thinkingLevel);
-        if (!CustomApiPrefs.THINKING_AUTO.equals(normThink) && !CustomApiPrefs.THINKING_OFF.equals(normThink) && supportsReasoningEffort(model)) {
-            req.put("reasoning_effort", normThink);
+        String mappedEffort = mapOpenAiReasoningEffort(model, thinkingLevel);
+        if (mappedEffort != null) {
+            req.put("reasoning_effort", mappedEffort);
         }
         if (isStream) {
             JSONObject streamOpts = new JSONObject();
@@ -779,7 +954,7 @@ public final class CustomApiProxyServer {
             messages.put(sysMsg);
         }
 
-        Map<String, String> lastCallIdByName = new HashMap<>();
+        Map<String, Deque<String>> pendingCallIdsByName = new HashMap<>();
         JSONArray contents = geminiReq.optJSONArray("contents");
         if (contents != null) {
             for (int i = 0; i < contents.length(); i++) {
@@ -803,15 +978,16 @@ public final class CustomApiProxyServer {
                         if (fc == null) fc = part.optJSONObject("function_call");
                         if (fc != null) {
                             String name = fc.optString("name", "tool");
-                            String callId = fc.optString("id", "");
+                            Object argsObj = fc.opt("args");
+                            String canonicalArgs = argsObj != null ? canonicalJsonString(argsObj) : "{}";
+                            String callId = fc.optString("id", "").trim();
                             if (callId.isEmpty()) {
-                                callId = "call_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+                                callId = deterministicCallId("call", i, p, name, canonicalArgs);
                             }
-                            lastCallIdByName.put(name, callId);
+                            enqueueCallId(pendingCallIdsByName, name, callId);
                             JSONObject fn = new JSONObject();
                             fn.put("name", name);
-                            Object argsObj = fc.opt("args");
-                            fn.put("arguments", argsObj != null ? argsObj.toString() : "{}");
+                            fn.put("arguments", canonicalArgs);
                             JSONObject tc = new JSONObject();
                             tc.put("id", callId);
                             tc.put("type", "function");
@@ -865,12 +1041,15 @@ public final class CustomApiProxyServer {
                         if (fr == null) fr = part.optJSONObject("function_response");
                         if (fr != null) {
                             String name = fr.optString("name", "tool");
-                            String callId = fr.optString("id", lastCallIdByName.getOrDefault(name, "call_" + name));
+                            String callId = fr.optString("id", "").trim();
+                            if (callId.isEmpty()) {
+                                callId = dequeueCallId(pendingCallIdsByName, name, "call_" + name);
+                            }
                             Object respObj = fr.opt("response");
                             JSONObject tm = new JSONObject();
                             tm.put("role", "tool");
                             tm.put("tool_call_id", callId);
-                            tm.put("content", respObj != null ? respObj.toString() : "{}");
+                            tm.put("content", respObj != null ? canonicalJsonString(respObj) : "{}");
                             toolResultMsgs.add(tm);
                         }
                     }
@@ -887,18 +1066,6 @@ public final class CustomApiProxyServer {
                         msg.put("role", "user");
                         msg.put("content", textBuf.toString());
                         messages.put(msg);
-                    }
-                }
-            }
-        }
-        if (messages.length() >= 2) {
-            JSONObject prevMsg = messages.optJSONObject(messages.length() - 2);
-            if (prevMsg != null) {
-                JSONArray prevContent = prevMsg.optJSONArray("content");
-                if (prevContent != null && prevContent.length() > 0) {
-                    JSONObject lastBlock = prevContent.optJSONObject(prevContent.length() - 1);
-                    if (lastBlock != null) {
-                        lastBlock.put("cache_control", makeEphemeralCacheControl());
                     }
                 }
             }
@@ -1103,10 +1270,10 @@ public final class CustomApiProxyServer {
         JSONObject req = new JSONObject();
         req.put("model", model);
         req.put("stream", isStream);
-        String normThink = CustomApiPrefs.normalizeThinkingLevel(thinkingLevel);
-        if (!CustomApiPrefs.THINKING_AUTO.equals(normThink) && !CustomApiPrefs.THINKING_OFF.equals(normThink) && supportsReasoningEffort(model)) {
+        String mappedEffort = mapOpenAiReasoningEffort(model, thinkingLevel);
+        if (mappedEffort != null) {
             JSONObject reasoning = new JSONObject();
-            reasoning.put("effort", normThink);
+            reasoning.put("effort", mappedEffort);
             req.put("reasoning", reasoning);
         }
 
@@ -1116,7 +1283,7 @@ public final class CustomApiProxyServer {
         }
 
         JSONArray input = new JSONArray();
-        Map<String, String> lastCallIdByName = new HashMap<>();
+        Map<String, Deque<String>> pendingCallIdsByName = new HashMap<>();
         JSONArray contents = geminiReq.optJSONArray("contents");
         if (contents != null) {
             for (int i = 0; i < contents.length(); i++) {
@@ -1137,26 +1304,33 @@ public final class CustomApiProxyServer {
                     if (fc == null) fc = part.optJSONObject("function_call");
                     if (fc != null) {
                         String name = fc.optString("name", "tool");
-                        String callId = fc.optString("id", "call_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12));
-                        lastCallIdByName.put(name, callId);
+                        Object args = fc.opt("args");
+                        String canonicalArgs = args != null ? canonicalJsonString(args) : "{}";
+                        String callId = fc.optString("id", "").trim();
+                        if (callId.isEmpty()) {
+                            callId = deterministicCallId("call", i, p, name, canonicalArgs);
+                        }
+                        enqueueCallId(pendingCallIdsByName, name, callId);
                         JSONObject callItem = new JSONObject();
                         callItem.put("type", "function_call");
                         callItem.put("call_id", callId);
                         callItem.put("name", name);
-                        Object args = fc.opt("args");
-                        callItem.put("arguments", args != null ? args.toString() : "{}");
+                        callItem.put("arguments", canonicalArgs);
                         input.put(callItem);
                     }
                     JSONObject fr = part.optJSONObject("functionResponse");
                     if (fr == null) fr = part.optJSONObject("function_response");
                     if (fr != null) {
                         String name = fr.optString("name", "tool");
-                        String callId = fr.optString("id", lastCallIdByName.getOrDefault(name, "call_" + name));
+                        String callId = fr.optString("id", "").trim();
+                        if (callId.isEmpty()) {
+                            callId = dequeueCallId(pendingCallIdsByName, name, "call_" + name);
+                        }
                         Object respObj = fr.opt("response");
                         JSONObject outItem = new JSONObject();
                         outItem.put("type", "function_call_output");
                         outItem.put("call_id", callId);
-                        outItem.put("output", respObj != null ? respObj.toString() : "{}");
+                        outItem.put("output", respObj != null ? canonicalJsonString(respObj) : "{}");
                         input.put(outItem);
                     }
                 }
@@ -1311,6 +1485,7 @@ public final class CustomApiProxyServer {
             HttpURLConnection conn = openConnection(endpoint, "POST");
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             conn.setRequestProperty("anthropic-version", "2023-06-01");
+            conn.setRequestProperty("anthropic-beta", "prompt-caching-2024-07-31");
             if (!apiKey.isEmpty()) {
                 String cleanKey = apiKey.startsWith("Bearer ") ? apiKey.substring(7).trim() : apiKey;
                 conn.setRequestProperty("x-api-key", cleanKey);
@@ -1363,12 +1538,13 @@ public final class CustomApiProxyServer {
             if (stop != null && stop.length() > 0) req.put("stop_sequences", stop);
         }
         int budget = thinkingBudgetForLevel(thinkingLevel);
-        if (budget > 0) {
+        if (budget > 0 && supportsAnthropicThinking(model)) {
+            int safeBudget = Math.max(1024, Math.min(32768, budget));
             JSONObject thinking = new JSONObject();
             thinking.put("type", "enabled");
-            thinking.put("budget_tokens", budget);
+            thinking.put("budget_tokens", safeBudget);
             req.put("thinking", thinking);
-            maxTokens = Math.max(maxTokens, budget + 4096);
+            maxTokens = Math.min(64000, Math.max(maxTokens, safeBudget + 4096));
             req.remove("temperature");
             req.remove("top_p");
         }
@@ -1390,7 +1566,7 @@ public final class CustomApiProxyServer {
         }
 
         JSONArray messages = new JSONArray();
-        Map<String, String> lastCallIdByName = new HashMap<>();
+        Map<String, Deque<String>> pendingCallIdsByName = new HashMap<>();
         JSONArray contents = geminiReq.optJSONArray("contents");
         if (contents != null) {
             for (int i = 0; i < contents.length(); i++) {
@@ -1432,30 +1608,51 @@ public final class CustomApiProxyServer {
                     if (fc == null) fc = part.optJSONObject("function_call");
                     if (fc != null) {
                         String name = fc.optString("name", "tool");
-                        String callId = fc.optString("id", "toolu_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12));
-                        lastCallIdByName.put(name, callId);
+                        JSONObject args = fc.optJSONObject("args");
+                        JSONObject canonicalArgsObj = args != null ? canonicalJsonObject(args) : new JSONObject();
+                        String callId = fc.optString("id", "").trim();
+                        if (callId.isEmpty()) {
+                            callId = deterministicCallId("toolu", i, p, name, canonicalArgsObj.toString());
+                        }
+                        enqueueCallId(pendingCallIdsByName, name, callId);
                         JSONObject tu = new JSONObject();
                         tu.put("type", "tool_use");
                         tu.put("id", callId);
                         tu.put("name", name);
-                        JSONObject args = fc.optJSONObject("args");
-                        tu.put("input", args != null ? args : new JSONObject());
+                        tu.put("input", canonicalArgsObj);
                         blocks.put(tu);
                     }
                     JSONObject fr = part.optJSONObject("functionResponse");
                     if (fr == null) fr = part.optJSONObject("function_response");
                     if (fr != null) {
                         String name = fr.optString("name", "tool");
-                        String callId = fr.optString("id", lastCallIdByName.getOrDefault(name, "toolu_" + name));
+                        String callId = fr.optString("id", "").trim();
+                        if (callId.isEmpty()) {
+                            callId = dequeueCallId(pendingCallIdsByName, name, "toolu_" + name);
+                        }
                         Object respObj = fr.opt("response");
                         JSONObject tr = new JSONObject();
                         tr.put("type", "tool_result");
                         tr.put("tool_use_id", callId);
-                        tr.put("content", respObj != null ? respObj.toString() : "{}");
+                        tr.put("content", respObj != null ? canonicalJsonString(respObj) : "{}");
                         blocks.put(tr);
                     }
                 }
                 if (blocks.length() > 0) {
+                    // Anthropic requires strictly alternating user/assistant messages;
+                    // merge consecutive same-role entries to preserve cache prefix and avoid 400s.
+                    if (messages.length() > 0) {
+                        JSONObject prev = messages.optJSONObject(messages.length() - 1);
+                        if (prev != null && role.equals(prev.optString("role"))) {
+                            JSONArray prevBlocks = prev.optJSONArray("content");
+                            if (prevBlocks != null) {
+                                for (int b = 0; b < blocks.length(); b++) {
+                                    prevBlocks.put(blocks.opt(b));
+                                }
+                                continue;
+                            }
+                        }
+                    }
                     JSONObject msg = new JSONObject();
                     msg.put("role", role);
                     msg.put("content", blocks);
@@ -1467,10 +1664,15 @@ public final class CustomApiProxyServer {
             JSONObject prevMsg = messages.optJSONObject(messages.length() - 2);
             if (prevMsg != null) {
                 JSONArray prevContent = prevMsg.optJSONArray("content");
-                if (prevContent != null && prevContent.length() > 0) {
-                    JSONObject lastBlock = prevContent.optJSONObject(prevContent.length() - 1);
-                    if (lastBlock != null) {
-                        lastBlock.put("cache_control", makeEphemeralCacheControl());
+                if (prevContent != null) {
+                    for (int idx = prevContent.length() - 1; idx >= 0; idx--) {
+                        JSONObject blk = prevContent.optJSONObject(idx);
+                        if (blk == null) continue;
+                        if ("text".equals(blk.optString("type")) && blk.optString("text", "").isEmpty()) {
+                            continue;
+                        }
+                        blk.put("cache_control", makeEphemeralCacheControl());
+                        break;
                     }
                 }
             }
@@ -1600,10 +1802,21 @@ public final class CustomApiProxyServer {
                 JSONObject usage = ev.optJSONObject("usage");
                 if (usage != null) {
                     outputTokens = usage.optInt("output_tokens", outputTokens);
+                    if (usage.has("input_tokens") && usage.optInt("input_tokens", 0) > inputTokens) {
+                        inputTokens = usage.optInt("input_tokens", inputTokens);
+                    }
+                    if (usage.has("cache_creation_input_tokens")) {
+                        cacheCreationTokens = Math.max(cacheCreationTokens, usage.optInt("cache_creation_input_tokens", 0));
+                    }
+                    if (usage.has("cache_read_input_tokens")) {
+                        cacheReadTokens = Math.max(cacheReadTokens, usage.optInt("cache_read_input_tokens", 0));
+                    }
                 }
             }
         }
-        int totalInput = inputTokens + cacheCreationTokens + cacheReadTokens;
+        Log.i(TAG, "Anthropic usage in=" + inputTokens + " cacheCreate=" + cacheCreationTokens
+                + " cacheRead=" + cacheReadTokens + " out=" + outputTokens);
+        int totalInput = computeAnthropicPromptTokens(inputTokens, cacheCreationTokens, cacheReadTokens);
         JSONObject usageMeta = new JSONObject();
         usageMeta.put("promptTokenCount", totalInput);
         usageMeta.put("candidatesTokenCount", outputTokens);
@@ -1645,10 +1858,10 @@ public final class CustomApiProxyServer {
         JSONObject usageMeta = null;
         JSONObject usage = resp.optJSONObject("usage");
         if (usage != null) {
-            int inTok = usage.optInt("input_tokens", 0)
-                    + usage.optInt("cache_creation_input_tokens", 0)
-                    + usage.optInt("cache_read_input_tokens", 0);
+            int rawIn = usage.optInt("input_tokens", 0);
+            int cacheCreate = usage.optInt("cache_creation_input_tokens", 0);
             int cachedTok = usage.optInt("cache_read_input_tokens", 0);
+            int inTok = computeAnthropicPromptTokens(rawIn, cacheCreate, cachedTok);
             int outTok = usage.optInt("output_tokens", 0);
             usageMeta = new JSONObject();
             usageMeta.put("promptTokenCount", inTok);
@@ -1922,11 +2135,111 @@ public final class CustomApiProxyServer {
         return s;
     }
 
+    private static int computeAnthropicPromptTokens(int inputTokens, int cacheCreationTokens, int cacheReadTokens) {
+        // Official Anthropic API reports input_tokens as uncached tokens only, while
+        // some relays already include cache_read_input_tokens inside input_tokens.
+        // Avoid double-counting cache reads when input_tokens already covers them.
+        if (cacheReadTokens > 0 && cacheCreationTokens == 0 && inputTokens > cacheReadTokens) {
+            return inputTokens;
+        }
+        return inputTokens + cacheCreationTokens + cacheReadTokens;
+    }
+
+    private static void enqueueCallId(Map<String, Deque<String>> pending, String name, String callId) {
+        Deque<String> q = pending.get(name);
+        if (q == null) {
+            q = new ArrayDeque<>();
+            pending.put(name, q);
+        }
+        q.addLast(callId);
+    }
+
+    private static String dequeueCallId(Map<String, Deque<String>> pending, String name, String fallback) {
+        Deque<String> q = pending.get(name);
+        if (q != null && !q.isEmpty()) {
+            return q.removeFirst();
+        }
+        return fallback;
+    }
+
+    /**
+     * Generates a deterministic tool call ID from turn position, tool name, and
+     * canonical arguments so repeated requests keep byte-identical prefixes and
+     * hit upstream Prompt Prefix Caching instead of re-billing history as fresh input.
+     */
+    private static String deterministicCallId(String prefix, int turnIndex, int partIndex, String name, String canonicalArgs) {
+        String seed = turnIndex + ":" + partIndex + ":" + name + ":" + (canonicalArgs == null ? "" : canonicalArgs);
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest(seed.getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder(prefix.length() + 13);
+            hex.append(prefix).append('_');
+            for (int i = 0; i < 6; i++) {
+                hex.append(String.format(Locale.US, "%02x", digest[i] & 0xFF));
+            }
+            return hex.toString();
+        } catch (Exception e) {
+            return prefix + "_" + Integer.toHexString(seed.hashCode()) + "_" + turnIndex + "_" + partIndex;
+        }
+    }
+
+    private static JSONObject canonicalJsonObject(JSONObject src) throws Exception {
+        JSONObject out = new JSONObject();
+        TreeSet<String> sortedKeys = new TreeSet<>();
+        Iterator<String> keys = src.keys();
+        while (keys.hasNext()) {
+            sortedKeys.add(keys.next());
+        }
+        for (String k : sortedKeys) {
+            Object v = src.opt(k);
+            if (v instanceof JSONObject) {
+                out.put(k, canonicalJsonObject((JSONObject) v));
+            } else if (v instanceof JSONArray) {
+                out.put(k, canonicalJsonArray((JSONArray) v));
+            } else {
+                out.put(k, v);
+            }
+        }
+        return out;
+    }
+
+    private static JSONArray canonicalJsonArray(JSONArray src) throws Exception {
+        JSONArray out = new JSONArray();
+        for (int i = 0; i < src.length(); i++) {
+            Object v = src.opt(i);
+            if (v instanceof JSONObject) {
+                out.put(canonicalJsonObject((JSONObject) v));
+            } else if (v instanceof JSONArray) {
+                out.put(canonicalJsonArray((JSONArray) v));
+            } else {
+                out.put(v);
+            }
+        }
+        return out;
+    }
+
+    private static String canonicalJsonString(Object obj) {
+        if (obj == null) return "{}";
+        try {
+            if (obj instanceof JSONObject) {
+                return canonicalJsonObject((JSONObject) obj).toString();
+            }
+            if (obj instanceof JSONArray) {
+                return canonicalJsonArray((JSONArray) obj).toString();
+            }
+        } catch (Exception ignored) {
+        }
+        return obj.toString();
+    }
+
     private static JSONObject normalizeSchemaTypes(JSONObject schema) throws Exception {
         JSONObject copy = new JSONObject();
+        TreeSet<String> sortedKeys = new TreeSet<>();
         Iterator<String> keys = schema.keys();
         while (keys.hasNext()) {
-            String k = keys.next();
+            sortedKeys.add(keys.next());
+        }
+        for (String k : sortedKeys) {
             Object v = schema.opt(k);
             if ("type".equals(k) && v instanceof String) {
                 copy.put(k, ((String) v).toLowerCase(Locale.US));

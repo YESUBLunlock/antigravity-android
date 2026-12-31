@@ -133,3 +133,20 @@ Optimized Custom API token usage, prompt caching, and control-plane latency.
 - **Eliminated Repeated Control-Plane Stalls & Added Latency Diagnostics:**
   - Cached `/v1internal:fetchAvailableModels` responses for 5 minutes and added a local fallback when Google's control-plane endpoint is unreachable, preventing repeated 3.5s–8s timeout stalls.
   - Enabled `setFixedLengthStreamingMode` across all LLM upstream handlers to avoid redundant memory buffering and logged `reqBytes`, `code`, and `headersMs` for quick latency diagnosis.
+
+## v2.41.2-fix4 (versionCode 76)
+
+Fixed Prefix Prompt Caching invalidation ("cache billed as fresh input") and added full multi-model thinking-effort compatibility.
+
+### What's Changed
+
+- **Fixed Prompt Cache Miss / "Cache Treated as Input":**
+  - Replaced random `UUID.randomUUID()` tool call IDs across OpenAI Chat, OpenAI Responses, and Anthropic builders with deterministic SHA-256 IDs (`deterministicCallId`) plus FIFO queue matching so multi-turn history prefixes stay byte-identical across turns and actually hit upstream Prefix Caching.
+  - Sorted JSON keys in tool schemas (`normalizeSchemaTypes`) and tool call/result payloads (`canonicalJson*`) to prevent Go map serialization drift from invalidating caches.
+  - Removed misplaced `cache_control` from `buildOpenAiChatRequest`; merged consecutive same-role messages in `buildAnthropicRequest`; added `anthropic-beta: prompt-caching-2024-07-31` for relay compatibility; prevented empty-block `cache_control` 400s and double-counting `cache_read_input_tokens` in usage reporting.
+  - Stripped Google-internal `cachedContent` handles when forwarding Gemini requests to third-party relays.
+- **Full Thinking Effort Compatibility (Auto / Off / Minimal / Low / Medium / High / XHigh):**
+  - In `Auto` mode, reads native `generationConfig.thinkingConfig` (`thinkingLevel` / `thinkingBudget` / `includeThoughts`) and model name suffixes instead of silently dropping them.
+  - Gemini 3 uses `thinkingLevel` (`MINIMAL`/`LOW`/`MEDIUM`/`HIGH`, Pro minimum `LOW`) and removes conflicting `thinkingBudget`; Gemini 2.5 uses numeric `thinkingBudget` (`2.5-pro` minimum `128`) and removes conflicting `thinkingLevel`; older Gemini models strip `thinkingConfig`.
+  - Claude Extended Thinking (`thinking.budget_tokens`) only sent to Claude 3.7+/4+ models (never Claude 3.5), clamped to `[1024, 32768]` with `max_tokens` auto-adjusted.
+  - OpenAI / DeepSeek / Grok / Qwen: maps effort safely per model (`o1`/`o3`/`o4` to `low`/`medium`/`high`, `gpt-5*` supports `minimal`, `grok-3-mini` to `low`/`high`), omits `reasoning_effort` on `deepseek-reasoner`/`r1` and non-reasoning models to avoid 400 errors.
