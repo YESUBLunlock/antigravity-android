@@ -24,28 +24,6 @@
 
 Репозиторий объединяет наработки [werdio325-png/antigravity-android](https://github.com/werdio325-png/antigravity-android) и [Yhoanes/antigravity-android](https://github.com/Yhoanes/antigravity-android), сохраняя единый ключ подписи для обновления поверх старой версии, переключатель режима рабочего стола и рабочую сборку обеих редакций (`antigravity.apk` и `antigravity-region-bypass.apk`) для ядра `2.41.1`.
 
-### Интерфейс
-
-Это макеты интерфейса, а не снимки экрана устройства. Набор моделей зависит от аккаунта и поставщика API.
-
-<p align="center">
-  <a href="docs/assets/screenshots/tablet-home.png"><img src="docs/assets/screenshots/tablet-home.png" width="96%" alt="Планшет · Альбомный режим" /></a>
-  <br/><strong>Планшет · Альбомный режим</strong>
-</p>
-
-На планшете список диалогов виден рядом с чатом. На телефоне откройте боковую панель через меню в левом верхнем углу.
-
-<p align="center">
-  <a href="docs/assets/screenshots/phone-home.png"><img src="docs/assets/screenshots/phone-home.png" width="39%" alt="Телефон · Портретный режим" /></a>
-  &nbsp;&nbsp;
-  <a href="docs/assets/screenshots/model-picker.png"><img src="docs/assets/screenshots/model-picker.png" width="39%" alt="Выбор модели" /></a>
-  <br/><strong>Телефон · Портретный режим &nbsp; · &nbsp; Выбор модели</strong>
-</p>
-
-В разделе **Настройки → Внешний вид → Interface style** доступны **Original**, **Upstream** (увеличенные зоны нажатия) и **This repo** (графитовые и бирюзовые тона). Светлая и тёмная темы настраиваются отдельно.
-
-Настройте **Custom API** в разделе **Настройки → Модели**. В меню чата эти модели появятся отдельной группой. В подменю **Orchestrator** выберите модель для планирования. Если не указать исполнителя, обе роли получит одна модель.
-
 ---
 
 ### Включённые возможности

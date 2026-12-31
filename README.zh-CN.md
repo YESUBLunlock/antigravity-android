@@ -24,28 +24,6 @@
 
 本仓库整合了 [werdio325-png/antigravity-android](https://github.com/werdio325-png/antigravity-android) 与 [Yhoanes/antigravity-android](https://github.com/Yhoanes/antigravity-android) 的功能，保留了统一签名（支持覆盖安装保留数据）、桌面模式开关、以及适配 `2.41.1` 的标准版与地区限制绕过版双版本构建。
 
-### 界面预览
-
-以下为界面渲染图，并非真机截图。可用模型取决于账号和 API 服务商。
-
-<p align="center">
-  <a href="docs/assets/screenshots/tablet-home.png"><img src="docs/assets/screenshots/tablet-home.png" width="96%" alt="平板横屏" /></a>
-  <br/><strong>平板横屏</strong>
-</p>
-
-平板横屏时，对话列表和聊天内容并排显示。手机竖屏时，点左上角菜单即可展开侧栏、切换对话。
-
-<p align="center">
-  <a href="docs/assets/screenshots/phone-home.png"><img src="docs/assets/screenshots/phone-home.png" width="39%" alt="手机竖屏" /></a>
-  &nbsp;&nbsp;
-  <a href="docs/assets/screenshots/model-picker.png"><img src="docs/assets/screenshots/model-picker.png" width="39%" alt="模型选择" /></a>
-  <br/><strong>手机竖屏 &nbsp; · &nbsp; 模型选择</strong>
-</p>
-
-在**设置 → 外观 → 界面风格**中选择**原版**、**上游**（扩大触控区域）或**本仓库**（石墨灰与蓝绿配色）。深浅模式可单独设置。
-
-在**设置 → 模型**中配置 **Custom API** 后，自定义模型会在聊天模型菜单中独立分组，不替换原有选项。打开 **Orchestrator（编排器）** 可选择规划模型，执行模型留空时跟随规划模型。
-
 ---
 
 ### 包含功能

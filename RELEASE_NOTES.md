@@ -2,14 +2,13 @@
 
 ## v2.41.2-fix8 (versionCode 80)
 
-Appearance styles and device previews added.
+Three selectable interface styles added.
 
 ### What's Changed
 
 - **Three interface styles:** Settings -> Appearance now switches between Original, Upstream, and This repo. Style is independent from light/dark mode and saved separately.
 - **Upstream touch adjustments:** The Upstream style keeps original colors while improving coarse-pointer hit areas, viewport height handling, safe-area spacing, and wide-panel limits.
 - **Repository palette:** This repo uses a restrained graphite and teal palette for both dark and light modes and restores the original colors exactly when another style is selected.
-- **Docs previews:** README additions show the tablet, phone, and independent Custom API model picker layouts.
 
 
 

@@ -24,28 +24,6 @@
 
 This repository integrates features from both [werdio325-png/antigravity-android](https://github.com/werdio325-png/antigravity-android) and [Yhoanes/antigravity-android](https://github.com/Yhoanes/antigravity-android), keeping a consistent debug signing key for in-place upgrades, a Desktop Mode toggle, and working `2.41.2` builds for both standard and `--region-bypass` editions.
 
-### Interface preview
-
-These are interface renders, not device screenshots. Available models depend on your account and API provider.
-
-<p align="center">
-  <a href="docs/assets/screenshots/tablet-home.png"><img src="docs/assets/screenshots/tablet-home.png" width="96%" alt="Tablet · Landscape" /></a>
-  <br/><strong>Tablet · Landscape</strong>
-</p>
-
-On a tablet, the conversation list stays beside the chat. On a phone, open the sidebar from the menu to switch conversations.
-
-<p align="center">
-  <a href="docs/assets/screenshots/phone-home.png"><img src="docs/assets/screenshots/phone-home.png" width="39%" alt="Phone · Portrait" /></a>
-  &nbsp;&nbsp;
-  <a href="docs/assets/screenshots/model-picker.png"><img src="docs/assets/screenshots/model-picker.png" width="39%" alt="Model picker" /></a>
-  <br/><strong>Phone · Portrait &nbsp; · &nbsp; Model picker</strong>
-</p>
-
-**Settings → Appearance → Interface style** offers **Original**, **Upstream** (larger touch targets) and **This repo** (graphite and teal). Light and dark modes are independent of this choice.
-
-Configure **Custom API** in **Settings → Models**. The chat model menu lists those models separately from the built-in options. Open **Orchestrator** to choose a planner; leave the executor blank to use the same model.
-
 ---
 
 ### Features Included
