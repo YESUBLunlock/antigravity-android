@@ -1,5 +1,16 @@
 # Release Notes
 
+## v2.43.10-fix2 (versionCode 83)
+
+Improved touch selection for third-party Orchestrator models, added a direct ChatGPT OAuth entry in Settings -> Models, tightened OpenAI Chat response/stream parsing, and separated host identity from Custom API models for both standard and region-bypass editions.
+
+### What's Changed
+
+- **Touch Orchestrator picker & catalog refresh:** Split primary selection from thinking-effort selection on coarse-pointer devices in the Orchestrator submenu so third-party models can be selected directly with one tap while keeping the effort submenu on a separate trigger. Added focus/pointer catalog refresh when the proxy becomes active late, and replaced silent hiding with an explicit notice when no eligible native executor is loaded.
+- **Direct ChatGPT OAuth button:** Added a top-level `ChatGPT OAuth` button under Settings -> Models -> Custom API that opens an existing ChatGPT provider or creates a new ChatGPT draft and scrolls straight to the sign-in control, with faster initial status polling.
+- **OpenAI Chat stream/response parsing & schema safety:** Added fallback handling for relays that return non-SSE single JSON completions or error bodies, SSE `message` frames, array `content` parts, and legacy `function_call` payloads; skip non-JSON SSE keepalive frames; emit an explicit error with finish reason when upstream returns only reasoning or no text/tool calls; preserve literal `default`/`const`/`enum`/`examples` objects during schema normalization; and log sanitized HTTP 4xx request metadata for diagnostics.
+- **Custom API model identity separation:** For Custom API requests only (leaving official Google requests and native Orchestrator execution unchanged), replaced the host Google DeepMind identity line inside `<identity>` and appended a note clarifying Antigravity as the host application along with the requested API model ID so third-party models do not infer that they are Gemini from host or skill text.
+
 ## v2.43.10-fix1 (versionCode 82)
 
 Added Sign in with ChatGPT OAuth provider support in Custom API and fixed HTTP 400 tool schema errors in Orchestrator and XHigh thinking modes for both standard and region-bypass editions.

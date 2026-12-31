@@ -264,7 +264,7 @@ function selectProvider(id) {
   renderSettingsCustomApiSection(true);
 }
 
-function addProvider() {
+function addProvider(protocol) {
   var sec = document.getElementById('agy-settings-custom-api-section');
   if (sec && sec.getAttribute('data-dirty') === '1' && customApiDraft) {
     if (!window.confirm(customApiT('Discard unsaved changes?', '放弃未保存的修改？', '放棄未儲存的修改？'))) return;
@@ -272,6 +272,11 @@ function addProvider() {
   cancelProviderFetch();
   customApiSelectedId = '__new__';
   customApiDraft = normalizeCustomProvider({ id: '', name: '', enabled: true, executorSource: window.__agyNativeExecutors?.length ? 'native' : 'custom', protocol: 'auto', baseUrl: '', hasApiKey: false, modelOverride: '', thinkingLevel: 'auto', orchestratorModel: '', executorModel: '', catalog: [] });
+  if (protocol === 'chatgpt') {
+    customApiDraft.name = 'ChatGPT';
+    customApiDraft.protocol = 'chatgpt';
+    customApiDraft.baseUrl = chatGptBaseUrl;
+  }
   renderSettingsCustomApiSection(true);
 }
 
@@ -381,7 +386,7 @@ function addChatGptAccount(sec, body, fetchBtn) {
     if (action.textContent !== label) action.textContent = label;
     action.toggleAttribute('data-oai-siwc-button', nextOp === 'login');
     action.style.cssText = nextOp === 'login' ? 'background:#000;color:#fff;min-height:40px' : '';
-    if (pending) timer = setTimeout(function() { update('status'); }, 1000);
+    if (pending) timer = setTimeout(function() { update('status'); }, op === 'status' ? 300 : 1000);
     if (signedIn) {
       try {
         if (!localStorage.getItem('agy-chatgpt-plan-notice')) {
@@ -432,12 +437,24 @@ function renderSettingsCustomApiSection(force) {
     addBtn.setAttribute('aria-label', customApiT('Add provider', '添加厂商', '新增廠商'));
     addBtn.title = customApiT('Add provider', '添加厂商', '新增廠商');
     addBtn.textContent = '+';
-    addBtn.addEventListener('click', addProvider);
+    addBtn.addEventListener('click', function() { addProvider(); });
     hdrRow.appendChild(h3); hdrRow.appendChild(addBtn); hdrWrap.appendChild(hdrRow);
     var subtitle = document.createElement('p');
     subtitle.className = 'm-0 text-sm text-muted-foreground';
     subtitle.textContent = customApiT('Providers are used only when their model is selected below.', '只有选中厂商的模型时，才使用该厂商。', '只有選中廠商的模型時，才使用該廠商。');
     hdrWrap.appendChild(subtitle);
+    var oauth = makeBtn(customApiT('ChatGPT OAuth · Sign in / manage', 'ChatGPT OAuth · 登录与管理', 'ChatGPT OAuth · 登入與管理'), false, 'agy-chatgpt-account');
+    oauth.className += ' self-start';
+    oauth.addEventListener('click', function() {
+      var latest = readNativeCustomApiSettings().providers || [];
+      var existing = latest.find(function(p) { return p.protocol === 'chatgpt'; });
+      if (!customApiDraft || customApiDraft.protocol !== 'chatgpt') {
+        if (existing) selectProvider(existing.id);
+        else addProvider('chatgpt');
+      }
+      document.getElementById('agy-custom-api-chatgpt-auth')?.scrollIntoView?.({block: 'center'});
+    });
+    hdrWrap.appendChild(oauth);
     var card = document.createElement('div');
     card.className = 'agy-card bg-transparent rounded-xl border border-border overflow-hidden divide-y divide-border';
     var list = document.createElement('div');

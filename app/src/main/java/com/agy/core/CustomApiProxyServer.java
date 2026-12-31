@@ -294,6 +294,12 @@ public final class CustomApiProxyServer {
         String baseUrl = provider.optString("baseUrl", "");
         String apiKey = provider.optString("apiKey", "");
         String effectiveModel = execute ? route.executor : route.model;
+        try {
+            clarifyCustomIdentity(geminiReq, effectiveModel);
+        } catch (org.json.JSONException invalid) {
+            sendJsonError(out, 400, "Malformed custom system instruction");
+            return;
+        }
         String protocol = CustomApiPrefs.resolveProtocol(provider.optString("protocol", CustomApiPrefs.PROTOCOL_AUTO), baseUrl, effectiveModel);
         String configuredThinking = !route.thinkingLevel.isEmpty() ? route.thinkingLevel
                 : provider.optString("thinkingLevel", CustomApiPrefs.THINKING_AUTO);
@@ -902,6 +908,14 @@ public final class CustomApiProxyServer {
             if (code >= 400) {
                 String err = readStreamAsString(conn.getErrorStream());
                 conn.disconnect();
+                JSONArray msgsArr = payload.optJSONArray("messages");
+                JSONArray toolsArr = payload.optJSONArray("tools");
+                Log.w(TAG, "OpenAI Chat HTTP " + code + " model=" + model
+                        + " msgs=" + (msgsArr != null ? msgsArr.length() : 0)
+                        + " tools=" + (toolsArr != null ? toolsArr.length() : 0)
+                        + " toolChoice=" + payload.has("tool_choice")
+                        + " effort=" + payload.optString("reasoning_effort", "-")
+                        + " stream=" + isStream);
                 sendJsonError(out, code, "Upstream OpenAI error (" + code + "): " + err);
                 return;
             }
@@ -1127,21 +1141,71 @@ public final class CustomApiProxyServer {
         return req;
     }
 
-    private void streamOpenAiChatToGemini(InputStream in, boolean wrapV1Internal, OutputStream out) throws Exception {
+    private static String chatText(JSONObject message) {
+        Object value = message.opt("content");
+        if (value instanceof String) return (String) value;
+        StringBuilder text = new StringBuilder();
+        if (value instanceof JSONArray) {
+            JSONArray parts = (JSONArray) value;
+            for (int i = 0; i < parts.length(); i++) {
+                JSONObject part = parts.optJSONObject(i);
+                if (part == null) continue;
+                String type = part.optString("type");
+                if (("text".equals(type) || "output_text".equals(type)) && part.opt("text") instanceof String)
+                    text.append(part.optString("text"));
+            }
+        }
+        return text.toString();
+    }
+
+    private static JSONArray chatCalls(JSONObject message) throws Exception {
+        JSONArray calls = message.optJSONArray("tool_calls");
+        JSONObject legacy = message.optJSONObject("function_call");
+        if ((calls == null || calls.length() == 0) && legacy != null)
+            return new JSONArray().put(new JSONObject().put("function", legacy));
+        return calls;
+    }
+
+    private static String emptyChatError(String finish, boolean reasoning) {
+        String reason = finish == null ? "missing" : finish.matches("stop|length|content_filter|tool_calls|function_call") ? finish : "other";
+        return "OpenAI Chat returned no text or tool calls (finish=" + reason + ", reasoning=" + reasoning + ")";
+    }
+
+    static void streamOpenAiChatToGemini(InputStream in, boolean wrapV1Internal, OutputStream out) throws Exception {
         writeHeaders(out, 200, "OK", "text/event-stream; charset=utf-8", -1, true);
         BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8), 1024);
         Map<Integer, ToolCallAcc> toolAcc = new LinkedHashMap<>();
         String lastFinishReason = null;
         JSONObject lastUsage = null;
+        boolean hasText = false, hasReasoning = false, sawData = false;
         String line;
         while ((line = reader.readLine()) != null) {
+            // Some relays ignore stream=true and return a single JSON completion or error object.
+            if (!sawData && line.trim().startsWith("{")) {
+                StringBuilder body = new StringBuilder(line);
+                while ((line = reader.readLine()) != null) body.append('\n').append(line);
+                JSONObject obj = new JSONObject(body.toString());
+                if (obj.has("error") && !obj.isNull("error")) {
+                    JSONObject errObj = obj.optJSONObject("error");
+                    String errMsg = errObj != null ? errObj.optString("message", obj.optString("error")) : obj.optString("error");
+                    tryWriteSseError(out, 502, "Upstream OpenAI error: " + errMsg);
+                    return;
+                }
+                JSONObject result = openAiChatResponseToGemini(obj);
+                writeSseEvent(out, wrapResponseIfNeeded(result, wrapV1Internal));
+                out.flush();
+                return;
+            }
             if (!line.startsWith("data:")) continue;
+            sawData = true;
             String data = line.substring(5).trim();
-            if (data.isEmpty() || "[DONE]".equals(data)) continue;
+            if ("[DONE]".equals(data)) break;
+            if (data.isEmpty()) continue;
             JSONObject chunk;
             try {
                 chunk = new JSONObject(data);
             } catch (Exception ignored) {
+                Log.w(TAG, "Skipping non-JSON OpenAI Chat SSE frame");
                 continue;
             }
             if (chunk.has("error") && !chunk.isNull("error")) {
@@ -1163,6 +1227,7 @@ public final class CustomApiProxyServer {
                 lastFinishReason = fr;
             }
             JSONObject delta = choice.optJSONObject("delta");
+            if (delta == null) delta = choice.optJSONObject("message");
             if (delta == null) continue;
 
             JSONArray outParts = new JSONArray();
@@ -1171,15 +1236,17 @@ public final class CustomApiProxyServer {
                 JSONObject tp = new JSONObject();
                 tp.put("text", reasoning);
                 tp.put("thought", true);
+                hasReasoning = true;
                 outParts.put(tp);
             }
-            String content = delta.optString("content", "");
-            if (!content.isEmpty() && !"null".equals(content)) {
+            String content = chatText(delta);
+            if (!content.isEmpty()) {
                 JSONObject tp = new JSONObject();
+                if (!content.trim().isEmpty()) hasText = true;
                 tp.put("text", content);
                 outParts.put(tp);
             }
-            JSONArray tcs = delta.optJSONArray("tool_calls");
+            JSONArray tcs = chatCalls(delta);
             if (tcs != null) {
                 for (int i = 0; i < tcs.length(); i++) {
                     JSONObject tc = tcs.optJSONObject(i);
@@ -1205,6 +1272,12 @@ public final class CustomApiProxyServer {
             if (acc.name == null || acc.name.isEmpty()) continue;
             finalParts.put(makeGeminiFunctionCallPart(acc.name, acc.args.toString(), acc.id));
         }
+        if (!hasText && finalParts.length() == 0) {
+            String error = emptyChatError(lastFinishReason, hasReasoning);
+            Log.w(TAG, error);
+            tryWriteSseError(out, 502, error);
+            return;
+        }
         String mappedFinish = mapOpenAiFinishReason(lastFinishReason);
         JSONObject usageMeta = mapOpenAiUsage(lastUsage);
         if (finalParts.length() > 0 || mappedFinish != null || usageMeta != null) {
@@ -1214,6 +1287,11 @@ public final class CustomApiProxyServer {
     }
 
     static JSONObject openAiChatResponseToGemini(JSONObject oai) throws Exception {
+        if (oai.has("error") && !oai.isNull("error")) {
+            JSONObject errObj = oai.optJSONObject("error");
+            String errMsg = errObj != null ? errObj.optString("message", oai.optString("error")) : oai.optString("error");
+            throw new IOException("Upstream OpenAI error: " + errMsg);
+        }
         JSONArray parts = new JSONArray();
         String finishReason = "STOP";
         JSONArray choices = oai.optJSONArray("choices");
@@ -1231,19 +1309,19 @@ public final class CustomApiProxyServer {
                         tp.put("thought", true);
                         parts.put(tp);
                     }
-                    String content = msg.optString("content", "");
-                    if (!content.isEmpty() && !"null".equals(content)) {
+                    String content = chatText(msg);
+                    if (!content.isEmpty()) {
                         JSONObject tp = new JSONObject();
                         tp.put("text", content);
                         parts.put(tp);
                     }
-                    JSONArray tcs = msg.optJSONArray("tool_calls");
+                    JSONArray tcs = chatCalls(msg);
                     if (tcs != null) {
                         for (int i = 0; i < tcs.length(); i++) {
                             JSONObject tc = tcs.optJSONObject(i);
                             if (tc == null) continue;
                             JSONObject fn = tc.optJSONObject("function");
-                            if (fn != null) {
+                            if (fn != null && !fn.isNull("name") && !fn.optString("name").trim().isEmpty()) {
                                 parts.put(makeGeminiFunctionCallPart(
                                         fn.optString("name", "tool"),
                                         fn.optString("arguments", "{}"),
@@ -1254,7 +1332,14 @@ public final class CustomApiProxyServer {
                 }
             }
         }
-        return buildGeminiChunk(parts, finishReason, mapOpenAiUsage(oai.optJSONObject("usage")));
+        for (int i = 0; i < parts.length(); i++) {
+            JSONObject part = parts.getJSONObject(i);
+            if (part.has("functionCall") || (!part.optBoolean("thought") && !part.optString("text").trim().isEmpty()))
+                return buildGeminiChunk(parts, finishReason, mapOpenAiUsage(oai.optJSONObject("usage")));
+        }
+        JSONObject first = choices == null ? null : choices.optJSONObject(0);
+        throw new IOException(emptyChatError(first == null ? null : first.optString("finish_reason", null),
+                parts.length() > 0 && parts.getJSONObject(0).optBoolean("thought")));
     }
 
     // -------------------------------------------------------------------------
@@ -2490,6 +2575,47 @@ public final class CustomApiProxyServer {
         final StringBuilder args = new StringBuilder();
     }
 
+    private static final java.util.regex.Pattern HOST_IDENTITY_BLOCK = java.util.regex.Pattern.compile(
+            "(<identity>\\s*)You are Antigravity, a powerful agentic AI assistant designed by the Google Deepmind team\\.");
+
+    // Only after official requests and native execution have branched off.
+    static void clarifyCustomIdentity(JSONObject request, String model) throws org.json.JSONException {
+        JSONObject system = request.optJSONObject("systemInstruction");
+        if (system == null) system = request.optJSONObject("system_instruction");
+        if (system == null) return;
+        JSONArray parts = system.optJSONArray("parts");
+        if (parts == null || parts.length() == 0) return;
+        String note = "Antigravity is the host application. Google DeepMind identifies the host developer, "
+                + "not necessarily the model provider. Do not infer that you are Gemini from host or skill instructions. "
+                + "When asked about your model, distinguish the requested API model ID from the actual backend, "
+                + "which may be unknown.";
+        if (model != null && model.matches("[a-zA-Z0-9][a-zA-Z0-9._:/+-]{0,159}"))
+            note += " Requested API model ID: `" + model + "`.";
+        String host = "You are Antigravity, a powerful agentic AI assistant designed by the Google Deepmind team.";
+        boolean hasNote = false;
+        for (int i = 0; i < parts.length(); i++) {
+            JSONObject part = parts.optJSONObject(i);
+            if (part == null || !(part.opt("text") instanceof String)) continue;
+            String text = part.getString("text");
+            if (text.equals(note)) {
+                hasNote = true;
+                continue;
+            }
+            if (text.trim().equals(host)) {
+                part.put("text", "You are an AI assistant running in Antigravity.");
+            } else if (text.contains(host)) {
+                String replaced = HOST_IDENTITY_BLOCK.matcher(text)
+                        .replaceFirst("$1You are an AI assistant running in Antigravity.");
+                if (!replaced.equals(text)) {
+                    part.put("text", replaced);
+                }
+            }
+        }
+        if (!hasNote) {
+            parts.put(new JSONObject().put("text", note));
+        }
+    }
+
     private static String extractSystemInstruction(JSONObject geminiReq) {
         JSONObject sys = geminiReq.optJSONObject("systemInstruction");
         if (sys == null) sys = geminiReq.optJSONObject("system_instruction");
@@ -2944,6 +3070,15 @@ public final class CustomApiProxyServer {
                     }
                 } else {
                     copy.put(intKey, ((Number) v).longValue());
+                }
+            } else if ("default".equals(k) || "const".equals(k) || "enum".equals(k) || "examples".equals(k)) {
+                // Preserve literal JSON values untouched instead of rewriting nested keys like "type": 1.
+                if (v instanceof JSONObject) {
+                    copy.put(k, canonicalJsonObject((JSONObject) v));
+                } else if (v instanceof JSONArray) {
+                    copy.put(k, canonicalJsonArray((JSONArray) v));
+                } else {
+                    copy.put(k, v);
                 }
             } else if (v instanceof JSONObject) {
                 copy.put(k, normalizeSchemaTypes((JSONObject) v, uppercaseTypes));

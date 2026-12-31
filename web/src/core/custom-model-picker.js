@@ -98,7 +98,15 @@ const agyPicker = (() => {
   }
   function snapshot() { return catalog || (catalog = read()); }
   function subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); }
-  window.addEventListener('agy-custom-models', () => { catalog = read(); for (const fn of listeners) fn(); });
+  function refreshCatalog() {
+    const next = read();
+    if (JSON.stringify(next.providers) === JSON.stringify(catalog?.providers)) return;
+    catalog = next;
+    for (const fn of listeners) fn();
+  }
+  window.addEventListener('agy-custom-models', refreshCatalog);
+  window.addEventListener('focus', refreshCatalog);
+  window.addEventListener('pointerdown', () => { if (!catalog?.models.length) refreshCatalog(); }, true);
   function useCatalog() { return I.useSyncExternalStore(subscribe, snapshot, snapshot); }
   function stableLabel(providerId, modelId, planner, thinking) {
     const suffix = thinking ? ':t=' + cleanThinking(thinking) : '';
@@ -212,6 +220,22 @@ const agyPicker = (() => {
         I.createElement(SM, {...props, 'data-testid': planner ? 'orchestrator-picker-row' : 'model-selector-custom-item',
           indicatorPlacement: 'leading', onClick: () => choose(current)}, icon,
           I.createElement('span', {'data-testid': 'model-selector-row-label', className: 'flex items-center gap-1.5 min-w-0'}, label)));
+      // Touch users cannot trigger onDesktopClick. Keep the primary action at this level.
+      if (planner && window.matchMedia?.('(pointer: coarse)').matches) {
+        return I.createElement('div', {key: modelId, className: 'flex items-center gap-1'},
+          I.createElement('div', {className: 'flex-1 min-w-0'},
+            I.createElement(SM, {...props, 'data-testid': 'orchestrator-picker-row',
+              indicatorPlacement: 'leading', onClick: () => choose(current)}, icon,
+              I.createElement('span', {'data-testid': 'model-selector-row-label', className: 'flex items-center gap-1.5 min-w-0'}, label))),
+          I.createElement(ZM, {title: modelId},
+            I.createElement($M, {'data-testid': 'orchestrator-effort-trigger', className: '!w-auto shrink-0 opacity-80'},
+              I.createElement('span', {className: 'shrink-0 text-sm ' + trim}, effortLabel(current))),
+            I.createElement(RM, {side: 'right', align: 'start', className: 'min-w-40'},
+              I.createElement(UM, {value: active ? current : '', onValueChange: choose},
+                EFFORTS.map((effort) => I.createElement(VM, {key: effort, value: effort, closeOnClick: true},
+                  I.createElement('span', {'data-testid': 'orchestrator-picker-effort',
+                    'data-effort': effort}, effortLabel(effort))))))));
+      }
       return I.createElement(ZM, {key: modelId, title: modelId},
         I.createElement($M, {...props, 'data-testid': planner ? 'orchestrator-picker-row' : 'model-selector-effort-group-row',
           'data-model-base': modelId, onDesktopClick: () => choose(current)}, icon, label,
@@ -241,7 +265,9 @@ const agyPicker = (() => {
   }
   function PlannerRows({ base }) {
     const { selectedModel, setSelectedModel, hideThinkingEffort, setIsOpen, bestOfNConfig, agyLocal, orchestratorExecutors } = BX();
-    if (!agyLocal || bestOfNConfig?.isBestOfNEnabled || !orchestratorExecutors.length) return null;
+    if (!agyLocal || bestOfNConfig?.isBestOfNEnabled) return null;
+    if (!orchestratorExecutors?.length) return I.createElement('div', {className:'px-2 py-1 text-sm text-muted-foreground'},
+      localText('Custom API: no eligible executor. Refresh models.', '自定义 API：暂无可用执行模型，请刷新模型列表。', '自訂 API：暫無可用執行模型，請重新整理模型清單。'));
     return I.createElement(Rows, { planner: true, base, selected: selectedModel, pick: setSelectedModel, hideThinkingEffort, setIsOpen });
   }
   function attach(config, choice, models = []) {
