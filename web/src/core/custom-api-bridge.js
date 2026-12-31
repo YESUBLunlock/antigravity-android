@@ -348,7 +348,10 @@ function addChatGptAccount(sec, body, fetchBtn) {
   usage.target = '_blank';
   usage.rel = 'noopener noreferrer';
   usage.textContent = customApiT('Manage usage', '管理用量', '管理用量');
-  field.row.append(info, status, action, usage);
+  var switchAccount = makeBtn(customApiT('Use another account or workspace', '使用其他账号或工作区', '使用其他帳號或工作區'), false, 'agy-chatgpt-switch');
+  var help = document.createElement('span');
+  help.className = 'text-sm text-muted-foreground';
+  field.row.append(info, status, action, switchAccount, help, usage);
   body.appendChild(field.row);
 
   var timer, nextOp;
@@ -363,6 +366,20 @@ function addChatGptAccount(sec, body, fetchBtn) {
     var pending = state === 'pending';
     var signingOut = pending && result.operation === 'logout';
     action.disabled = signingOut;
+    switchAccount.hidden = !(result && result.hasRegistration && (state === 'signed_out' || state === 'error'));
+    switchAccount.style.display = switchAccount.hidden ? 'none' : '';
+    var denied = state === 'error' && result.error === '3p_login_workspace_scope_denied';
+    help.hidden = !denied && !(pending && !signingOut);
+    help.style.display = help.hidden ? 'none' : '';
+    if (!help.hidden) {
+      help.textContent = (denied ? '' : customApiT(
+        'If the browser shows 3p_login_workspace_scope_denied, return here and cancel sign-in. ',
+        '若浏览器显示 3p_login_workspace_scope_denied，请返回这里取消登录。',
+        '若瀏覽器顯示 3p_login_workspace_scope_denied，請返回這裡取消登入。')) + customApiT(
+        'Choose a workspace that allows ChatGPT plan sharing, or contact your admin or OpenAI Support with the request ID.',
+        '请选择允许共享 ChatGPT 套餐的工作区，或携带请求 ID 联系管理员或 OpenAI 支持。',
+        '請選擇允許共享 ChatGPT 方案的工作區，或攜帶請求 ID 聯絡管理員或 OpenAI 支援。');
+    }
     if (op === 'logout') window.dispatchEvent(new Event('agy-custom-models'));
     nextOp = signedIn ? 'logout' : pending ? 'cancel' : 'login';
     fetchBtn.disabled = !signedIn;
@@ -377,6 +394,7 @@ function addChatGptAccount(sec, body, fetchBtn) {
         ? customApiT(result.error, '已在本机退出，未能确认远端撤销。请在 ChatGPT 设置中断开连接。', '已在本機登出，未能確認遠端撤銷。請在 ChatGPT 設定中中斷連線。')
         : String(result.error);
     }
+    if (denied) message = customApiT('Workspace authorization denied', '工作区拒绝了授权', '工作區拒絕了授權');
     if (signedIn && result.email) message += ' · ' + result.email;
     if (status.textContent !== message) status.textContent = message;
     var label = signedIn ? customApiT('Sign out', '退出登录', '登出')
@@ -396,6 +414,7 @@ function addChatGptAccount(sec, body, fetchBtn) {
       } catch (_) {}
     }
   }
+  switchAccount.addEventListener('click', function() { if (!switchAccount.hidden) update('login_new'); });
   action.addEventListener('click', function() { update(nextOp); });
   update('status');
 }

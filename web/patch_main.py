@@ -1053,6 +1053,11 @@ def apply_custom_picker(content):
     with open(os.path.join(os.path.dirname(__file__), 'src/core/custom-model-picker.js'), encoding='utf-8') as source:
         picker = source.read()
     anchor = 'function Chb({visibleModelConfigs:a,customModels:b},c){'
+    # Seed the optimistic conversation with the same key as the model selector.
+    seed = 'customLabel:Ia.isCustom?Ia.label:void 0'
+    stable_seed = 'customLabel:Ia.isCustom?(Ia.agyProviderId?agyPicker.stableLabel(Ia.agyProviderId,Ia.agyModel,Ia.agyPlanner,Ia.agyThinking):Ia.label):void 0'
+    if stable_seed not in content:
+        content = must_replace(content, seed, stable_seed, 'custom_picker_optimistic_seed')
     if 'const agyPicker = ' in content:
         marker = '// Loaded into the official React bundle by patch_main.py.'
         if content.count(marker) != 1 or content.count('const agyPicker = ') != 1 or content.count(anchor) != 1:

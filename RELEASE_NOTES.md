@@ -1,5 +1,14 @@
 # Release Notes
 
+## v2.43.10-fix3 (versionCode 84)
+
+Fixed Custom API model labels reverting to native Gemini/Neon after sending the first message in a new conversation, and added isolated account/workspace switching with explicit `3p_login_workspace_scope_denied` handling for ChatGPT OAuth across both standard and region-bypass editions.
+
+### What's Changed
+
+- **New-conversation first-send model label fix:** Updated `web/patch_main.py` so optimistic conversation seeding writes `agyPicker.stableLabel(...)` instead of the friendly display label, keeping Custom API chat and Orchestrator selections (including provider, model ID, and thinking effort) intact after the first message is sent and preventing trajectory sync from overwriting them with native Gemini/Neon metadata.
+- **ChatGPT OAuth workspace/account switching & denial handling:** Added an explicit `Use another account or workspace` action in Settings -> Models -> Custom API when signed out with an existing registration. Switching starts an isolated dynamic registration that preserves `ext_agent_host_id` and leaves the prior registration intact on cancel or failure. Added allowlisted detection for `3p_login_workspace_scope_denied` in OAuth callbacks and token errors with localized guidance (en / zh-CN / zh-TW) and explicit CSS visibility toggling.
+
 ## v2.43.10-fix2 (versionCode 83)
 
 Improved touch selection for third-party Orchestrator models, added a direct ChatGPT OAuth entry in Settings -> Models, tightened OpenAI Chat response/stream parsing, and separated host identity from Custom API models for both standard and region-bypass editions.

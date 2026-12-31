@@ -43,14 +43,16 @@ public final class ChatGptOAuth {
     private static final Object UI = new Object();
     private static final Object STORE = new Object();
     private static Attempt attempt;
-    private static boolean loading, loggingOut, blocked;
+    private static boolean loading, loggingOut, blocked, canSwitch;
+    private static final String WORKSPACE_DENIED = "3p_login_workspace_scope_denied";
     private static String snapshot, error;
 
     private ChatGptOAuth() {}
 
     private static String result(String state, String email, String message) {
         try {
-            return new JSONObject().put("state", state).put("email", email).put("error", message).toString();
+            return new JSONObject().put("state", state).put("email", email).put("error", message)
+                    .put("hasRegistration", canSwitch).toString();
         } catch (Exception e) { return "{\"state\":\"error\"}"; }
     }
 
@@ -67,12 +69,12 @@ public final class ChatGptOAuth {
             } else if ("cancel".equals(op)) {
                 cancel();
                 error = null;
-            } else if ("login".equals(op)) {
+            } else if ("login".equals(op) || "login_new".equals(op)) {
                 if (!loggingOut && attempt == null) {
                     error = null;
                     Attempt a = new Attempt();
                     attempt = a;
-                    WORK.execute(() -> login(c, a));
+                    WORK.execute(() -> login(c, a, "login_new".equals(op)));
                 }
             } else if (!"status".equals(op)) {
                 return result("error", null, "Unknown operation");
@@ -99,6 +101,7 @@ public final class ChatGptOAuth {
 
     private static void publish(JSONObject account) {
         synchronized (UI) {
+            canSwitch = account.has("client_id") && !account.has("session");
             snapshot = account.has("session") ? result("signed_in", account.optString("email", null), null)
                     : result("signed_out", null, null);
         }
@@ -137,13 +140,24 @@ public final class ChatGptOAuth {
         return base64(bytes);
     }
 
-    private static void login(Context c, Attempt a) {
+    static JSONObject loginAccount(JSONObject saved, boolean newWorkspace) throws Exception {
+        if (!newWorkspace) return saved;
+        if (saved.has("session") || !saved.has("client_id")) throw new IOException();
+        // The host is stable; the issued client and subject belong to the old workspace.
+        return new JSONObject().put("host", required(saved, "host"));
+    }
+
+    static boolean workspaceDenied(String error, String code) {
+        return WORKSPACE_DENIED.equals(error) || WORKSPACE_DENIED.equals(code);
+    }
+
+    private static void login(Context c, Attempt a, boolean newWorkspace) {
         String failure = "ChatGPT sign-in failed. Please try again.";
         try {
             JSONObject account;
             synchronized (STORE) {
                 a.check();
-                account = read(c);
+                account = loginAccount(read(c), newWorkspace);
                 if (!account.has("host")) {
                     account.put("host", "urn:uuid:" + UUID.randomUUID());
                     save(c, account);
@@ -177,7 +191,11 @@ public final class ChatGptOAuth {
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             Map<String,String> query = callback(a, host, state);
             a.check();
-            if (query.containsKey("error")) {
+            if (workspaceDenied(query.get("error"), query.get("error_code"))) {
+                failure = WORKSPACE_DENIED;
+                return;
+            }
+            if (query.containsKey("error") || query.containsKey("error_code")) {
                 failure = "ChatGPT authorization was not granted";
                 return;
             }
@@ -191,7 +209,9 @@ public final class ChatGptOAuth {
                     "code", code, "code_verifier", verifier, "redirect_uri", redirect, "resource", RESOURCE);
             a.check();
             if (r.status != 200) {
-                if ("invalid_grant".equals(r.error()) && DYNAMIC.equals(client)) {
+                if (WORKSPACE_DENIED.equals(r.error())) {
+                    failure = WORKSPACE_DENIED;
+                } else if (!newWorkspace && "invalid_grant".equals(r.error()) && DYNAMIC.equals(client)) {
                     synchronized (STORE) {
                         a.check();
                         save(c, account.put("client_id", issued));
@@ -426,6 +446,9 @@ public final class ChatGptOAuth {
             try {
                 JSONObject data = json();
                 JSONObject nested = data.optJSONObject("error");
+                if (workspaceDenied(data.optString("error_code"), data.optString("code"))
+                        || (nested != null && workspaceDenied(nested.optString("error_code"), nested.optString("code"))))
+                    return WORKSPACE_DENIED;
                 return nested == null ? data.optString("error", data.optString("code")) : nested.optString("code");
             } catch (Exception ignored) { return ""; }
         }
