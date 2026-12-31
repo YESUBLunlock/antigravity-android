@@ -1,0 +1,405 @@
+package com.agy.core;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Offline regression tests for GPT / ChatGPT OAuth / OpenAI Responses / OpenAI Chat
+ * image generation and multimodal tool-calling compatibility.
+ */
+public final class GptToolImageCompatTest {
+
+    // Fixed 1x1 transparent PNG base64 fixture (no real user media or credentials).
+    private static final String PNG_B64 =
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+    private static final String JPEG_B64 = "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAAgGBgcGBQg=";
+    private static final String WEBP_B64 = "UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=";
+
+    public static void main(String[] args) throws Exception {
+        testFunctionDeclarationAndParallelCallIdMatching();
+        testMultimodalFunctionResponseRoundTrip();
+        testResponsesImageAndToolOutputConversion();
+        testResponsesAndChatGptSseStreaming();
+        testBuiltInImageGenerationToolAndChatGptAdditionalTools();
+        System.out.println("PASS GptToolImageCompatTest: schemas, multimodal functionResponse, image_generation_call, SSE dedup/EOF, additional_tools");
+    }
+
+    private static void testFunctionDeclarationAndParallelCallIdMatching() throws Exception {
+        JSONObject req = new JSONObject("{"
+                + "\"contents\":["
+                + "  {\"role\":\"user\",\"parts\":[{\"text\":\"Generate two variants\"}]},"
+                + "  {\"role\":\"model\",\"parts\":["
+                + "    {\"functionCall\":{\"name\":\"generate_image\",\"args\":{\"prompt\":\"red cat\",\"options\":{\"size\":\"1024x1024\"}}}},"
+                + "    {\"functionCall\":{\"name\":\"generate_image\",\"args\":{\"prompt\":\"blue dog\",\"options\":{\"size\":\"1024x1536\"}}}}"
+                + "  ]},"
+                + "  {\"role\":\"user\",\"parts\":["
+                + "    {\"functionResponse\":{\"name\":\"generate_image\",\"response\":{\"status\":\"ok\",\"index\":1}}},"
+                + "    {\"functionResponse\":{\"name\":\"generate_image\",\"response\":{\"status\":\"ok\",\"index\":2}}}"
+                + "  ]}"
+                + "],"
+                + "\"tools\":[{\"functionDeclarations\":[{"
+                + "  \"name\":\"generate_image\","
+                + "  \"description\":\"Generate an image\","
+                + "  \"parameters\":{"
+                + "    \"type\":6,"
+                + "    \"required\":[\"prompt\"],"
+                + "    \"properties\":{"
+                + "      \"prompt\":{\"type\":1},"
+                + "      \"options\":{\"type\":6,\"properties\":{\"size\":{\"type\":1},\"count\":{\"type\":3}}}"
+                + "    }"
+                + "  }"
+                + "}]}]"
+                + "}");
+
+        // Responses API
+        JSONObject resp = CustomApiProxyServer.buildOpenAiResponsesRequest(req, "gpt-test", "high", true);
+        JSONObject params = resp.getJSONArray("tools").getJSONObject(0).getJSONObject("parameters");
+        assert "object".equals(params.getString("type")) : params;
+        assert "integer".equals(params.getJSONObject("properties").getJSONObject("options")
+                .getJSONObject("properties").getJSONObject("count").getString("type")) : params;
+
+        JSONArray input = resp.getJSONArray("input");
+        List<String> callIds = new ArrayList<>();
+        List<String> outputIds = new ArrayList<>();
+        for (int i = 0; i < input.length(); i++) {
+            JSONObject item = input.getJSONObject(i);
+            if ("function_call".equals(item.optString("type"))) {
+                callIds.add(item.getString("call_id"));
+            } else if ("function_call_output".equals(item.optString("type"))) {
+                outputIds.add(item.getString("call_id"));
+                // Text-only functionResponse must remain a plain string output.
+                assert item.get("output") instanceof String : item;
+            }
+        }
+        assert callIds.size() == 2 && outputIds.size() == 2 : input;
+        assert !callIds.get(0).equals(callIds.get(1)) : callIds;
+        assert callIds.equals(outputIds) : "FIFO call_id mismatch: " + callIds + " vs " + outputIds;
+
+        // ChatGPT OAuth wraps client function in additional_tools with strict=false
+        JSONObject chatGpt = CustomApiProxyServer.buildChatGptRequest(req, "gpt-test", "high");
+        assert !chatGpt.has("tools") : chatGpt;
+        JSONObject addTools = chatGpt.getJSONArray("input").getJSONObject(0);
+        assert "additional_tools".equals(addTools.getString("type")) : addTools;
+        assert "developer".equals(addTools.getString("role")) : addTools;
+        JSONObject fnDecl = addTools.getJSONArray("tools").getJSONObject(0);
+        assert "function".equals(fnDecl.getString("type")) && !fnDecl.getBoolean("strict") : fnDecl;
+        assert "generate_image".equals(fnDecl.getString("name")) : fnDecl;
+
+        // OpenAI Chat Completions: text-only functionResponses do NOT emit an extra user message
+        JSONObject chat = CustomApiProxyServer.buildOpenAiChatRequest(req, "gpt-test", "high", true);
+        JSONArray msgs = chat.getJSONArray("messages");
+        // user, assistant(tool_calls), tool#1, tool#2 (no extra trailing user msg)
+        assert msgs.length() == 4 : msgs;
+        assert "tool".equals(msgs.getJSONObject(2).getString("role")) : msgs;
+        assert "tool".equals(msgs.getJSONObject(3).getString("role")) : msgs;
+        assert msgs.getJSONObject(2).getString("tool_call_id").equals(callIds.get(0)) : msgs;
+        assert msgs.getJSONObject(3).getString("tool_call_id").equals(callIds.get(1)) : msgs;
+    }
+
+    private static void testMultimodalFunctionResponseRoundTrip() throws Exception {
+        JSONObject req = new JSONObject("{"
+                + "\"contents\":["
+                + "  {\"role\":\"user\",\"parts\":[{\"text\":\"Draw a cat and check screenshot\"}]},"
+                + "  {\"role\":\"model\",\"parts\":["
+                + "    {\"functionCall\":{\"id\":\"call_img_1\",\"name\":\"generate_image\",\"args\":{\"prompt\":\"cat\"}}},"
+                + "    {\"functionCall\":{\"id\":\"call_img_2\",\"name\":\"take_screenshot\",\"args\":{\"screen\":1}}},"
+                + "    {\"functionResponse\":{"
+                + "      \"id\":\"call_img_1\","
+                + "      \"name\":\"generate_image\","
+                + "      \"response\":{\"saved\":true,\"inlineData\":{\"mimeType\":\"image/jpeg\",\"data\":\"" + JPEG_B64 + "\"}},"
+                + "      \"parts\":["
+                + "        {\"text\":\"Rendered variant A\"},"
+                + "        {\"inlineData\":{\"mimeType\":\"image/png\",\"data\":\"" + PNG_B64 + "\"}}"
+                + "      ]"
+                + "    }},"
+                + "    {\"function_response\":{"
+                + "      \"id\":\"call_img_2\","
+                + "      \"name\":\"take_screenshot\","
+                + "      \"response\":{\"ok\":true},"
+                + "      \"parts\":["
+                + "        {\"inline_data\":{\"mime_type\":\"image/webp\",\"data\":\"" + WEBP_B64 + "\"}},"
+                + "        {\"inline_data\":{\"mime_type\":\"image/svg+xml\",\"data\":\"PHN2Zz48L3N2Zz4=\"}},"
+                + "        {\"inline_data\":{\"mime_type\":\"image/png\",\"data\":\"not valid base64!!!\"}},"
+                + "        {\"file_data\":{\"mime_type\":\"image/png\",\"file_uri\":\"file:///storage/emulated/0/secret.png\"}}"
+                + "      ]"
+                + "    }}"
+                + "  ]}"
+                + "]}");
+
+        // 1. Responses API & ChatGPT OAuth: function_call_output.output becomes multimodal array
+        JSONObject resp = CustomApiProxyServer.buildOpenAiResponsesRequest(req, "gpt-test", "auto", true);
+        JSONArray input = resp.getJSONArray("input");
+        JSONObject out1 = null;
+        JSONObject out2 = null;
+        for (int i = 0; i < input.length(); i++) {
+            JSONObject item = input.getJSONObject(i);
+            if ("function_call_output".equals(item.optString("type"))) {
+                if ("call_img_1".equals(item.optString("call_id"))) out1 = item;
+                if ("call_img_2".equals(item.optString("call_id"))) out2 = item;
+            }
+        }
+        assert out1 != null && out2 != null : input;
+        JSONArray out1Arr = out1.getJSONArray("output");
+        assert out1Arr.length() == 3 : out1Arr; // input_text + jpeg + png
+        assert "input_text".equals(out1Arr.getJSONObject(0).getString("type")) : out1Arr;
+        String out1Text = out1Arr.getJSONObject(0).getString("text");
+        assert out1Text.contains("\"saved\":true") && out1Text.contains("Rendered variant A") : out1Text;
+        assert !out1Text.contains(JPEG_B64) && !out1Text.contains(PNG_B64) : "Raw image base64 leaked into text: " + out1Text;
+        assert ("data:image/jpeg;base64," + JPEG_B64).equals(out1Arr.getJSONObject(1).getString("image_url")) : out1Arr;
+        assert ("data:image/png;base64," + PNG_B64).equals(out1Arr.getJSONObject(2).getString("image_url")) : out1Arr;
+
+        JSONArray out2Arr = out2.getJSONArray("output");
+        assert out2Arr.length() == 2 : out2Arr; // input_text (with markers) + webp
+        String out2Text = out2Arr.getJSONObject(0).getString("text");
+        assert out2Text.contains("[unsupported inline image/svg+xml data]") : out2Text;
+        assert out2Text.contains("[invalid inline image/png data]") : out2Text;
+        assert out2Text.contains("[unsupported file_data image/png]") : out2Text;
+        assert !out2Text.contains("secret.png") : "Local file path leaked: " + out2Text;
+        assert !out2Text.contains("PHN2Zz4") : "Unsupported image base64 leaked into text: " + out2Text;
+        assert ("data:image/webp;base64," + WEBP_B64).equals(out2Arr.getJSONObject(1).getString("image_url")) : out2Arr;
+
+        // Verify ChatGPT OAuth inherits exact multimodal function_call_output
+        JSONObject chatGpt = CustomApiProxyServer.buildChatGptRequest(req, "gpt-test", "auto");
+        JSONArray cgInput = chatGpt.getJSONArray("input");
+        String cgPngUrl = null, cgWebpUrl = null;
+        for (int i = 0; i < cgInput.length(); i++) {
+            JSONObject item = cgInput.getJSONObject(i);
+            if ("function_call_output".equals(item.optString("type"))) {
+                JSONArray arr = item.getJSONArray("output");
+                for (int j = 0; j < arr.length(); j++) {
+                    String u = arr.getJSONObject(j).optString("image_url", "");
+                    if (u.startsWith("data:image/png;base64,")) cgPngUrl = u;
+                    if (u.startsWith("data:image/webp;base64,")) cgWebpUrl = u;
+                }
+            }
+        }
+        assert ("data:image/png;base64," + PNG_B64).equals(cgPngUrl) : chatGpt;
+        assert ("data:image/webp;base64," + WEBP_B64).equals(cgWebpUrl) : chatGpt;
+
+        // 2. OpenAI Chat Completions: all role="tool" messages stay contiguous after tool_calls,
+        //    followed by a single role="user" message with image_url attachments.
+        JSONObject chat = CustomApiProxyServer.buildOpenAiChatRequest(req, "gpt-test", "auto", true);
+        JSONArray msgs = chat.getJSONArray("messages");
+        // user, assistant(tool_calls), tool(call_img_1), tool(call_img_2), user(image attachments)
+        assert msgs.length() == 5 : msgs;
+        assert "assistant".equals(msgs.getJSONObject(1).getString("role")) : msgs;
+        assert "tool".equals(msgs.getJSONObject(2).getString("role")) : msgs;
+        assert "call_img_1".equals(msgs.getJSONObject(2).getString("tool_call_id")) : msgs;
+        assert "tool".equals(msgs.getJSONObject(3).getString("role")) : msgs;
+        assert "call_img_2".equals(msgs.getJSONObject(3).getString("tool_call_id")) : msgs;
+        assert !msgs.getJSONObject(2).getString("content").contains(PNG_B64) : msgs;
+        JSONObject attachUser = msgs.getJSONObject(4);
+        assert "user".equals(attachUser.getString("role")) : attachUser;
+        JSONArray attachParts = attachUser.getJSONArray("content");
+        List<String> attachTexts = new ArrayList<>();
+        List<String> attachUrls = new ArrayList<>();
+        for (int i = 0; i < attachParts.length(); i++) {
+            JSONObject part = attachParts.getJSONObject(i);
+            if ("text".equals(part.optString("type"))) attachTexts.add(part.getString("text"));
+            if ("image_url".equals(part.optString("type"))) attachUrls.add(part.getJSONObject("image_url").getString("url"));
+        }
+        String joinedLabels = String.join("\n", attachTexts);
+        assert joinedLabels.contains("call_img_1") && joinedLabels.contains("call_img_2") : attachParts;
+        assert attachUrls.contains("data:image/jpeg;base64," + JPEG_B64) : attachUrls;
+        assert attachUrls.contains("data:image/png;base64," + PNG_B64) : attachUrls;
+        assert attachUrls.contains("data:image/webp;base64," + WEBP_B64) : attachUrls;
+    }
+
+    private static void testResponsesImageAndToolOutputConversion() throws Exception {
+        // 1. Pure image_generation_call (default PNG format)
+        JSONObject pureImgResp = new JSONObject("{"
+                + "\"status\":\"completed\","
+                + "\"output\":[{"
+                + "  \"id\":\"ig_1\",\"type\":\"image_generation_call\",\"status\":\"completed\","
+                + "  \"result\":\"" + PNG_B64 + "\""
+                + "}]"
+                + "}");
+        JSONArray pureParts = CustomApiProxyServer.openAiResponsesToGemini(pureImgResp)
+                .getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts");
+        assert pureParts.length() == 1 : pureParts;
+        assert !pureParts.getJSONObject(0).has("functionCall") : pureParts;
+        assert "image/png".equals(pureParts.getJSONObject(0).getJSONObject("inlineData").getString("mimeType")) : pureParts;
+        assert PNG_B64.equals(pureParts.getJSONObject(0).getJSONObject("inlineData").getString("data")) : pureParts;
+
+        // 2. Multi-image (PNG + JPEG + WebP) + text + message output_image + refusal + hosted server tools ignored
+        JSONObject mixedResp = new JSONObject("{"
+                + "\"status\":\"completed\","
+                + "\"output\":["
+                + "  {\"id\":\"ws_1\",\"type\":\"web_search_call\",\"status\":\"completed\"},"
+                + "  {\"id\":\"ci_1\",\"type\":\"code_interpreter_call\",\"status\":\"completed\"},"
+                + "  {\"id\":\"ig_prog\",\"type\":\"image_generation_call\",\"status\":\"in_progress\",\"result\":\"" + PNG_B64 + "\"},"
+                + "  {\"id\":\"ig_png\",\"type\":\"image_generation_call\",\"status\":\"completed\",\"output_format\":\"png\",\"result\":\"" + PNG_B64 + "\"},"
+                + "  {\"id\":\"ig_jpg\",\"type\":\"image_generation_call\",\"status\":\"completed\",\"output_format\":\"jpeg\",\"result\":\"" + JPEG_B64 + "\"},"
+                + "  {\"id\":\"ig_webp\",\"type\":\"image_generation_call\",\"status\":\"completed\",\"output_format\":\"webp\",\"result\":\"" + WEBP_B64 + "\"},"
+                + "  {\"id\":\"msg_1\",\"type\":\"message\",\"content\":["
+                + "    {\"type\":\"output_text\",\"text\":\"Here are your images.\"},"
+                + "    {\"type\":\"refusal\",\"refusal\":\"Note: minor policy caveat.\"}"
+                + "  ]}"
+                + "]"
+                + "}");
+        JSONArray parts = CustomApiProxyServer.openAiResponsesToGemini(mixedResp)
+                .getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts");
+        assert parts.length() == 5 : parts;
+        for (int i = 0; i < parts.length(); i++) {
+            assert !parts.getJSONObject(i).has("functionCall") : "Unexpected functionCall: " + parts;
+        }
+        assert "image/png".equals(parts.getJSONObject(0).getJSONObject("inlineData").getString("mimeType")) : parts;
+        assert "image/jpeg".equals(parts.getJSONObject(1).getJSONObject("inlineData").getString("mimeType")) : parts;
+        assert "image/webp".equals(parts.getJSONObject(2).getJSONObject("inlineData").getString("mimeType")) : parts;
+        assert "Here are your images.".equals(parts.getJSONObject(3).getString("text")) : parts;
+        assert "Note: minor policy caveat.".equals(parts.getJSONObject(4).getString("text")) : parts;
+    }
+
+    private static void testResponsesAndChatGptSseStreaming() throws Exception {
+        // Case A: completed-only output (no output_item.done), NO trailing blank line before EOF, CRLF endings
+        String completedOnlySse = "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\","
+                + "\"output\":["
+                + "  {\"id\":\"msg_c1\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"Done\"}]},"
+                + "  {\"id\":\"ig_c1\",\"type\":\"image_generation_call\",\"status\":\"completed\",\"output_format\":\"webp\",\"result\":\"" + WEBP_B64 + "\"},"
+                + "  {\"id\":\"fc_c1\",\"type\":\"function_call\",\"call_id\":\"call_c1\",\"name\":\"save_file\",\"arguments\":\"{\\\"name\\\":\\\"a.webp\\\"}\"}"
+                + "]}}\r\n";
+
+        String respSseA = runResponsesStream(completedOnlySse);
+        assert countOccurrences(respSseA, "\"Done\"") == 1 : respSseA;
+        assert countOccurrences(respSseA, WEBP_B64) == 1 : respSseA;
+        assert countOccurrences(respSseA, "\"save_file\"") == 1 : respSseA;
+
+        for (boolean streamMode : new boolean[]{true, false}) {
+            String cgA = runChatGptStream(completedOnlySse, streamMode);
+            assert countOccurrences(cgA, "\"Done\"") == 1 : cgA;
+            assert countOccurrences(cgA, WEBP_B64) == 1 : cgA;
+            assert countOccurrences(cgA, "\"save_file\"") == 1 : cgA;
+        }
+
+        // Case B: partial_image frames + text deltas + output_item.done + response.completed with shifted index
+        // -> partial images ignored, text not duplicated, function & final image emitted exactly once each!
+        String dupSse = ""
+                + "data: keepalive\n\n"
+                + "data: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"item_id\":\"msg_b\",\"delta\":\"Hel\"}\n\n"
+                + "data: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"item_id\":\"msg_b\",\"delta\":\"lo\"}\n\n"
+                + "data: {\"type\":\"response.image_generation_call.partial_image\",\"output_index\":1,\"item_id\":\"ig_b\",\"partial_image_index\":0,\"partial_image_b64\":\"" + JPEG_B64 + "\"}\n\n"
+                + "data: {\"type\":\"response.image_generation_call.partial_image\",\"output_index\":1,\"item_id\":\"ig_b\",\"partial_image_index\":1,\"partial_image_b64\":\"" + JPEG_B64 + "\"}\n\n"
+                + "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"id\":\"msg_b\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\"}]}}\n\n"
+                + "data: {\"type\":\"response.output_item.done\",\"output_index\":2,\"item\":{\"id\":\"ig_b\",\"type\":\"image_generation_call\",\"status\":\"completed\",\"output_format\":\"png\",\"result\":\"" + PNG_B64 + "\"}}\n\n"
+                + "data: {\"type\":\"response.output_item.done\",\"output_index\":3,\"item\":{\"id\":\"fc_b\",\"type\":\"function_call\",\"call_id\":\"call_b\",\"name\":\"generate_image\",\"arguments\":\"{\\\"prompt\\\":\\\"sun\\\"}\"}}\n\n"
+                + "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":["
+                + "  {\"id\":\"msg_b\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\"}]},"
+                + "  {\"id\":\"ig_b\",\"type\":\"image_generation_call\",\"status\":\"completed\",\"output_format\":\"png\",\"result\":\"" + PNG_B64 + "\"},"
+                + "  {\"id\":\"fc_b\",\"type\":\"function_call\",\"call_id\":\"call_b\",\"name\":\"generate_image\",\"arguments\":\"{\\\"prompt\\\":\\\"sun\\\"}\"}"
+                + "]}}\n\n"
+                + "data: [DONE]\n\n";
+
+        String respSseB = runResponsesStream(dupSse);
+        assert countOccurrences(respSseB, "\"Hel\"") == 1 && countOccurrences(respSseB, "\"lo\"") == 1 : respSseB;
+        assert countOccurrences(respSseB, "\"Hello\"") == 0 : "Streamed text duplicated in final item: " + respSseB;
+        assert countOccurrences(respSseB, JPEG_B64) == 0 : "Partial image leaked: " + respSseB;
+        assert countOccurrences(respSseB, PNG_B64) == 1 : "Final image count != 1: " + respSseB;
+        assert countOccurrences(respSseB, "\"generate_image\"") == 1 : "Function call duplicated: " + respSseB;
+
+        String cgSseB = runChatGptStream(dupSse, true);
+        assert countOccurrences(cgSseB, "\"Hello\"") == 0 : "ChatGPT streamed text duplicated: " + cgSseB;
+        assert countOccurrences(cgSseB, JPEG_B64) == 0 : "ChatGPT partial image leaked: " + cgSseB;
+        assert countOccurrences(cgSseB, PNG_B64) == 1 : "ChatGPT final image count != 1: " + cgSseB;
+        assert countOccurrences(cgSseB, "\"generate_image\"") == 1 : "ChatGPT function duplicated: " + cgSseB;
+
+        // Case C: function_call_arguments.delta accumulated, NEVER emitted on partial delta, emitted once at completion
+        String argDeltaSse = ""
+                + "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"id\":\"fc_d\",\"type\":\"function_call\",\"call_id\":\"call_d\",\"name\":\"generate_image\",\"arguments\":\"\"}}\n\n"
+                + "data: {\"type\":\"response.function_call_arguments.delta\",\"output_index\":0,\"item_id\":\"fc_d\",\"delta\":\"{\\\"prompt\\\":\\\"star\"}\n\n"
+                + "data: {\"type\":\"response.function_call_arguments.delta\",\"output_index\":0,\"item_id\":\"fc_d\",\"delta\":\"ry sky\\\"}\"}\n\n"
+                + "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}\n\n";
+
+        String respSseC = runResponsesStream(argDeltaSse);
+        assert countOccurrences(respSseC, "\"generate_image\"") == 1 : respSseC;
+        assert respSseC.contains("starry sky") : respSseC;
+
+        String cgSseC = runChatGptStream(argDeltaSse, true);
+        assert countOccurrences(cgSseC, "\"generate_image\"") == 1 : cgSseC;
+        assert cgSseC.contains("starry sky") : cgSseC;
+
+        // Case D: SIWC late quota failure after output_item.done must NOT emit functionCall
+        String lateQuotaFailSse = ""
+                + "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"id\":\"fc_q\",\"type\":\"function_call\",\"call_id\":\"call_q\",\"name\":\"run_command\",\"arguments\":\"{}\"}}\n\n"
+                + "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"subscription_sharing_usage_limit_exceeded\"}}}\n\n";
+        String cgFail = runChatGptStream(lateQuotaFailSse, true);
+        assert cgFail.contains("429") : cgFail;
+        assert !cgFail.contains("run_command") : "Late quota failure leaked tool call: " + cgFail;
+    }
+
+    private static void testBuiltInImageGenerationToolAndChatGptAdditionalTools() throws Exception {
+        JSONObject req = new JSONObject("{"
+                + "\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"Make a logo\"}]}],"
+                + "\"toolConfig\":{\"functionCallingConfig\":{\"mode\":\"ANY\",\"allowedFunctionNames\":[\"save_image\"]}},"
+                + "\"tools\":["
+                + "  {\"type\":\"image_generation\",\"model\":\"gpt-image-1\",\"size\":\"1024x1024\",\"quality\":\"high\",\"output_format\":\"webp\",\"partial_images\":2,\"unsupported_flag\":true},"
+                + "  {\"functionDeclarations\":[{\"name\":\"save_image\",\"description\":\"Save image\",\"parameters\":{\"type\":\"OBJECT\",\"properties\":{\"path\":{\"type\":\"STRING\"}}}}]}"
+                + "]"
+                + "}");
+
+        // Responses API preserves built-in image_generation (allowed fields only, no strict) + function tool
+        JSONObject resp = CustomApiProxyServer.buildOpenAiResponsesRequest(req, "gpt-test", "medium", true);
+        JSONArray respTools = resp.getJSONArray("tools");
+        assert respTools.length() == 2 : respTools;
+        JSONObject imgTool = respTools.getJSONObject(0);
+        assert "image_generation".equals(imgTool.getString("type")) : imgTool;
+        assert "webp".equals(imgTool.getString("output_format")) : imgTool;
+        assert imgTool.getInt("partial_images") == 2 : imgTool;
+        assert !imgTool.has("unsupported_flag") && !imgTool.has("strict") : imgTool;
+        JSONObject fnTool = respTools.getJSONObject(1);
+        assert "function".equals(fnTool.getString("type")) && "save_image".equals(fnTool.getString("name")) : fnTool;
+        assert "save_image".equals(resp.getJSONObject("tool_choice").getString("name")) : resp;
+
+        // ChatGPT OAuth: only client function goes into additional_tools (with strict=false);
+        // unsupported hosted image_generation is excluded from additional_tools and top-level tools.
+        JSONObject cg = CustomApiProxyServer.buildChatGptRequest(req, "gpt-test", "medium");
+        assert !cg.has("tools") : cg;
+        JSONObject addTools = cg.getJSONArray("input").getJSONObject(0);
+        assert "additional_tools".equals(addTools.getString("type")) : addTools;
+        JSONArray cgTools = addTools.getJSONArray("tools");
+        assert cgTools.length() == 1 : cgTools;
+        assert "function".equals(cgTools.getJSONObject(0).getString("type")) : cgTools;
+        assert !cgTools.getJSONObject(0).getBoolean("strict") : cgTools;
+        assert "save_image".equals(cg.getJSONObject("tool_choice").getString("name")) : cg;
+
+        // ChatGPT OAuth with ONLY unsupported image_generation tool -> no additional_tools and no dangling tool_choice
+        JSONObject imgOnlyReq = new JSONObject("{"
+                + "\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"Draw\"}]}],"
+                + "\"toolConfig\":{\"functionCallingConfig\":{\"mode\":\"ANY\"}},"
+                + "\"tools\":[{\"type\":\"image_generation\",\"output_format\":\"png\"}]"
+                + "}");
+        JSONObject cgImgOnly = CustomApiProxyServer.buildChatGptRequest(imgOnlyReq, "gpt-test", "auto");
+        assert !cgImgOnly.has("tools") && !cgImgOnly.has("tool_choice") : cgImgOnly;
+        assert !"additional_tools".equals(cgImgOnly.getJSONArray("input").getJSONObject(0).optString("type")) : cgImgOnly;
+    }
+
+    private static String runResponsesStream(String sse) throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        CustomApiProxyServer.streamOpenAiResponsesToGemini(
+                new ByteArrayInputStream(sse.getBytes(StandardCharsets.UTF_8)), false, out);
+        return out.toString(StandardCharsets.UTF_8);
+    }
+
+    private static String runChatGptStream(String sse, boolean stream) throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        CustomApiProxyServer.readChatGptStream(
+                new ByteArrayInputStream(sse.getBytes(StandardCharsets.UTF_8)), stream, false, out);
+        return out.toString(StandardCharsets.UTF_8);
+    }
+
+    private static int countOccurrences(String haystack, String needle) {
+        String normalized = haystack.replace("\\/", "/");
+        int count = 0;
+        int idx = 0;
+        while ((idx = normalized.indexOf(needle, idx)) >= 0) {
+            count++;
+            idx += needle.length();
+        }
+        return count;
+    }
+}

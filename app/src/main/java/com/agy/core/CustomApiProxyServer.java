@@ -26,11 +26,13 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -993,6 +995,7 @@ public final class CustomApiProxyServer {
                     StringBuilder textBuf = new StringBuilder();
                     JSONArray toolCalls = new JSONArray();
                     List<JSONObject> toolResultMsgs = new ArrayList<>();
+                    List<ToolImageAttachment> toolImageAttachments = new ArrayList<>();
                     for (int p = 0; p < parts.length(); p++) {
                         JSONObject part = parts.optJSONObject(p);
                         if (part == null) continue;
@@ -1028,11 +1031,17 @@ public final class CustomApiProxyServer {
                             String name = fr.optString("name", "tool");
                             String callId = consumeCallId(pendingCallIdsByName, name,
                                     fr.optString("id", "").trim(), "call", i, p);
+                            FunctionResponsePayload payload = extractFunctionResponsePayload(fr);
                             JSONObject tm = new JSONObject();
                             tm.put("role", "tool");
                             tm.put("tool_call_id", callId);
-                            tm.put("content", extractFunctionResponseContent(fr));
+                            tm.put("content", !payload.text.isEmpty()
+                                    ? payload.text
+                                    : "[tool returned image(s); see attached user message]");
                             toolResultMsgs.add(tm);
+                            if (!payload.images.isEmpty()) {
+                                toolImageAttachments.add(new ToolImageAttachment(name, callId, payload.images));
+                            }
                         }
                     }
                     if (textBuf.length() > 0 || toolCalls.length() > 0 || toolResultMsgs.isEmpty()) {
@@ -1051,11 +1060,20 @@ public final class CustomApiProxyServer {
                     for (JSONObject tm : toolResultMsgs) {
                         messages.put(tm);
                     }
+                    if (!toolImageAttachments.isEmpty()) {
+                        JSONArray attachParts = new JSONArray();
+                        appendChatToolImageParts(toolImageAttachments, attachParts);
+                        JSONObject imgMsg = new JSONObject();
+                        imgMsg.put("role", "user");
+                        imgMsg.put("content", attachParts);
+                        messages.put(imgMsg);
+                    }
                 } else {
                     JSONArray contentParts = new JSONArray();
                     boolean hasMedia = false;
                     StringBuilder textBuf = new StringBuilder();
                     List<JSONObject> toolResultMsgs = new ArrayList<>();
+                    List<ToolImageAttachment> toolImageAttachments = new ArrayList<>();
                     for (int p = 0; p < parts.length(); p++) {
                         JSONObject part = parts.optJSONObject(p);
                         if (part == null) continue;
@@ -1072,25 +1090,49 @@ public final class CustomApiProxyServer {
                         JSONObject inline = part.optJSONObject("inlineData");
                         if (inline == null) inline = part.optJSONObject("inline_data");
                         if (inline != null) {
-                            String mime = inline.optString("mimeType", inline.optString("mime_type", "image/png"));
-                            String data = inline.optString("data", "");
-                            if (!data.isEmpty() && mime.startsWith("image/")) {
+                            StringBuilder mediaText = new StringBuilder();
+                            List<InlineImage> mediaImages = new ArrayList<>();
+                            collectInlineMediaPart(inline, mediaText, mediaImages);
+                            for (InlineImage img : mediaImages) {
                                 hasMedia = true;
                                 JSONObject imgUrl = new JSONObject();
-                                imgUrl.put("url", "data:" + mime + ";base64," + data);
+                                imgUrl.put("url", img.toDataUrl());
                                 JSONObject ip = new JSONObject();
                                 ip.put("type", "image_url");
                                 ip.put("image_url", imgUrl);
                                 contentParts.put(ip);
-                            } else {
-                                String decoded = decodeInlineText(inline);
-                                if (!decoded.isEmpty()) {
-                                    textBuf.append(decoded);
-                                    JSONObject tp = new JSONObject();
-                                    tp.put("type", "text");
-                                    tp.put("text", decoded);
-                                    contentParts.put(tp);
-                                }
+                            }
+                            if (mediaText.length() > 0) {
+                                String t = mediaText.toString();
+                                textBuf.append(t);
+                                JSONObject tp = new JSONObject();
+                                tp.put("type", "text");
+                                tp.put("text", t);
+                                contentParts.put(tp);
+                            }
+                        }
+                        JSONObject fileData = part.optJSONObject("fileData");
+                        if (fileData == null) fileData = part.optJSONObject("file_data");
+                        if (fileData != null) {
+                            StringBuilder mediaText = new StringBuilder();
+                            List<InlineImage> mediaImages = new ArrayList<>();
+                            collectFileDataMediaPart(fileData, mediaText, mediaImages);
+                            for (InlineImage img : mediaImages) {
+                                hasMedia = true;
+                                JSONObject imgUrl = new JSONObject();
+                                imgUrl.put("url", img.toDataUrl());
+                                JSONObject ip = new JSONObject();
+                                ip.put("type", "image_url");
+                                ip.put("image_url", imgUrl);
+                                contentParts.put(ip);
+                            }
+                            if (mediaText.length() > 0) {
+                                String t = mediaText.toString();
+                                textBuf.append(t);
+                                JSONObject tp = new JSONObject();
+                                tp.put("type", "text");
+                                tp.put("text", t);
+                                contentParts.put(tp);
                             }
                         }
                         JSONObject fr = part.optJSONObject("functionResponse");
@@ -1099,17 +1141,33 @@ public final class CustomApiProxyServer {
                             String name = fr.optString("name", "tool");
                             String callId = consumeCallId(pendingCallIdsByName, name,
                                     fr.optString("id", "").trim(), "call", i, p);
+                            FunctionResponsePayload payload = extractFunctionResponsePayload(fr);
                             JSONObject tm = new JSONObject();
                             tm.put("role", "tool");
                             tm.put("tool_call_id", callId);
-                            tm.put("content", extractFunctionResponseContent(fr));
+                            tm.put("content", !payload.text.isEmpty()
+                                    ? payload.text
+                                    : "[tool returned image(s); see attached user message]");
                             toolResultMsgs.add(tm);
+                            if (!payload.images.isEmpty()) {
+                                toolImageAttachments.add(new ToolImageAttachment(name, callId, payload.images));
+                            }
                         }
                     }
                     for (JSONObject tm : toolResultMsgs) {
                         messages.put(tm);
                     }
-                    if (hasMedia) {
+                    if (!toolImageAttachments.isEmpty()) {
+                        JSONArray mergedParts = new JSONArray();
+                        appendChatToolImageParts(toolImageAttachments, mergedParts);
+                        for (int cp = 0; cp < contentParts.length(); cp++) {
+                            mergedParts.put(contentParts.get(cp));
+                        }
+                        JSONObject msg = new JSONObject();
+                        msg.put("role", "user");
+                        msg.put("content", mergedParts);
+                        messages.put(msg);
+                    } else if (hasMedia) {
                         JSONObject msg = new JSONObject();
                         msg.put("role", "user");
                         msg.put("content", contentParts);
@@ -1414,15 +1472,32 @@ public final class CustomApiProxyServer {
         req.put("store", false);
         req.remove("temperature");
         req.remove("max_output_tokens");
-        // Declare tools before replaying calls so their original names and call IDs stay valid.
+        // SIWC supports client function/custom tools via additional_tools; hosted built-in tools
+        // such as image_generation are unsupported on the ChatGPT OAuth route and must not be
+        // placed in additional_tools or mutated with strict=false.
         JSONArray tools = (JSONArray) req.remove("tools");
         if (tools != null) {
-            for (int i = 0; i < tools.length(); i++) tools.getJSONObject(i).put("strict", false);
-            JSONArray history = req.getJSONArray("input");
-            JSONArray input = new JSONArray().put(new JSONObject().put("type", "additional_tools")
-                    .put("role", "developer").put("tools", tools));
-            for (int i = 0; i < history.length(); i++) input.put(history.get(i));
-            req.put("input", input);
+            JSONArray clientTools = new JSONArray();
+            for (int i = 0; i < tools.length(); i++) {
+                JSONObject tool = tools.optJSONObject(i);
+                if (tool == null) continue;
+                String toolType = tool.optString("type", "");
+                if ("function".equals(toolType)) {
+                    tool.put("strict", false);
+                    clientTools.put(tool);
+                } else if ("custom".equals(toolType)) {
+                    clientTools.put(tool);
+                }
+            }
+            if (clientTools.length() > 0) {
+                JSONArray history = req.getJSONArray("input");
+                JSONArray input = new JSONArray().put(new JSONObject().put("type", "additional_tools")
+                        .put("role", "developer").put("tools", clientTools));
+                for (int i = 0; i < history.length(); i++) input.put(history.get(i));
+                req.put("input", input);
+            } else {
+                req.remove("tool_choice");
+            }
         }
         return req;
     }
@@ -1462,25 +1537,15 @@ public final class CustomApiProxyServer {
         }
     }
 
-    // SIWC always streams upstream. Hold tool calls until completion, even for SSE clients:
-    // a late quota error must not cause local execution of a failed turn.
+    // SIWC always streams upstream. Hold tool calls and final items until response.completed,
+    // even for SSE clients: a late quota error must not cause local execution of a failed turn.
     static void readChatGptStream(InputStream in, boolean stream, boolean wrap, OutputStream out) throws Exception {
-        BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
-        StringBuilder data = new StringBuilder();
-        Map<Integer, JSONObject> items = new java.util.TreeMap<>();
-        Map<Integer, StringBuilder> text = new java.util.TreeMap<>();
-        String line;
-        while ((line = reader.readLine()) != null) {
-            if (line.startsWith("data:")) {
-                if (data.length() > 0) data.append('\n');
-                data.append(line.substring(5).trim());
-            }
-            if (!line.isEmpty() || data.length() == 0) continue;
-            if ("[DONE]".contentEquals(data)) break;
-            JSONObject event = new JSONObject(data.toString());
-            data.setLength(0);
-            String type = event.optString("type");
-            int index = event.optInt("output_index", 0);
+        ResponsesStreamState state = new ResponsesStreamState();
+        List<JSONObject> events = readResponsesSseEvents(in);
+        for (JSONObject event : events) {
+            String type = event.optString("type", "");
+            int outputIndex = event.has("output_index") ? event.optInt("output_index", -1) : -1;
+            int textIndex = outputIndex >= 0 ? outputIndex : 0;
             JSONObject response = event.optJSONObject("response");
             if ("response.failed".equals(type) || "response.incomplete".equals(type) || "error".equals(type)) {
                 JSONObject error = response != null ? response.optJSONObject("error") : event.optJSONObject("error");
@@ -1502,34 +1567,44 @@ public final class CustomApiProxyServer {
                 boolean thought = type.startsWith("response.reasoning");
                 String delta = event.optString("delta", "");
                 if (!thought && !delta.isEmpty()) {
-                    StringBuilder buffer = text.computeIfAbsent(index, k -> new StringBuilder());
-                    if (!stream) buffer.append(delta);
+                    state.recordTextDelta(textIndex, event.optString("item_id", ""), delta, !stream);
                 }
                 if (stream && !delta.isEmpty()) {
                     JSONObject part = new JSONObject().put("text", delta);
                     if (thought) part.put("thought", true);
                     writeSseEvent(out, wrapResponseIfNeeded(buildGeminiChunk(new JSONArray().put(part), null, null), wrap));
                 }
-            } else if ("response.output_item.done".equals(type)) {
-                items.put(index, event.getJSONObject("item"));
-            } else if ("response.completed".equals(type)) {
-                if (response == null) response = new JSONObject();
-                JSONArray full = response.optJSONArray("output");
-                if (full != null) {
-                    for (int i = 0; i < full.length(); i++) items.put(i, full.getJSONObject(i));
-                }
-                for (Map.Entry<Integer, StringBuilder> entry : text.entrySet()) {
+            } else if ("response.refusal.delta".equals(type)) {
+                String delta = event.optString("delta", "");
+                if (!delta.isEmpty()) {
+                    state.recordRefusalDelta(textIndex, event.optString("item_id", ""), delta, !stream);
                     if (stream) {
-                        JSONObject item = items.get(entry.getKey());
-                        if (item != null && "message".equals(item.optString("type"))) items.remove(entry.getKey());
-                    } else if (!items.containsKey(entry.getKey())) {
-                        JSONObject part = new JSONObject().put("text", entry.getValue().toString());
-                        items.put(entry.getKey(), new JSONObject().put("type", "message")
-                                .put("content", new JSONArray().put(part)));
+                        JSONObject part = new JSONObject().put("text", delta);
+                        writeSseEvent(out, wrapResponseIfNeeded(buildGeminiChunk(new JSONArray().put(part), null, null), wrap));
                     }
                 }
-                response.put("output", new JSONArray(items.values()));
-                JSONObject result = wrapResponseIfNeeded(openAiResponsesToGemini(response), wrap);
+            } else if ("response.image_generation_call.partial_image".equals(type)
+                    || "response.image_generation_call.in_progress".equals(type)
+                    || "response.image_generation_call.generating".equals(type)) {
+                // Ignore non-final image generation progress/partial frames.
+            } else if ("response.output_item.added".equals(type)) {
+                state.recordItemAdded(outputIndex, event.optJSONObject("item"));
+            } else if ("response.function_call_arguments.delta".equals(type)) {
+                state.recordFunctionArgDelta(outputIndex, event.optString("item_id", ""), event.optString("delta", ""));
+            } else if ("response.function_call_arguments.done".equals(type)) {
+                state.recordFunctionArgDone(outputIndex, event.optString("item_id", ""), event.optString("arguments", ""));
+            } else if ("response.output_item.done".equals(type)) {
+                JSONObject item = state.hydrateItem(outputIndex, event.optJSONObject("item"));
+                if (item != null) {
+                    state.recordDoneItem(outputIndex, item);
+                }
+            } else if ("response.completed".equals(type)) {
+                if (response == null) response = new JSONObject();
+                JSONArray finalParts = state.collectFinalParts(response, stream);
+                JSONObject result = wrapResponseIfNeeded(
+                        buildGeminiChunk(finalParts, mapResponsesFinishReason(response),
+                                mapOpenAiUsage(response.optJSONObject("usage"))),
+                        wrap);
                 if (stream) writeSseEvent(out, result);
                 else sendJson(out, 200, result.toString());
                 return;
@@ -1626,23 +1701,54 @@ public final class CustomApiProxyServer {
                     JSONObject inline = part.optJSONObject("inlineData");
                     if (inline == null) inline = part.optJSONObject("inline_data");
                     if (inline != null) {
-                        String mime = inline.optString("mimeType", inline.optString("mime_type", "image/png"));
-                        String data = inline.optString("data", "");
-                        if (!data.isEmpty() && mime.startsWith("image/") && !isAssistant) {
-                            hasMedia = true;
-                            JSONObject ip = new JSONObject();
-                            ip.put("type", "input_image");
-                            ip.put("image_url", "data:" + mime + ";base64," + data);
-                            mediaContent.put(ip);
-                        } else {
-                            String decoded = decodeInlineText(inline);
-                            if (!decoded.isEmpty()) {
-                                textBuf.append(decoded);
-                                JSONObject tp = new JSONObject();
-                                tp.put("type", isAssistant ? "output_text" : "input_text");
-                                tp.put("text", decoded);
-                                mediaContent.put(tp);
+                        StringBuilder mediaText = new StringBuilder();
+                        List<InlineImage> mediaImages = new ArrayList<>();
+                        collectInlineMediaPart(inline, mediaText, mediaImages);
+                        if (!isAssistant) {
+                            for (InlineImage img : mediaImages) {
+                                hasMedia = true;
+                                JSONObject ip = new JSONObject();
+                                ip.put("type", "input_image");
+                                ip.put("image_url", img.toDataUrl());
+                                mediaContent.put(ip);
                             }
+                        } else if (!mediaImages.isEmpty()) {
+                            for (InlineImage img : mediaImages) {
+                                if (mediaText.length() > 0) mediaText.append('\n');
+                                mediaText.append("[assistant inline ").append(img.mimeType).append(" image]");
+                            }
+                        }
+                        if (mediaText.length() > 0) {
+                            String decoded = mediaText.toString();
+                            textBuf.append(decoded);
+                            JSONObject tp = new JSONObject();
+                            tp.put("type", isAssistant ? "output_text" : "input_text");
+                            tp.put("text", decoded);
+                            mediaContent.put(tp);
+                        }
+                    }
+                    JSONObject fileData = part.optJSONObject("fileData");
+                    if (fileData == null) fileData = part.optJSONObject("file_data");
+                    if (fileData != null) {
+                        StringBuilder mediaText = new StringBuilder();
+                        List<InlineImage> mediaImages = new ArrayList<>();
+                        collectFileDataMediaPart(fileData, mediaText, mediaImages);
+                        if (!isAssistant) {
+                            for (InlineImage img : mediaImages) {
+                                hasMedia = true;
+                                JSONObject ip = new JSONObject();
+                                ip.put("type", "input_image");
+                                ip.put("image_url", img.toDataUrl());
+                                mediaContent.put(ip);
+                            }
+                        }
+                        if (mediaText.length() > 0) {
+                            String decoded = mediaText.toString();
+                            textBuf.append(decoded);
+                            JSONObject tp = new JSONObject();
+                            tp.put("type", isAssistant ? "output_text" : "input_text");
+                            tp.put("text", decoded);
+                            mediaContent.put(tp);
                         }
                     }
                     JSONObject fc = part.optJSONObject("functionCall");
@@ -1687,10 +1793,22 @@ public final class CustomApiProxyServer {
                         String name = fr.optString("name", "tool");
                         String callId = consumeCallId(pendingCallIdsByName, name,
                                 fr.optString("id", "").trim(), "call", i, p);
+                        FunctionResponsePayload payload = extractFunctionResponsePayload(fr);
                         JSONObject outItem = new JSONObject();
                         outItem.put("type", "function_call_output");
                         outItem.put("call_id", callId);
-                        outItem.put("output", extractFunctionResponseContent(fr));
+                        if (payload.images.isEmpty()) {
+                            outItem.put("output", payload.text);
+                        } else {
+                            JSONArray outParts = new JSONArray();
+                            if (!payload.text.isEmpty()) {
+                                outParts.put(new JSONObject().put("type", "input_text").put("text", payload.text));
+                            }
+                            for (InlineImage img : payload.images) {
+                                outParts.put(new JSONObject().put("type", "input_image").put("image_url", img.toDataUrl()));
+                            }
+                            outItem.put("output", outParts);
+                        }
                         input.put(outItem);
                     }
                 }
@@ -1711,6 +1829,9 @@ public final class CustomApiProxyServer {
             for (int i = 0; i < tools.length(); i++) {
                 JSONObject tool = tools.optJSONObject(i);
                 if (tool == null) continue;
+                if ("image_generation".equals(tool.optString("type", ""))) {
+                    respTools.put(buildResponsesImageGenerationTool(tool));
+                }
                 JSONArray decls = tool.optJSONArray("functionDeclarations");
                 if (decls == null) decls = tool.optJSONArray("function_declarations");
                 if (decls == null) continue;
@@ -1745,104 +1866,599 @@ public final class CustomApiProxyServer {
         return req;
     }
 
-    private void streamOpenAiResponsesToGemini(InputStream in, boolean wrapV1Internal, OutputStream out) throws Exception {
+    private static JSONObject buildResponsesImageGenerationTool(JSONObject tool) throws Exception {
+        JSONObject out = new JSONObject();
+        out.put("type", "image_generation");
+        String[] stringFields = new String[]{
+                "model", "quality", "size", "output_format", "background",
+                "moderation", "input_fidelity", "action"
+        };
+        for (String field : stringFields) {
+            if (tool.has(field) && !tool.isNull(field)) {
+                String v = tool.optString(field, "").trim();
+                if (!v.isEmpty()) out.put(field, v);
+            }
+        }
+        String[] intFields = new String[]{"output_compression", "partial_images"};
+        for (String field : intFields) {
+            Object raw = tool.opt(field);
+            if (raw instanceof Number) {
+                out.put(field, ((Number) raw).intValue());
+            }
+        }
+        return out;
+    }
+
+    static void streamOpenAiResponsesToGemini(InputStream in, boolean wrapV1Internal, OutputStream out) throws Exception {
         writeHeaders(out, 200, "OK", "text/event-stream; charset=utf-8", -1, true);
-        BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8), 1024);
+        ResponsesStreamState state = new ResponsesStreamState();
         JSONObject usageMeta = null;
         String finishReason = "STOP";
+        JSONObject terminalResp = null;
+        BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8), 1024);
+        StringBuilder data = new StringBuilder();
         String line;
-        while ((line = reader.readLine()) != null) {
-            if (!line.startsWith("data:")) continue;
-            String data = line.substring(5).trim();
-            if (data.isEmpty() || "[DONE]".equals(data)) continue;
-            JSONObject ev;
-            try {
-                ev = new JSONObject(data);
-            } catch (Exception ignored) {
-                continue;
-            }
-            String type = ev.optString("type", "");
-            if ("error".equals(type) || "response.failed".equals(type)) {
-                String errMsg = extractResponsesErrorMessage(ev, data);
-                Log.w(TAG, "OpenAI Responses stream error event (" + type + "): " + errMsg);
-                tryWriteSseError(out, 502, "Upstream Responses stream error: " + errMsg);
-                return;
-            } else if ("response.output_text.delta".equals(type)) {
-                String delta = ev.optString("delta", "");
-                if (!delta.isEmpty()) {
-                    JSONArray parts = new JSONArray();
-                    JSONObject p = new JSONObject();
-                    p.put("text", delta);
-                    parts.put(p);
-                    writeSseEvent(out, wrapResponseIfNeeded(buildGeminiChunk(parts, null, null), wrapV1Internal));
-                }
-            } else if ("response.reasoning_summary_text.delta".equals(type)) {
-                String delta = ev.optString("delta", "");
-                if (!delta.isEmpty()) {
-                    JSONArray parts = new JSONArray();
-                    JSONObject p = new JSONObject();
-                    p.put("text", delta);
-                    p.put("thought", true);
-                    parts.put(p);
-                    writeSseEvent(out, wrapResponseIfNeeded(buildGeminiChunk(parts, null, null), wrapV1Internal));
-                }
-            } else if ("response.output_item.done".equals(type)) {
-                JSONObject item = ev.optJSONObject("item");
-                if (item != null && "function_call".equals(item.optString("type"))) {
-                    JSONArray parts = new JSONArray();
-                    parts.put(makeGeminiFunctionCallPart(
-                            item.optString("name", "tool"),
-                            item.optString("arguments", "{}"),
-                            item.optString("call_id", "")));
-                    writeSseEvent(out, wrapResponseIfNeeded(buildGeminiChunk(parts, null, null), wrapV1Internal));
-                }
-            } else if ("response.completed".equals(type) || "response.incomplete".equals(type)) {
-                JSONObject resp = ev.optJSONObject("response");
-                if (resp != null) {
-                    finishReason = mapResponsesFinishReason(resp);
-                    if (resp.has("usage")) {
-                        usageMeta = mapOpenAiUsage(resp.optJSONObject("usage"));
+        while (true) {
+            line = reader.readLine();
+            boolean eof = (line == null);
+            JSONObject ev = null;
+            if (!eof) {
+                if (line.startsWith("data:")) {
+                    String chunk = line.substring(5).trim();
+                    if (chunk.isEmpty()) continue;
+                    if ("[DONE]".equals(chunk)) {
+                        if (data.length() > 0) {
+                            ev = parseJsonObjectOrNull(data.toString());
+                            data.setLength(0);
+                            if (ev != null) {
+                                StreamStepResult r = handleOpenAiResponsesStreamEvent(ev, state, wrapV1Internal, out);
+                                if (r.aborted) return;
+                                if (r.terminalResponse != null) terminalResp = r.terminalResponse;
+                                if (r.finishReason != null) finishReason = r.finishReason;
+                                if (r.usageMeta != null) usageMeta = r.usageMeta;
+                            }
+                        }
+                        break;
                     }
+                    if (data.length() > 0 && looksCompleteJsonObject(data) && chunk.startsWith("{")) {
+                        ev = parseJsonObjectOrNull(data.toString());
+                        data.setLength(0);
+                        data.append(chunk);
+                    } else {
+                        if (data.length() > 0) data.append('\n');
+                        data.append(chunk);
+                        continue;
+                    }
+                } else if (line.isEmpty()) {
+                    if (data.length() == 0) continue;
+                    ev = parseJsonObjectOrNull(data.toString());
+                    data.setLength(0);
+                } else {
+                    continue;
+                }
+            } else {
+                if (data.length() == 0) break;
+                ev = parseJsonObjectOrNull(data.toString());
+                data.setLength(0);
+            }
+            if (ev != null) {
+                StreamStepResult r = handleOpenAiResponsesStreamEvent(ev, state, wrapV1Internal, out);
+                if (r.aborted) return;
+                if (r.terminalResponse != null) terminalResp = r.terminalResponse;
+                if (r.finishReason != null) finishReason = r.finishReason;
+                if (r.usageMeta != null) usageMeta = r.usageMeta;
+            }
+            if (eof) break;
+        }
+        JSONArray remainingParts = state.collectFinalParts(terminalResp, true);
+        writeSseEvent(out, wrapResponseIfNeeded(buildGeminiChunk(remainingParts, finishReason, usageMeta), wrapV1Internal));
+        out.flush();
+    }
+
+    private static final class StreamStepResult {
+        boolean aborted;
+        JSONObject terminalResponse;
+        String finishReason;
+        JSONObject usageMeta;
+    }
+
+    private static StreamStepResult handleOpenAiResponsesStreamEvent(
+            JSONObject ev, ResponsesStreamState state, boolean wrapV1Internal, OutputStream out) throws Exception {
+        StreamStepResult step = new StreamStepResult();
+        String type = ev.optString("type", "");
+        int outputIndex = ev.has("output_index") ? ev.optInt("output_index", -1) : -1;
+        int textIndex = outputIndex >= 0 ? outputIndex : 0;
+        if ("error".equals(type) || "response.failed".equals(type)) {
+            String errMsg = extractResponsesErrorMessage(ev, ev.toString());
+            Log.w(TAG, "OpenAI Responses stream error event (" + type + "): " + errMsg);
+            tryWriteSseError(out, 502, "Upstream Responses stream error: " + errMsg);
+            step.aborted = true;
+            return step;
+        } else if ("response.output_text.delta".equals(type)) {
+            String delta = ev.optString("delta", "");
+            if (!delta.isEmpty()) {
+                state.recordTextDelta(textIndex, ev.optString("item_id", ""), delta, false);
+                JSONArray parts = new JSONArray();
+                parts.put(new JSONObject().put("text", delta));
+                writeSseEvent(out, wrapResponseIfNeeded(buildGeminiChunk(parts, null, null), wrapV1Internal));
+            }
+        } else if ("response.reasoning_summary_text.delta".equals(type)) {
+            String delta = ev.optString("delta", "");
+            if (!delta.isEmpty()) {
+                JSONArray parts = new JSONArray();
+                JSONObject p = new JSONObject();
+                p.put("text", delta);
+                p.put("thought", true);
+                parts.put(p);
+                writeSseEvent(out, wrapResponseIfNeeded(buildGeminiChunk(parts, null, null), wrapV1Internal));
+            }
+        } else if ("response.refusal.delta".equals(type)) {
+            String delta = ev.optString("delta", "");
+            if (!delta.isEmpty()) {
+                state.recordRefusalDelta(textIndex, ev.optString("item_id", ""), delta, false);
+                JSONArray parts = new JSONArray();
+                parts.put(new JSONObject().put("text", delta));
+                writeSseEvent(out, wrapResponseIfNeeded(buildGeminiChunk(parts, null, null), wrapV1Internal));
+            }
+        } else if ("response.image_generation_call.partial_image".equals(type)
+                || "response.image_generation_call.in_progress".equals(type)
+                || "response.image_generation_call.generating".equals(type)) {
+            // Ignore partial image previews; final image arrives on output_item.done / response.completed.
+        } else if ("response.output_item.added".equals(type)) {
+            state.recordItemAdded(outputIndex, ev.optJSONObject("item"));
+        } else if ("response.function_call_arguments.delta".equals(type)) {
+            state.recordFunctionArgDelta(outputIndex, ev.optString("item_id", ""), ev.optString("delta", ""));
+        } else if ("response.function_call_arguments.done".equals(type)) {
+            state.recordFunctionArgDone(outputIndex, ev.optString("item_id", ""), ev.optString("arguments", ""));
+        } else if ("response.output_item.done".equals(type)) {
+            JSONObject item = state.hydrateItem(outputIndex, ev.optJSONObject("item"));
+            if (item != null && !state.isItemEmitted(item, outputIndex)) {
+                boolean includeText = !state.wasTextStreamed(item, outputIndex);
+                boolean includeRefusal = !state.wasRefusalStreamed(item, outputIndex);
+                JSONArray parts = new JSONArray();
+                appendResponsesItemParts(item, parts, includeText, includeRefusal);
+                state.markItemEmitted(item, outputIndex);
+                if (parts.length() > 0) {
+                    writeSseEvent(out, wrapResponseIfNeeded(buildGeminiChunk(parts, null, null), wrapV1Internal));
+                }
+            }
+        } else if ("response.completed".equals(type) || "response.incomplete".equals(type)) {
+            JSONObject resp = ev.optJSONObject("response");
+            if (resp != null) {
+                step.terminalResponse = resp;
+                step.finishReason = mapResponsesFinishReason(resp);
+                if (resp.has("usage")) {
+                    step.usageMeta = mapOpenAiUsage(resp.optJSONObject("usage"));
                 }
             }
         }
-        writeSseEvent(out, wrapResponseIfNeeded(buildGeminiChunk(new JSONArray(), finishReason, usageMeta), wrapV1Internal));
-        out.flush();
+        return step;
     }
 
     static JSONObject openAiResponsesToGemini(JSONObject resp) throws Exception {
         JSONArray parts = new JSONArray();
-        JSONArray output = resp.optJSONArray("output");
+        JSONArray output = resp != null ? resp.optJSONArray("output") : null;
         if (output != null) {
             for (int i = 0; i < output.length(); i++) {
-                JSONObject item = output.optJSONObject(i);
-                if (item == null) continue;
-                String type = item.optString("type", "");
-                if ("message".equals(type)) {
-                    JSONArray content = item.optJSONArray("content");
-                    if (content != null) {
-                        for (int j = 0; j < content.length(); j++) {
-                            JSONObject c = content.optJSONObject(j);
-                            if (c != null && c.has("text")) {
-                                JSONObject p = new JSONObject();
-                                p.put("text", c.optString("text", ""));
-                                parts.put(p);
-                            }
-                        }
-                    }
-                } else if ("function_call".equals(type)) {
-                    parts.put(makeGeminiFunctionCallPart(
-                            item.optString("name", "tool"),
-                            item.optString("arguments", "{}"),
-                            item.optString("call_id", "")));
-                }
+                appendResponsesItemParts(output.optJSONObject(i), parts, true, true);
             }
-        } else if (resp.has("output_text")) {
+        } else if (resp != null && resp.has("output_text")) {
             JSONObject p = new JSONObject();
             p.put("text", resp.optString("output_text", ""));
             parts.put(p);
         }
-        return buildGeminiChunk(parts, mapResponsesFinishReason(resp), mapOpenAiUsage(resp.optJSONObject("usage")));
+        return buildGeminiChunk(parts, mapResponsesFinishReason(resp),
+                resp != null ? mapOpenAiUsage(resp.optJSONObject("usage")) : null);
+    }
+
+    private static void appendResponsesItemParts(JSONObject item, JSONArray parts,
+                                                 boolean includeMessageText, boolean includeRefusal) throws Exception {
+        if (item == null) return;
+        String type = item.optString("type", "");
+        if ("message".equals(type)) {
+            JSONArray content = item.optJSONArray("content");
+            if (content != null) {
+                for (int j = 0; j < content.length(); j++) {
+                    JSONObject c = content.optJSONObject(j);
+                    if (c == null) continue;
+                    String ctype = c.optString("type", "");
+                    if ("refusal".equals(ctype) || (!c.has("text") && c.has("refusal"))) {
+                        if (includeRefusal) {
+                            String refusal = c.optString("refusal", "");
+                            if (!refusal.isEmpty()) {
+                                parts.put(new JSONObject().put("text", refusal));
+                            }
+                        }
+                    } else if ("output_image".equals(ctype) || "image".equals(ctype) || "image_url".equals(ctype)) {
+                        InlineImage img = extractResponsesOutputImage(c);
+                        if (img != null) {
+                            parts.put(makeGeminiInlineDataPart(img.mimeType, img.base64Data));
+                        }
+                    } else if (c.has("text")) {
+                        if (includeMessageText) {
+                            String t = c.optString("text", "");
+                            if (!t.isEmpty()) {
+                                parts.put(new JSONObject().put("text", t));
+                            }
+                        }
+                    }
+                }
+            }
+        } else if ("image_generation_call".equals(type)) {
+            String status = item.optString("status", "").trim().toLowerCase(Locale.US);
+            if ("in_progress".equals(status) || "generating".equals(status) || "failed".equals(status)) {
+                return;
+            }
+            InlineImage img = extractImageGenerationCallResult(item);
+            if (img != null) {
+                parts.put(makeGeminiInlineDataPart(img.mimeType, img.base64Data));
+            }
+        } else if ("function_call".equals(type)) {
+            parts.put(makeGeminiFunctionCallPart(
+                    item.optString("name", "tool"),
+                    item.optString("arguments", "{}"),
+                    item.optString("call_id", "")));
+        } else if ("refusal".equals(type)) {
+            if (includeRefusal) {
+                String refusal = item.optString("refusal", "");
+                if (!refusal.isEmpty()) {
+                    parts.put(new JSONObject().put("text", refusal));
+                }
+            }
+        }
+        // Hosted server-side tool items (web_search_call, file_search_call, code_interpreter_call,
+        // computer_call, mcp_call, mcp_list_tools, reasoning, etc.) are intentionally not mapped to functionCall.
+    }
+
+    private static InlineImage extractImageGenerationCallResult(JSONObject item) {
+        if (item == null) return null;
+        String rawResult = item.optString("result", "").trim();
+        if (rawResult.isEmpty()) return null;
+        if (rawResult.regionMatches(true, 0, "data:", 0, 5)) {
+            return parseSupportedImageDataUri(rawResult);
+        }
+        String cleaned = cleanBase64(rawResult);
+        if (cleaned == null) return null;
+        String mime = mapImageOutputFormatToMime(item.optString("output_format", item.optString("format", "png")));
+        return new InlineImage(mime, cleaned);
+    }
+
+    private static InlineImage extractResponsesOutputImage(JSONObject block) {
+        if (block == null) return null;
+        Object imgUrlObj = block.opt("image_url");
+        if (imgUrlObj instanceof String) {
+            InlineImage img = parseSupportedImageDataUri((String) imgUrlObj);
+            if (img != null) return img;
+        } else if (imgUrlObj instanceof JSONObject) {
+            InlineImage img = parseSupportedImageDataUri(((JSONObject) imgUrlObj).optString("url", ""));
+            if (img != null) return img;
+        }
+        String raw = block.optString("result", block.optString("b64_json", block.optString("data", ""))).trim();
+        if (raw.isEmpty()) return null;
+        if (raw.regionMatches(true, 0, "data:", 0, 5)) {
+            return parseSupportedImageDataUri(raw);
+        }
+        String cleaned = cleanBase64(raw);
+        if (cleaned == null) return null;
+        String mimeHint = block.optString("mime_type",
+                block.optString("mimeType", block.optString("output_format", "png")));
+        return new InlineImage(mapImageOutputFormatToMime(mimeHint), cleaned);
+    }
+
+    private static String mapImageOutputFormatToMime(String outputFormat) {
+        if (outputFormat == null) return "image/png";
+        String fmt = outputFormat.trim().toLowerCase(Locale.US);
+        if (fmt.isEmpty() || "png".equals(fmt)) return "image/png";
+        if ("jpeg".equals(fmt) || "jpg".equals(fmt)) return "image/jpeg";
+        if ("webp".equals(fmt)) return "image/webp";
+        if ("gif".equals(fmt)) return "image/gif";
+        if (fmt.startsWith("image/")) {
+            return isSupportedImageMime(fmt) ? ("image/jpg".equals(fmt) ? "image/jpeg" : fmt) : "image/png";
+        }
+        return "image/png";
+    }
+
+    private static JSONObject makeGeminiInlineDataPart(String mimeType, String base64Data) throws Exception {
+        JSONObject inline = new JSONObject();
+        inline.put("mimeType", mimeType);
+        inline.put("data", base64Data);
+        JSONObject part = new JSONObject();
+        part.put("inlineData", inline);
+        return part;
+    }
+
+    private static List<JSONObject> readResponsesSseEvents(InputStream in) throws IOException {
+        BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8), 1024);
+        List<JSONObject> events = new ArrayList<>();
+        StringBuilder data = new StringBuilder();
+        String line;
+        while ((line = reader.readLine()) != null) {
+            if (line.startsWith("data:")) {
+                String chunk = line.substring(5).trim();
+                if (chunk.isEmpty()) continue;
+                if ("[DONE]".equals(chunk)) {
+                    if (data.length() > 0) {
+                        JSONObject ev = parseJsonObjectOrNull(data.toString());
+                        if (ev != null) events.add(ev);
+                        data.setLength(0);
+                    }
+                    break;
+                }
+                if (data.length() > 0 && looksCompleteJsonObject(data) && chunk.startsWith("{")) {
+                    JSONObject ev = parseJsonObjectOrNull(data.toString());
+                    if (ev != null) events.add(ev);
+                    data.setLength(0);
+                } else if (data.length() > 0) {
+                    data.append('\n');
+                }
+                data.append(chunk);
+            } else if (line.isEmpty() && data.length() > 0) {
+                JSONObject ev = parseJsonObjectOrNull(data.toString());
+                if (ev != null) events.add(ev);
+                data.setLength(0);
+            }
+        }
+        if (data.length() > 0) {
+            JSONObject ev = parseJsonObjectOrNull(data.toString());
+            if (ev != null) events.add(ev);
+        }
+        return events;
+    }
+
+    private static boolean looksCompleteJsonObject(CharSequence buf) {
+        int start = 0;
+        int end = buf.length() - 1;
+        while (start <= end && Character.isWhitespace(buf.charAt(start))) start++;
+        while (end >= start && Character.isWhitespace(buf.charAt(end))) end--;
+        return start < end && buf.charAt(start) == '{' && buf.charAt(end) == '}';
+    }
+
+    private static JSONObject parseJsonObjectOrNull(String raw) {
+        if (raw == null) return null;
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty() || "[DONE]".equals(trimmed)) return null;
+        try {
+            return new JSONObject(trimmed);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static final class IndexedResponsesItem {
+        final int outputIndex;
+        final JSONObject item;
+        IndexedResponsesItem(int outputIndex, JSONObject item) {
+            this.outputIndex = outputIndex;
+            this.item = item;
+        }
+    }
+
+    private static final class ResponsesStreamState {
+        final List<IndexedResponsesItem> doneItems = new ArrayList<>();
+        final Map<String, JSONObject> pendingFnByKey = new LinkedHashMap<>();
+        final Map<Integer, String> pendingFnKeyByIndex = new HashMap<>();
+        final Map<String, StringBuilder> fnArgDeltas = new HashMap<>();
+        final Map<String, String> fnArgDone = new HashMap<>();
+        final Map<Integer, StringBuilder> textByIndex = new java.util.TreeMap<>();
+        final Set<Integer> streamedTextIndices = new HashSet<>();
+        final Set<String> streamedTextItemIds = new HashSet<>();
+        final Map<Integer, StringBuilder> refusalByIndex = new java.util.TreeMap<>();
+        final Set<Integer> streamedRefusalIndices = new HashSet<>();
+        final Set<String> streamedRefusalItemIds = new HashSet<>();
+        final Set<String> emittedKeys = new HashSet<>();
+
+        void recordTextDelta(int outputIndex, String itemId, String delta, boolean bufferText) {
+            streamedTextIndices.add(outputIndex);
+            if (itemId != null && !itemId.isEmpty()) streamedTextItemIds.add(itemId);
+            if (bufferText) {
+                textByIndex.computeIfAbsent(outputIndex, k -> new StringBuilder()).append(delta);
+            }
+        }
+
+        void recordRefusalDelta(int outputIndex, String itemId, String delta, boolean bufferRefusal) {
+            streamedRefusalIndices.add(outputIndex);
+            if (itemId != null && !itemId.isEmpty()) streamedRefusalItemIds.add(itemId);
+            if (bufferRefusal) {
+                refusalByIndex.computeIfAbsent(outputIndex, k -> new StringBuilder()).append(delta);
+            }
+        }
+
+        private String fnKey(int outputIndex, String itemId) {
+            if (itemId != null && !itemId.isEmpty()) return "id:" + itemId;
+            if (outputIndex >= 0) {
+                String existing = pendingFnKeyByIndex.get(outputIndex);
+                if (existing != null) return existing;
+                return "idx:" + outputIndex;
+            }
+            return "idx:0";
+        }
+
+        void recordItemAdded(int outputIndex, JSONObject item) {
+            if (item == null || !"function_call".equals(item.optString("type", ""))) return;
+            String itemId = item.optString("id", "").trim();
+            String key = fnKey(outputIndex, itemId);
+            pendingFnByKey.put(key, item);
+            if (outputIndex >= 0) pendingFnKeyByIndex.put(outputIndex, key);
+        }
+
+        void recordFunctionArgDelta(int outputIndex, String itemId, String delta) {
+            if (delta == null || delta.isEmpty()) return;
+            String key = fnKey(outputIndex, itemId);
+            fnArgDeltas.computeIfAbsent(key, k -> new StringBuilder()).append(delta);
+            if (outputIndex >= 0 && !pendingFnKeyByIndex.containsKey(outputIndex)) {
+                pendingFnKeyByIndex.put(outputIndex, key);
+            }
+        }
+
+        void recordFunctionArgDone(int outputIndex, String itemId, String arguments) {
+            if (arguments == null) return;
+            String key = fnKey(outputIndex, itemId);
+            fnArgDone.put(key, arguments);
+            if (outputIndex >= 0 && !pendingFnKeyByIndex.containsKey(outputIndex)) {
+                pendingFnKeyByIndex.put(outputIndex, key);
+            }
+        }
+
+        JSONObject hydrateItem(int outputIndex, JSONObject item) throws Exception {
+            if (item == null) return null;
+            if (!"function_call".equals(item.optString("type", ""))) return item;
+            String existingArgs = item.optString("arguments", "");
+            if (!existingArgs.trim().isEmpty()) return item;
+            String itemId = item.optString("id", "").trim();
+            String args = lookupAccumulatedArgs(outputIndex, itemId);
+            if (args == null || args.isEmpty()) return item;
+            JSONObject copy = new JSONObject(item.toString());
+            copy.put("arguments", args);
+            return copy;
+        }
+
+        private String lookupAccumulatedArgs(int outputIndex, String itemId) {
+            String keyById = (itemId != null && !itemId.isEmpty()) ? ("id:" + itemId) : null;
+            if (keyById != null) {
+                if (fnArgDone.containsKey(keyById)) return fnArgDone.get(keyById);
+                StringBuilder sb = fnArgDeltas.get(keyById);
+                if (sb != null && sb.length() > 0) return sb.toString();
+            }
+            if (outputIndex >= 0) {
+                String mapped = pendingFnKeyByIndex.get(outputIndex);
+                if (mapped != null) {
+                    if (fnArgDone.containsKey(mapped)) return fnArgDone.get(mapped);
+                    StringBuilder sb = fnArgDeltas.get(mapped);
+                    if (sb != null && sb.length() > 0) return sb.toString();
+                }
+                String idxKey = "idx:" + outputIndex;
+                if (fnArgDone.containsKey(idxKey)) return fnArgDone.get(idxKey);
+                StringBuilder sb = fnArgDeltas.get(idxKey);
+                if (sb != null && sb.length() > 0) return sb.toString();
+            }
+            return null;
+        }
+
+        void recordDoneItem(int outputIndex, JSONObject item) {
+            if (item == null) return;
+            List<String> keys = dedupKeysFor(item, outputIndex);
+            for (int i = 0; i < doneItems.size(); i++) {
+                IndexedResponsesItem prev = doneItems.get(i);
+                List<String> prevKeys = dedupKeysFor(prev.item, prev.outputIndex);
+                for (String k : keys) {
+                    if (prevKeys.contains(k)) {
+                        doneItems.set(i, new IndexedResponsesItem(outputIndex >= 0 ? outputIndex : prev.outputIndex, item));
+                        return;
+                    }
+                }
+            }
+            doneItems.add(new IndexedResponsesItem(outputIndex, item));
+        }
+
+        private static List<String> dedupKeysFor(JSONObject item, int outputIndex) {
+            List<String> keys = new ArrayList<>();
+            if (item == null) return keys;
+            String type = item.optString("type", "");
+            String id = item.optString("id", "").trim();
+            if (!id.isEmpty()) keys.add("id:" + id);
+            if ("function_call".equals(type)) {
+                String callId = item.optString("call_id", "").trim();
+                if (!callId.isEmpty()) keys.add("call:" + callId);
+            }
+            if (keys.isEmpty() && outputIndex >= 0) {
+                keys.add("idx:" + outputIndex + ":" + type);
+            }
+            return keys;
+        }
+
+        boolean isItemEmitted(JSONObject item, int outputIndex) {
+            for (String k : dedupKeysFor(item, outputIndex)) {
+                if (emittedKeys.contains(k)) return true;
+            }
+            return false;
+        }
+
+        void markItemEmitted(JSONObject item, int outputIndex) {
+            emittedKeys.addAll(dedupKeysFor(item, outputIndex));
+        }
+
+        boolean wasTextStreamed(JSONObject item, int outputIndex) {
+            if (item == null || !"message".equals(item.optString("type", ""))) return false;
+            String id = item.optString("id", "").trim();
+            if (!id.isEmpty() && streamedTextItemIds.contains(id)) return true;
+            if (outputIndex >= 0 && streamedTextIndices.contains(outputIndex)) return true;
+            return outputIndex < 0 && !streamedTextIndices.isEmpty() && streamedTextItemIds.isEmpty();
+        }
+
+        boolean wasRefusalStreamed(JSONObject item, int outputIndex) {
+            if (item == null) return false;
+            String id = item.optString("id", "").trim();
+            if (!id.isEmpty() && streamedRefusalItemIds.contains(id)) return true;
+            if (outputIndex >= 0 && streamedRefusalIndices.contains(outputIndex)) return true;
+            return outputIndex < 0 && !streamedRefusalIndices.isEmpty() && streamedRefusalItemIds.isEmpty();
+        }
+
+        JSONArray collectFinalParts(JSONObject terminalResp, boolean streamedToClient) throws Exception {
+            JSONArray parts = new JSONArray();
+            Set<Integer> coveredMessageIndices = new HashSet<>();
+            JSONArray fullOutput = terminalResp != null ? terminalResp.optJSONArray("output") : null;
+            if (fullOutput != null) {
+                for (int i = 0; i < fullOutput.length(); i++) {
+                    JSONObject rawItem = fullOutput.optJSONObject(i);
+                    JSONObject item = hydrateItem(i, rawItem);
+                    if (item == null) continue;
+                    if ("message".equals(item.optString("type", ""))) {
+                        coveredMessageIndices.add(i);
+                    }
+                    if (isItemEmitted(item, i)) continue;
+                    boolean includeText = !streamedToClient || !wasTextStreamed(item, i);
+                    boolean includeRefusal = !streamedToClient || !wasRefusalStreamed(item, i);
+                    appendResponsesItemParts(item, parts, includeText, includeRefusal);
+                    markItemEmitted(item, i);
+                }
+            }
+            for (IndexedResponsesItem done : doneItems) {
+                JSONObject item = hydrateItem(done.outputIndex, done.item);
+                if (item == null) continue;
+                if ("message".equals(item.optString("type", "")) && done.outputIndex >= 0) {
+                    coveredMessageIndices.add(done.outputIndex);
+                }
+                if (isItemEmitted(item, done.outputIndex)) continue;
+                boolean includeText = !streamedToClient || !wasTextStreamed(item, done.outputIndex);
+                boolean includeRefusal = !streamedToClient || !wasRefusalStreamed(item, done.outputIndex);
+                appendResponsesItemParts(item, parts, includeText, includeRefusal);
+                markItemEmitted(item, done.outputIndex);
+            }
+            for (Map.Entry<String, JSONObject> entry : pendingFnByKey.entrySet()) {
+                int idx = -1;
+                for (Map.Entry<Integer, String> idxEntry : pendingFnKeyByIndex.entrySet()) {
+                    if (entry.getKey().equals(idxEntry.getValue())) {
+                        idx = idxEntry.getKey();
+                        break;
+                    }
+                }
+                JSONObject item = hydrateItem(idx, entry.getValue());
+                if (item == null || isItemEmitted(item, idx)) continue;
+                appendResponsesItemParts(item, parts, false, false);
+                markItemEmitted(item, idx);
+            }
+            if (!streamedToClient) {
+                for (Map.Entry<Integer, StringBuilder> entry : textByIndex.entrySet()) {
+                    if (!coveredMessageIndices.contains(entry.getKey()) && entry.getValue().length() > 0) {
+                        parts.put(new JSONObject().put("text", entry.getValue().toString()));
+                    }
+                }
+                for (Map.Entry<Integer, StringBuilder> entry : refusalByIndex.entrySet()) {
+                    if (!coveredMessageIndices.contains(entry.getKey()) && entry.getValue().length() > 0) {
+                        parts.put(new JSONObject().put("text", entry.getValue().toString()));
+                    }
+                }
+            }
+            if (parts.length() == 0 && !streamedToClient && terminalResp != null
+                    && (fullOutput == null || fullOutput.length() == 0)
+                    && terminalResp.has("output_text")) {
+                String ot = terminalResp.optString("output_text", "");
+                if (!ot.isEmpty()) {
+                    parts.put(new JSONObject().put("text", ot));
+                }
+            }
+            return parts;
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -2105,6 +2721,253 @@ public final class CustomApiProxyServer {
         msg.put("role", role);
         msg.put("content", blocks);
         messages.put(msg);
+    }
+
+    private static final class InlineImage {
+        final String mimeType;
+        final String base64Data;
+        InlineImage(String mimeType, String base64Data) {
+            this.mimeType = mimeType;
+            this.base64Data = base64Data;
+        }
+        String toDataUrl() {
+            return "data:" + mimeType + ";base64," + base64Data;
+        }
+    }
+
+    private static final class ToolImageAttachment {
+        final String toolName;
+        final String callId;
+        final List<InlineImage> images;
+        ToolImageAttachment(String toolName, String callId, List<InlineImage> images) {
+            this.toolName = toolName;
+            this.callId = callId;
+            this.images = images;
+        }
+    }
+
+    private static final class FunctionResponsePayload {
+        final String text;
+        final List<InlineImage> images;
+        FunctionResponsePayload(String text, List<InlineImage> images) {
+            this.text = text;
+            this.images = images;
+        }
+    }
+
+    private static boolean isSupportedImageMime(String mime) {
+        if (mime == null) return false;
+        String m = mime.trim().toLowerCase(Locale.US);
+        int semi = m.indexOf(';');
+        if (semi >= 0) m = m.substring(0, semi).trim();
+        return "image/png".equals(m) || "image/jpeg".equals(m) || "image/jpg".equals(m)
+                || "image/webp".equals(m) || "image/gif".equals(m);
+    }
+
+    private static String cleanBase64(String raw) {
+        if (raw == null) return null;
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) return null;
+        StringBuilder sb = new StringBuilder(trimmed.length());
+        boolean hasDataChar = false;
+        for (int i = 0; i < trimmed.length(); i++) {
+            char c = trimmed.charAt(i);
+            if (c == '\r' || c == '\n') continue;
+            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+                    || c == '+' || c == '/' || c == '-' || c == '_') {
+                hasDataChar = true;
+                sb.append(c);
+            } else if (c == '=') {
+                sb.append(c);
+            } else {
+                return null;
+            }
+        }
+        if (!hasDataChar || sb.length() < 4) return null;
+        return sb.toString();
+    }
+
+    private static InlineImage parseSupportedImageDataUri(String uri) {
+        if (uri == null) return null;
+        String trimmed = uri.trim();
+        if (!trimmed.regionMatches(true, 0, "data:", 0, 5)) return null;
+        int comma = trimmed.indexOf(',');
+        if (comma < 0) return null;
+        String meta = trimmed.substring(5, comma).trim();
+        int b64Idx = meta.toLowerCase(Locale.US).indexOf(";base64");
+        if (b64Idx < 0) return null;
+        String mime = meta.substring(0, b64Idx).trim();
+        if (!isSupportedImageMime(mime)) return null;
+        String cleaned = cleanBase64(trimmed.substring(comma + 1));
+        if (cleaned == null) return null;
+        return new InlineImage(mime, cleaned);
+    }
+
+    private static void appendTextLine(StringBuilder out, String text) {
+        if (text == null || text.isEmpty()) return;
+        if (out.length() > 0) out.append('\n');
+        out.append(text);
+    }
+
+    private static void collectInlineMediaPart(JSONObject inline, StringBuilder textOut, List<InlineImage> images) {
+        if (inline == null) return;
+        String mime = inline.optString("mimeType", inline.optString("mime_type", "")).trim();
+        String rawData = inline.optString("data", "");
+        if (mime.toLowerCase(Locale.US).startsWith("image/")) {
+            if (!isSupportedImageMime(mime)) {
+                appendTextLine(textOut, "[unsupported inline " + mime + " data]");
+                return;
+            }
+            String cleaned = cleanBase64(rawData);
+            if (cleaned == null) {
+                appendTextLine(textOut, "[invalid inline " + mime + " data]");
+                return;
+            }
+            images.add(new InlineImage(mime, cleaned));
+            return;
+        }
+        String decoded = decodeInlineText(inline);
+        if (!decoded.isEmpty()) {
+            appendTextLine(textOut, decoded);
+        } else if (!rawData.trim().isEmpty() && !mime.isEmpty()) {
+            appendTextLine(textOut, "[inline " + mime + " data]");
+        }
+    }
+
+    private static void collectFileDataMediaPart(JSONObject fileData, StringBuilder textOut, List<InlineImage> images) {
+        if (fileData == null) return;
+        String mime = fileData.optString("mimeType", fileData.optString("mime_type", "")).trim();
+        String uri = fileData.optString("fileUri", fileData.optString("file_uri", "")).trim();
+        if (uri.regionMatches(true, 0, "data:", 0, 5)) {
+            InlineImage parsed = parseSupportedImageDataUri(uri);
+            if (parsed != null) {
+                images.add(parsed);
+            } else {
+                String label = !mime.isEmpty() ? mime : "data-uri";
+                appendTextLine(textOut, "[unsupported or invalid inline " + label + " data]");
+            }
+            return;
+        }
+        appendTextLine(textOut, !mime.isEmpty() ? ("[unsupported file_data " + mime + "]") : "[unsupported file_data]");
+    }
+
+    private static void collectFunctionResponsePartsArray(JSONArray frParts, StringBuilder textOut, List<InlineImage> images) {
+        if (frParts == null) return;
+        for (int k = 0; k < frParts.length(); k++) {
+            JSONObject fp = frParts.optJSONObject(k);
+            if (fp == null) continue;
+            String t = fp.optString("text", "");
+            if (!t.isEmpty()) {
+                appendTextLine(textOut, t);
+            }
+            JSONObject inline = fp.optJSONObject("inlineData");
+            if (inline == null) inline = fp.optJSONObject("inline_data");
+            if (inline != null) {
+                collectInlineMediaPart(inline, textOut, images);
+            }
+            JSONObject fileData = fp.optJSONObject("fileData");
+            if (fileData == null) fileData = fp.optJSONObject("file_data");
+            if (fileData != null) {
+                collectFileDataMediaPart(fileData, textOut, images);
+            }
+        }
+    }
+
+    private static void appendChatToolImageParts(List<ToolImageAttachment> attachments, JSONArray targetParts)
+            throws Exception {
+        for (ToolImageAttachment att : attachments) {
+            String label = "Attached image output from tool " + att.toolName
+                    + (att.callId != null && !att.callId.isEmpty() ? " (" + att.callId + ")" : "") + ":";
+            targetParts.put(new JSONObject().put("type", "text").put("text", label));
+            for (InlineImage img : att.images) {
+                JSONObject imgUrl = new JSONObject();
+                imgUrl.put("url", img.toDataUrl());
+                JSONObject ip = new JSONObject();
+                ip.put("type", "image_url");
+                ip.put("image_url", imgUrl);
+                targetParts.put(ip);
+            }
+        }
+    }
+
+    /**
+     * Extracts text/JSON content and supported inline images from a Gemini FunctionResponse,
+     * preserving original base64/MIME without dumping image base64 into prompt text.
+     */
+    private static FunctionResponsePayload extractFunctionResponsePayload(JSONObject fr) {
+        if (fr == null) return new FunctionResponsePayload("{}", new ArrayList<>());
+        List<InlineImage> images = new ArrayList<>();
+        StringBuilder extra = new StringBuilder();
+        String base = "";
+        Object respObj = fr.opt("response");
+        if (respObj instanceof JSONObject) {
+            JSONObject respJson = (JSONObject) respObj;
+            JSONObject nestedInline = respJson.optJSONObject("inlineData");
+            if (nestedInline == null) nestedInline = respJson.optJSONObject("inline_data");
+            JSONObject nestedFile = respJson.optJSONObject("fileData");
+            if (nestedFile == null) nestedFile = respJson.optJSONObject("file_data");
+            JSONArray nestedParts = respJson.optJSONArray("parts");
+            if (nestedInline != null || nestedFile != null || nestedParts != null) {
+                JSONObject stripped = new JSONObject();
+                Iterator<String> keys = respJson.keys();
+                while (keys.hasNext()) {
+                    String k = keys.next();
+                    if ("inlineData".equals(k) || "inline_data".equals(k)
+                            || "fileData".equals(k) || "file_data".equals(k)
+                            || "parts".equals(k)) {
+                        continue;
+                    }
+                    try {
+                        stripped.put(k, respJson.opt(k));
+                    } catch (Exception ignored) {
+                    }
+                }
+                if (stripped.length() > 0) {
+                    base = canonicalJsonString(stripped);
+                }
+                if (nestedInline != null) collectInlineMediaPart(nestedInline, extra, images);
+                if (nestedFile != null) collectFileDataMediaPart(nestedFile, extra, images);
+                if (nestedParts != null) collectFunctionResponsePartsArray(nestedParts, extra, images);
+            } else {
+                String s = canonicalJsonString(respObj);
+                if (!s.isEmpty() && !"{}".equals(s)) {
+                    base = s;
+                }
+            }
+        } else if (respObj != null && respObj != JSONObject.NULL) {
+            String s = canonicalJsonString(respObj);
+            if (!s.isEmpty() && !"{}".equals(s)) {
+                base = s;
+            }
+        }
+
+        collectFunctionResponsePartsArray(fr.optJSONArray("parts"), extra, images);
+        JSONObject directInline = fr.optJSONObject("inlineData");
+        if (directInline == null) directInline = fr.optJSONObject("inline_data");
+        if (directInline != null) {
+            collectInlineMediaPart(directInline, extra, images);
+        }
+        JSONObject directFile = fr.optJSONObject("fileData");
+        if (directFile == null) directFile = fr.optJSONObject("file_data");
+        if (directFile != null) {
+            collectFileDataMediaPart(directFile, extra, images);
+        }
+
+        String text;
+        if (base.isEmpty() && extra.length() == 0) {
+            if (!images.isEmpty()) {
+                text = "";
+            } else {
+                text = respObj != null ? canonicalJsonString(respObj) : "{}";
+            }
+        } else if (base.isEmpty()) {
+            text = extra.toString();
+        } else if (extra.length() == 0) {
+            text = base;
+        } else {
+            text = base + "\n" + extra.toString();
+        }
+        return new FunctionResponsePayload(text, images);
     }
 
     /**

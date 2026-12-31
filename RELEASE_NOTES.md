@@ -1,5 +1,16 @@
 # Release Notes
 
+## v2.43.10-fix6 (versionCode 87)
+
+Added GPT image generation and multimodal tool-calling compatibility across OpenAI Responses, ChatGPT OAuth, and OpenAI Chat Completions proxies for both standard and region-bypass editions.
+
+### What's Changed
+
+- **Multimodal tool output round-trip (`functionResponse` images):** Extracted supported inline images (`image/png`, `image/jpeg`, `image/webp`, `image/gif`, camelCase and snake_case, nested `parts`/`response.inlineData`, and `data:` URI `fileData`) from Gemini `functionResponse` blocks without dumping raw image Base64 into prompt text or leaking local file paths. OpenAI Responses and ChatGPT OAuth now send multimodal `function_call_output.output` arrays (`input_text` + `input_image`), while OpenAI Chat Completions keeps all `role="tool"` messages contiguous after `tool_calls` and appends a follow-up `role="user"` image attachment message only when tool outputs include images.
+- **Responses `image_generation_call` & built-in tool handling:** Converted completed `image_generation_call` items (and supported Base64 `message` image blocks) into Gemini `inlineData` parts with `output_format` MIME mapping instead of dropping them or emitting spurious `functionCall` items, surfaced `refusal` blocks as visible text, and ignored hosted server-side tool items (`web_search_call`, `code_interpreter_call`, `file_search_call`, etc.). Preserved explicit `type:"image_generation"` tool config fields on the OpenAI Responses path while keeping ChatGPT OAuth `additional_tools` restricted to supported client `function`/`custom` tools (applying `strict: false` only to `function` tools).
+- **Responses & ChatGPT SSE deduplication and EOF hardening:** Ignored non-final `image_generation_call.partial_image` preview frames, accumulated `function_call_arguments.delta`/`.done` without executing partial JSON, deduplicated `response.output_item.done` against `response.completed.output` by stable item ID / `call_id` (preventing duplicate tool calls, images, or streamed text), handled CRLF/keepalive/trailing-event-without-blank-line EOF boundaries, and preserved SIWC late-error protection before `response.completed`.
+- **Offline regression suite:** Added standalone Java tests (`tools/tests/GptToolImageCompatTest.java` and `tools/tests/run-gpt-tools-tests.sh`) covering tool schemas, parallel `call_id` matching, multimodal `functionResponse`, `image_generation_call`, SSE deduplication/EOF, and ChatGPT `additional_tools`.
+
 ## v2.43.10-fix5 (versionCode 86)
 
 Fixed persistent `3p_login_workspace_scope_denied` loops caused by reusing unverified ChatGPT OAuth client registrations across sign-in attempts for both standard and region-bypass editions.
