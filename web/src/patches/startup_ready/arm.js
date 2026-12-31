@@ -16,7 +16,7 @@ function renderEmptyRootRecoveryBanner() {
     var btn = global.document.createElement('button');
     btn.type = 'button';
     btn.textContent = 'Reload Interface';
-    btn.style.cssText = 'margin-top:6px;padding:9px 16px;border-radius:8px;border:none;background:#3b82f6;color:#fff;font-size:13px;font-weight:500;cursor:pointer;';
+    btn.className = 'h-8 px-2.5 rounded-lg gap-1.5 bg-primary text-primary-foreground hover:opacity-90 shadow-sm border-none cursor-pointer'; btn.style.cssText = 'margin-top:12px;';
     btn.onclick = function () {
       try { global.location.reload(); } catch (e) {}
     };

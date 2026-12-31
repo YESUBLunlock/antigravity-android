@@ -55,17 +55,17 @@ function stylePowerSwitch(btn, checked) {
   var on = !!checked;
   setAttrIfChanged(btn, 'aria-checked', on ? 'true' : 'false');
   setCssIfChanged(btn, [
-    'width:38px',
-    'height:22px',
+    'width:44px',
+    'height:24px',
     'border-radius:9999px',
-    'padding:2px',
+    'padding:0',
     'display:inline-flex',
     'align-items:center',
     'direction:ltr',
     'cursor:pointer',
     'flex-shrink:0',
-    'transition:background-color 150ms ease,border-color 150ms ease',
-    on ? 'background:#3b82f6;border:1px solid #3b82f6' : 'background:rgba(128,128,128,0.28);border:1px solid rgba(128,128,128,0.35)'
+    'transition:background-color 200ms ease',
+    on ? 'background:var(--primary);border:1px solid var(--primary)' : 'background:var(--secondary);border:1px solid var(--secondary)'
   ].join(';'));
   var thumb = btn.firstChild;
   if (thumb && thumb.nodeType === 1) {
@@ -77,7 +77,7 @@ function stylePowerSwitch(btn, checked) {
       'background:#ffffff',
       'box-shadow:0 1px 2px rgba(0,0,0,0.35)',
       'transition:transform 150ms ease',
-      on ? 'transform:translateX(16px)' : 'transform:translateX(0)'
+      on ? 'transform:translateX(24px)' : 'transform:translateX(4px)'
     ].join(';'));
   }
 }
@@ -182,7 +182,7 @@ function renderSettingsPowerSection() {
     var sel = document.createElement('select');
     sel.id = 'agy-power-idle-select';
     sel.setAttribute('data-testid', 'agy-power-idle-select');
-    sel.className = 'px-3 py-1.5 rounded-lg text-xs font-medium bg-secondary text-secondary-foreground border border-border cursor-pointer outline-none';
+    sel.className = 'h-8 px-2.5 rounded-lg text-base gap-1.5 bg-secondary text-secondary-foreground border border-border cursor-pointer outline-none';
     sel.style.cssText = 'min-width:130px;';
 
     var idleOpts = [
@@ -257,7 +257,7 @@ function renderSettingsPowerSection() {
     stopBtn.id = 'agy-power-stop-btn';
     stopBtn.type = 'button';
     stopBtn.setAttribute('data-testid', 'agy-power-stop-btn');
-    stopBtn.className = 'px-3 py-1.5 rounded-full text-xs font-medium bg-secondary text-secondary-foreground hover:opacity-90 border border-border cursor-pointer';
+    stopBtn.className = 'h-8 px-2.5 rounded-lg text-base gap-1.5 bg-secondary text-secondary-foreground hover:text-foreground border-none cursor-pointer';
     stopBtn.textContent = 'Stop & Exit';
     stopBtn.addEventListener('click', function() {
       try {

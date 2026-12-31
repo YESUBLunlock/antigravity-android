@@ -5,8 +5,9 @@ Android upstream v2.43.10 integrated with the standard edition.
 ### What's Changed
 
 - **Android upstream 2.43.10:** New core, Host Mode, official remote support, voice AEC, 31-locale UI, terminal controls, media gestures, multi-profile ports, and Android 10/11 compatibility fixes.
+- **Native alignment:** Custom model rows and Android settings controls now use the current native menu, switch, and primary-button resources.
 - **Custom models preserved:** Chat and Orchestrator keep an independent Custom API section; official models remain unchanged when selected.
-- **Three interface styles preserved:** Original, Upstream, and This repo remain selectable independently of light/dark mode.
+- **Two interface styles preserved:** Original and Upstream remain selectable independently of light/dark mode.
 
 # Release Notes
 

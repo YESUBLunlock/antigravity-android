@@ -3,42 +3,11 @@
 (function () {
   'use strict';
   var root = document.documentElement;
-  var modes = ['official', 'upstream', 'repo'];
+  var modes = ['official', 'upstream'];
   var selected = getUiStyle();
   var saved = Object.create(null);
   var applying = false;
   var timer;
-  // Dark, light
-  var palette = {
-    '--background': ['#12191f', '#f5f8fa'],
-    '--shell': ['#10161b', '#eef3f6'],
-    '--content': ['var(--background)', 'var(--background)'],
-    '--foreground': ['#e1ebee', '#1b3038'],
-    '--primary': ['#68d5bf', '#096f65'],
-    '--primary-foreground': ['#092b29', '#ffffff'],
-    '--cta': ['var(--primary)', 'var(--primary)'],
-    '--cta-foreground': ['var(--primary-foreground)', 'var(--primary-foreground)'],
-    '--secondary': ['#1f2a33', '#e7eff3'],
-    '--secondary-foreground': ['#b9ccd3', '#46606d'],
-    '--muted': ['#182229', '#edf3f6'],
-    '--muted-foreground': ['#8ca1aa', '#617a85'],
-    '--placeholder': ['#90a7af', '#607782'],
-    '--sidebar': ['#141d24', '#edf3f6'],
-    '--sidebar-secondary': ['#1b2630', '#e2ebf0'],
-    '--sidebar-muted': ['#162028', '#eaf1f4'],
-    '--card': ['#1a252e', '#ffffff'],
-    '--card-border': ['#2a3944', '#d6e2e8'],
-    '--border': ['#27353f', '#d8e3e9'],
-    '--glass': ['var(--card)', 'var(--card)'],
-    '--glass-border': ['var(--border)', 'var(--border)'],
-    '--link': ['#6fc4b8', '#0f7166'],
-    '--success': ['#53b982', '#2e8b57'],
-    '--warning': ['#d9a24f', '#9a6a12'],
-    '--error': ['#e36a6a', '#c84040'],
-    '--code-foreground': ['#d6bd84', '#96506e'],
-    '--body-background': ['var(--background)', 'var(--background)'],
-    '--onyx-selected': ['var(--sidebar-secondary)', 'var(--sidebar-secondary)']
-  };
 
   function normalizeUiStyle(value) {
     return modes.indexOf(value) >= 0 ? value : 'official';
@@ -60,28 +29,16 @@
     try {
       if (root.dataset.agyUiStyle !== selected) root.dataset.agyUiStyle = selected;
       var css = root.style;
-      var body = document.body.classList;
-      var light = body.contains('theme-light') || (!body.contains('theme-dark') && root.classList.contains('light'));
-      var repo = selected === 'repo';
-      Object.keys(repo ? palette : saved).forEach(function (name) {
+      Object.keys(saved).forEach(function (name) {
         var value = css.getPropertyValue(name);
         var priority = css.getPropertyPriority(name);
         var prev = saved[name];
         var ours = prev && value === prev.applied && priority === 'important';
-        if (repo) {
-          if (!ours) prev = saved[name] = { value: value, priority: priority };
-          var color = palette[name][light ? 1 : 0];
-          if (!ours || value !== color) {
-            css.setProperty(name, color, 'important');
-            prev.applied = css.getPropertyValue(name);
-          }
-        } else {
-          if (ours) {
-            if (prev.value) css.setProperty(name, prev.value, prev.priority);
-            else css.removeProperty(name);
-          }
-          delete saved[name];
+        if (prev && value === prev.applied && priority === 'important') {
+          if (prev.value) css.setProperty(name, prev.value, prev.priority);
+          else css.removeProperty(name);
         }
+        delete saved[name];
       });
     } finally { applying = false; }
   }
@@ -105,23 +62,15 @@
     if (document.getElementById('agy-ui-style-css')) return;
     var sheet = document.createElement('style');
     sheet.id = 'agy-ui-style-css';
-    var row = 'html:is([data-agy-ui-style="official"],[data-agy-ui-style="upstream"],[data-agy-ui-style="repo"]) #agy-ui-style-row';
-    var repo = 'html[data-agy-ui-style="repo"]';
+    var row = 'html:is([data-agy-ui-style="official"],[data-agy-ui-style="upstream"]) #agy-ui-style-row';
     sheet.textContent = `
-      ${row} { display:flex; flex-wrap:wrap; align-items:center; gap:12px; padding:10px 12px; color:var(--foreground); }
+      ${row} { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; padding:10px 12px; color:var(--foreground); }
       ${row} > div:first-child { flex:1 1 14rem; }
       ${row} small { display:block; margin-top:3px; color:var(--secondary-foreground); line-height:1.5; }
-      ${row} [role="group"] { display:flex; flex:1 1 15rem; gap:3px; padding:3px; background:var(--muted); border:1px solid var(--border); border-radius:12px; }
-      ${row} button { flex:1; min-height:38px; padding:4px; border-radius:9px; color:var(--secondary-foreground); cursor:pointer; }
+      ${row} [role="group"] { display:flex; flex:0 1 19rem; gap:3px; padding:3px; background:var(--muted); border:1px solid var(--border); border-radius:12px; }
+      ${row} button { flex:1; min-height:32px; padding:4px 10px; border-radius:9px; color:var(--secondary-foreground); cursor:pointer; }
       ${row} button[aria-pressed="true"] { background:var(--primary); color:var(--primary-foreground); }
       ${row} button:focus-visible { outline:2px solid var(--link); outline-offset:2px; }
-      ${repo} [data-testid="conversation-list-sidebar"] { background-color:var(--sidebar); }
-      ${repo} [data-testid="conversation-view"] { background-color:var(--background); }
-      ${repo} .agy-lexical-composer { background-color:var(--card); border-radius:12px; box-shadow:inset 0 0 0 1px var(--card-border); }
-      ${repo} [id^="agy-settings-"][id$="-section"] { background-color:var(--card); border-radius:12px; border:1px solid var(--card-border); }
-      ${repo} [data-testid="model-selector-panel"], ${repo} #agy-mobile-update-pill {
-        background-color:var(--card); border:1px solid var(--card-border); border-radius:14px; box-shadow:0 6px 18px rgba(0,0,0,.14) !important;
-      }
     `;
     document.head.appendChild(sheet);
   }
@@ -137,10 +86,10 @@
     if (!row || row.lang !== lang) {
       if (row) row.remove();
       var copy = /^zh[-_](tw|hk|mo|hant)/.test(lang)
-        ? ['介面風格', '上游調整觸控範圍，本倉庫使用藍綠配色。深淺模式另行設定。', '原版', '上游', '本倉庫']
+        ? ['介面風格', '上游調整觸控範圍。深淺模式另行設定。', '原版', '上游']
         : /^zh/.test(lang)
-          ? ['界面风格', '上游调整触控范围，本仓库使用蓝绿配色。深浅模式单独设置。', '原版', '上游', '本仓库']
-          : ['Interface style', 'Upstream adjusts touch targets. This repo uses a teal palette. Light and dark modes are separate.', 'Original', 'Upstream', 'This repo'];
+          ? ['界面风格', '上游调整触控范围。深浅模式单独设置。', '原版', '上游']
+          : ['Interface style', 'Upstream adjusts touch targets. Light and dark modes are separate.', 'Original', 'Upstream'];
       row = document.createElement('div');
       row.id = 'agy-ui-style-row';
       row.lang = lang;

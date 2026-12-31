@@ -75,7 +75,7 @@ function createToggleRow() {
   btn.style.cssText =
     'position:relative;flex-shrink:0;width:40px;height:22px;border-radius:999px;' +
     'border:none;cursor:pointer;padding:2px;transition:background-color 150ms ease;' +
-    'background-color:' + (enabled ? 'var(--primary, #3b82f6)' : 'rgba(128,128,128,0.35)') + ';';
+    'background-color:' + (enabled ? 'var(--primary)' : 'rgba(128,128,128,0.35)') + ';';
 
   var knob = doc.createElement('span');
   knob.style.cssText =
@@ -87,7 +87,7 @@ function createToggleRow() {
   btn.addEventListener('click', function () {
     enabled = !enabled;
     btn.setAttribute('aria-checked', String(enabled));
-    btn.style.backgroundColor = enabled ? 'var(--primary, #3b82f6)' : 'rgba(128,128,128,0.35)';
+    btn.style.backgroundColor = enabled ? 'var(--primary)' : 'rgba(128,128,128,0.35)';
     knob.style.transform = 'translateX(' + (enabled ? '18px' : '0px') + ')';
     setDesktop(enabled);
   });

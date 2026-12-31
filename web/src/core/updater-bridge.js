@@ -187,17 +187,7 @@ function renderMobileUpdatePill() {
     var installBtn = document.createElement('button');
     installBtn.type = 'button';
     installBtn.setAttribute('data-testid', 'agy-mobile-update-install');
-    installBtn.style.cssText = [
-      'background:var(--primary)',
-      'color:var(--primary-foreground,#ffffff)',
-      'border:none',
-      'border-radius:9999px',
-      'padding:6px 12px',
-      'font-size:12px',
-      'font-weight:600',
-      'line-height:1.2',
-      'cursor:pointer'
-    ].join(';');
+    installBtn.className = 'px-3 py-1.5 rounded-lg border-none text-xs font-medium bg-primary text-primary-foreground hover:opacity-90 shadow-sm cursor-pointer';
     installBtn.textContent = 'Update';
     installBtn.addEventListener('click', function() {
       window.electronUpdater.applyUpdate();
@@ -332,28 +322,28 @@ function renderSettingsUpdatesSection() {
     setTextIfChanged(desc, 'Update v' + targetVer + ' is downloaded and ready to install.');
     if (btn.disabled !== false) btn.disabled = false;
     setTextIfChanged(btn, 'Restart to Update');
-    setClassIfChanged(btn, 'px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer border-none');
-    setCssIfChanged(btn, 'background:var(--primary);color:var(--primary-foreground,#ffffff);border:none;border-radius:9999px;padding:6px 13px;font-size:12px;font-weight:600;cursor:pointer;');
+    setClassIfChanged(btn, 'h-8 px-2.5 rounded-lg text-base gap-1.5 bg-primary text-primary-foreground hover:opacity-90 shadow-sm border-none cursor-pointer');
+    setCssIfChanged(btn, '');
   } else if (st.type === 'downloading' || st.type === 'available for download') {
     setTextIfChanged(badge, 'v' + installedVer);
     setTextIfChanged(desc, 'Downloading update' + (targetVer ? ' v' + targetVer : '') + ' in background\u2026');
     if (btn.disabled !== true) btn.disabled = true;
     setTextIfChanged(btn, 'Downloading\u2026');
-    setClassIfChanged(btn, 'px-3 py-1.5 rounded-full text-xs font-medium bg-secondary text-muted-foreground border border-border opacity-70');
+    setClassIfChanged(btn, 'h-8 px-2.5 rounded-lg text-base gap-1.5 bg-secondary text-muted-foreground border border-border opacity-70');
     setCssIfChanged(btn, '');
   } else if (st.type === 'checking for updates') {
     setTextIfChanged(badge, 'v' + installedVer);
     setTextIfChanged(desc, 'Checking GitHub Releases for updates\u2026');
     if (btn.disabled !== true) btn.disabled = true;
     setTextIfChanged(btn, 'Checking\u2026');
-    setClassIfChanged(btn, 'px-3 py-1.5 rounded-full text-xs font-medium bg-secondary text-muted-foreground border border-border opacity-70');
+    setClassIfChanged(btn, 'h-8 px-2.5 rounded-lg text-base gap-1.5 bg-secondary text-muted-foreground border border-border opacity-70');
     setCssIfChanged(btn, '');
   } else {
     setTextIfChanged(badge, 'v' + installedVer);
     setTextIfChanged(desc, 'Automatic GitHub Releases OTA updates enabled.');
     if (btn.disabled !== false) btn.disabled = false;
     setTextIfChanged(btn, 'Check for Updates');
-    setClassIfChanged(btn, 'px-3 py-1.5 rounded-full text-xs font-medium bg-secondary text-secondary-foreground hover:opacity-90 border border-border cursor-pointer');
+    setClassIfChanged(btn, 'h-8 px-2.5 rounded-lg text-base gap-1.5 bg-secondary text-secondary-foreground hover:text-foreground border-none cursor-pointer');
     setCssIfChanged(btn, '');
   }
 }

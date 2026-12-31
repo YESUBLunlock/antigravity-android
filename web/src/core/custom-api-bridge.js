@@ -87,12 +87,12 @@ function readNativeCustomApiModels() {
 function styleCustomApiSwitch(btn, on) {
   if (!btn) return;
   btn.setAttribute('aria-checked', on ? 'true' : 'false');
-  btn.style.cssText = 'position:relative;display:inline-flex;align-items:center;width:40px;height:22px;border-radius:9999px;border:none;padding:2px;cursor:pointer;flex-shrink:0;transition:background-color 150ms ease;background-color:'
-    + (on ? 'var(--primary)' : 'rgba(148,163,184,0.35)') + ';';
+  btn.style.cssText = 'position:relative;display:inline-flex;align-items:center;width:44px;height:24px;border-radius:9999px;border:none;padding:0;cursor:pointer;flex-shrink:0;transition:background-color 200ms ease;background-color:'
+    + (on ? 'var(--primary)' : 'var(--secondary)') + ';';
   var thumb = btn.firstChild;
   if (thumb && thumb.style) {
-    thumb.style.cssText = 'display:block;width:18px;height:18px;border-radius:9999px;background:#ffffff;box-shadow:0 1px 2px rgba(0,0,0,0.28);transition:transform 150ms ease;transform:translateX('
-      + (on ? '18px' : '0px') + ');';
+    thumb.style.cssText = 'display:block;width:16px;height:16px;border-radius:9999px;background:#ffffff;box-shadow:0 1px 2px rgba(0,0,0,0.28);transition:transform 200ms ease;transform:translateX('
+      + (on ? '24px' : '4px') + ');';
   }
 }
 
@@ -394,7 +394,7 @@ function renderSettingsCustomApiSection() {
     protoTitle.id = 'agy-custom-api-proto-title';
     var protoSel = document.createElement('select');
     protoSel.id = 'agy-custom-api-protocol';
-    protoSel.className = 'bg-secondary text-secondary-foreground border border-border cursor-pointer';
+    protoSel.className = 'bg-secondary text-secondary-foreground border-none cursor-pointer';
     protoSel.style.cssText = fieldStyle;
     var opts = [
       { v: 'auto', t: 'Auto-Detect / 自动识别' },
@@ -461,7 +461,7 @@ function renderSettingsCustomApiSection() {
     var keyVisBtn = document.createElement('button');
     keyVisBtn.id = 'agy-custom-api-key-vis-btn';
     keyVisBtn.type = 'button';
-    keyVisBtn.className = 'px-2.5 py-0.5 rounded-full text-xs bg-secondary text-secondary-foreground border border-border cursor-pointer shrink-0';
+    keyVisBtn.className = 'px-2.5 py-1 rounded-md text-xs bg-secondary text-secondary-foreground border-none cursor-pointer shrink-0';
     keyTop.appendChild(keyLbl);
     keyTop.appendChild(keyVisBtn);
 
@@ -503,7 +503,7 @@ function renderSettingsCustomApiSection() {
     var fetchBtn = document.createElement('button');
     fetchBtn.id = 'agy-custom-api-fetch-btn';
     fetchBtn.type = 'button';
-    fetchBtn.className = 'px-2.5 py-0.5 rounded-full text-xs font-medium bg-secondary text-secondary-foreground border border-border cursor-pointer shrink-0';
+    fetchBtn.className = 'px-2.5 py-1 rounded-md text-xs font-medium bg-secondary text-secondary-foreground border-none cursor-pointer shrink-0';
     fetchBtn.addEventListener('click', function(ev) {
       ev.preventDefault();
       ev.stopPropagation();
@@ -514,7 +514,7 @@ function renderSettingsCustomApiSection() {
 
     var modelSel = document.createElement('select');
     modelSel.id = 'agy-custom-api-model-select';
-    modelSel.className = 'bg-secondary text-secondary-foreground border border-border cursor-pointer';
+    modelSel.className = 'bg-secondary text-secondary-foreground border-none cursor-pointer';
     modelSel.style.cssText = fieldStyle;
     modelSel.addEventListener('change', function() {
       var mInp = document.getElementById('agy-custom-api-model');
@@ -552,7 +552,7 @@ function renderSettingsCustomApiSection() {
     thinkLbl.htmlFor = 'agy-custom-api-thinking';
     var thinkSel = document.createElement('select');
     thinkSel.id = 'agy-custom-api-thinking';
-    thinkSel.className = 'bg-secondary text-secondary-foreground border border-border cursor-pointer';
+    thinkSel.className = 'bg-secondary text-secondary-foreground border-none cursor-pointer';
     thinkSel.style.cssText = fieldStyle;
     var thinkOpts = [
       { v: 'auto', t: customApiT('Auto (Follow Native Level)', '跟随原生思考强度（推荐）', '跟隨原生思考強度（推薦）') },
@@ -636,19 +636,19 @@ function renderSettingsCustomApiSection() {
     var saveRestartBtn = document.createElement('button');
     saveRestartBtn.id = 'agy-custom-api-save-restart-btn';
     saveRestartBtn.type = 'button';
-    saveRestartBtn.style.cssText = 'background:var(--primary);color:var(--primary-foreground,#ffffff);border:none;border-radius:9999px;padding:6px 14px;font-size:12px;font-weight:600;cursor:pointer;';
+    saveRestartBtn.className = 'px-3 py-1.5 rounded-lg border-none text-xs font-medium bg-primary text-primary-foreground hover:opacity-90 shadow-sm cursor-pointer';
     saveRestartBtn.addEventListener('click', function() { saveCustomApiForm(true); });
 
     var saveBtn = document.createElement('button');
     saveBtn.id = 'agy-custom-api-save-btn';
     saveBtn.type = 'button';
-    saveBtn.className = 'px-3 py-1.5 rounded-full text-xs font-medium bg-secondary text-secondary-foreground border border-border cursor-pointer';
+    saveBtn.className = 'h-8 px-2.5 rounded-lg text-base gap-1.5 bg-secondary text-secondary-foreground border-none cursor-pointer';
     saveBtn.addEventListener('click', function() { saveCustomApiForm(false); });
 
     var resetBtn = document.createElement('button');
     resetBtn.id = 'agy-custom-api-reset-btn';
     resetBtn.type = 'button';
-    resetBtn.className = 'px-3 py-1.5 rounded-full text-xs font-medium bg-secondary text-secondary-foreground border border-border cursor-pointer';
+    resetBtn.className = 'h-8 px-2.5 rounded-lg text-base gap-1.5 bg-secondary text-secondary-foreground border-none cursor-pointer';
     resetBtn.addEventListener('click', function() {
       try {
         if (window.Android && typeof window.Android.resetCustomApiSettings === 'function') {

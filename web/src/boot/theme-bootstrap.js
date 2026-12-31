@@ -9,7 +9,7 @@
     try { style = window.localStorage.getItem('agy_ui_style'); } catch (e) {}
   }
   document.documentElement.dataset.agyUiStyle =
-    style === 'repo' || style === 'upstream' ? style : 'official';
+    style === 'upstream' ? style : 'official';
 
   var theme = 'system';
   try {

@@ -58,7 +58,7 @@ function createScopeCheckbox(id, labelSpanId, labelText, initialChecked, onChang
   inp.type = 'checkbox';
   inp.id = id;
   inp.checked = !!initialChecked;
-  inp.style.cssText = 'width:15px;height:15px;accent-color:#3b82f6;cursor:pointer;margin:0;';
+  inp.style.cssText = 'width:15px;height:15px;accent-color:var(--primary);cursor:pointer;margin:0;';
   inp.addEventListener('change', onChange);
 
   var span = document.createElement('span');
@@ -163,7 +163,7 @@ function renderSettingsBackupSection() {
     progWrap.style.cssText = 'display:none;width:100%;height:4px;border-radius:9999px;background:rgba(128,128,128,0.2);overflow:hidden;margin-top:4px;';
     var progBar = document.createElement('div');
     progBar.id = 'agy-settings-backup-prog-bar';
-    progBar.style.cssText = 'width:0%;height:100%;background:#3b82f6;border-radius:9999px;';
+    progBar.style.cssText = 'width:0%;height:100%;background:var(--primary);border-radius:9999px;';
     progWrap.appendChild(progBar);
 
     left.appendChild(titleLine);
@@ -342,14 +342,14 @@ function renderSettingsBackupSection() {
     if (isBusy) {
       var pct = Math.max(2, Math.min(100, Number(st.percent) || 5));
       setCssIfChanged(pWrap, 'display:block;width:100%;height:4px;border-radius:9999px;background:rgba(128,128,128,0.2);overflow:hidden;margin-top:4px;');
-      setCssIfChanged(pBar, 'width:' + pct + '%;height:100%;background:#3b82f6;border-radius:9999px;');
+      setCssIfChanged(pBar, 'width:' + pct + '%;height:100%;background:var(--primary);border-radius:9999px;');
     } else {
       setCssIfChanged(pWrap, 'display:none;');
     }
   }
 
-  var btnActiveCls = 'px-3 py-1.5 rounded-full text-xs font-medium bg-secondary text-secondary-foreground hover:opacity-90 border border-border cursor-pointer';
-  var btnDisabledCls = 'px-3 py-1.5 rounded-full text-xs font-medium bg-secondary text-muted-foreground border border-border opacity-50 cursor-not-allowed';
+  var btnActiveCls = 'h-8 px-2.5 rounded-lg text-base gap-1.5 bg-secondary text-secondary-foreground hover:text-foreground border-none cursor-pointer';
+  var btnDisabledCls = 'h-8 px-2.5 rounded-lg text-base gap-1.5 bg-secondary text-muted-foreground border-none opacity-50 cursor-not-allowed';
 
   var exportDisabled = isBusy || noneSelected;
   if (expEl.disabled !== exportDisabled) expEl.disabled = exportDisabled;

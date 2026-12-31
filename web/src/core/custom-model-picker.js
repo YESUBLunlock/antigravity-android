@@ -52,14 +52,18 @@ const agyPicker = (() => {
     const data = useCatalog();
     const ids = planner ? data.planners : data.models;
     if (!base || base.disabled || !ids.length) return null;
-    return I.createElement('div', { 'data-testid': planner ? 'agy-planner-models' : 'agy-chat-models',
-      style: { maxHeight: '42dvh', overflowY: 'auto', maxWidth: '75vw' } },
-      I.createElement(WM, null),
-      I.createElement('div', { className: 'px-2 py-1 text-xs font-medium text-muted-foreground' }, 'Custom API'),
-      ids.map(modelId => I.createElement(SM, { key: modelId, 'data-testid': planner ? 'orchestrator-picker-row' : 'model-selector-custom-item',
-        'data-model-label': label(modelId, planner), selected: selected?.agyModel === modelId && selected.agyPlanner === planner,
-        onClick: () => pick(option(modelId, base, planner)) },
-        I.createElement('span', { className: 'min-w-0 truncate text-sm text-left', title: modelId }, modelId))));
+    return I.createElement('div', null,
+      I.createElement('div', { className: 'group flex select-none items-center justify-between gap-1 p-1 pl-2 text-sm font-medium' },
+        I.createElement('span', { className: 'opacity-50' }, 'Custom API')),
+      I.createElement('div', { className: 'flex flex-col gap-px' },
+        ids.map(modelId => I.createElement('div', { key: modelId, className: 'group relative' },
+          I.createElement(SM, { 'data-testid': planner ? 'orchestrator-picker-row' : 'model-selector-custom-item',
+            'data-model-label': label(modelId, planner), selected: selected?.agyModel === modelId && selected.agyPlanner === planner,
+            indicatorPlacement: 'leading',
+            onClick: () => pick(option(modelId, base, planner)) },
+            I.createElement(zX, { reserveSlot: true }),
+            I.createElement('span', { 'data-testid': 'model-selector-row-label', className: 'flex items-center gap-1.5 min-w-0' },
+              I.createElement('span', { className: 'min-w-0 overflow-x-clip text-ellipsis whitespace-nowrap supports-[text-box:trim-both_cap_alphabetic]:[text-box:trim-both_cap_alphabetic] supports-[text-box:trim-both_cap_alphabetic]:my-[max(0px,calc((1lh-1cap)/2))] text-sm text-left', title: modelId }, modelId)))))));
   }
   function ChatRows() {
     const { modelOptions, selectedModel, setSelectedModel, bestOfNConfig, agyLocal } = BX();

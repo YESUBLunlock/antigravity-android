@@ -339,7 +339,7 @@ function renderSettingsPermissionsSection() {
     guideBtn.id = 'agy-perm-open-guide-btn';
     guideBtn.type = 'button';
     guideBtn.setAttribute('data-testid', 'agy-perm-open-guide-btn');
-    guideBtn.className = 'px-3 py-1.5 rounded-full text-xs font-medium bg-secondary text-secondary-foreground hover:opacity-90 border border-border cursor-pointer';
+    guideBtn.className = 'h-8 px-2.5 rounded-lg text-base gap-1.5 bg-secondary text-secondary-foreground hover:text-foreground border-none cursor-pointer';
     guideBtn.addEventListener('click', function() {
       try {
         if (window.Android && typeof window.Android.openPermissionSetup === 'function') {
@@ -354,7 +354,7 @@ function renderSettingsPermissionsSection() {
     sysBtn.id = 'agy-perm-sys-settings-btn';
     sysBtn.type = 'button';
     sysBtn.setAttribute('data-testid', 'agy-perm-sys-settings-btn');
-    sysBtn.className = 'px-3 py-1.5 rounded-full text-xs font-medium bg-secondary text-secondary-foreground hover:opacity-90 border border-border cursor-pointer';
+    sysBtn.className = 'h-8 px-2.5 rounded-lg text-base gap-1.5 bg-secondary text-secondary-foreground hover:text-foreground border-none cursor-pointer';
     sysBtn.addEventListener('click', function() {
       try {
         if (window.Android && typeof window.Android.openAppSettings === 'function') {
@@ -407,11 +407,11 @@ function renderSettingsPermissionsSection() {
     var elevated = mode === 'root' || mode === 'shizuku';
     setCssIfChanged(privBadgeEl, elevated
       ? (light
-        ? 'background:rgba(22,163,74,0.12);color:#15803d;border:1px solid rgba(22,163,74,0.32);'
-        : 'background:rgba(34,197,94,0.16);color:#4ade80;border:1px solid rgba(34,197,94,0.38);')
+        ? 'background:color-mix(in srgb,var(--success) 16%,transparent);color:var(--success);border:1px solid color-mix(in srgb,var(--success) 38%,transparent);'
+        : 'background:color-mix(in srgb,var(--success) 16%,transparent);color:var(--success);border:1px solid color-mix(in srgb,var(--success) 38%,transparent);')
       : (light
-        ? 'background:rgba(113,113,122,0.1);color:#52525b;border:1px solid rgba(113,113,122,0.25);'
-        : 'background:rgba(161,161,170,0.12);color:#a1a1aa;border:1px solid rgba(161,161,170,0.28);'));
+        ? 'background:var(--muted);color:var(--muted-foreground);border:1px solid var(--border);'
+        : 'background:var(--muted);color:var(--muted-foreground);border:1px solid var(--border);'));
   }
 
   var allStdDone = (Number(st.standardGrantedCount) || 0) >= (Number(st.standardTotalCount) || 6);
@@ -419,13 +419,13 @@ function renderSettingsPermissionsSection() {
   if (grantAllEl) {
     setPermRawText(grantAllEl, allStdDone ? copy.allStandardDone : copy.grantAll);
     if (allStdDone) {
-      setClassIfChanged(grantAllEl, 'px-3 py-1.5 rounded-full text-xs font-medium cursor-pointer');
+      setClassIfChanged(grantAllEl, 'h-8 px-2.5 rounded-lg text-base gap-1.5 cursor-pointer');
       setCssIfChanged(grantAllEl, light
-        ? 'background:rgba(22,163,74,0.1);color:#15803d;border:1px solid rgba(22,163,74,0.32);'
-        : 'background:rgba(34,197,94,0.14);color:#4ade80;border:1px solid rgba(34,197,94,0.35);');
+        ? 'background:color-mix(in srgb,var(--success) 14%,transparent);color:var(--success);border:1px solid color-mix(in srgb,var(--success) 35%,transparent);'
+        : 'background:color-mix(in srgb,var(--success) 14%,transparent);color:var(--success);border:1px solid color-mix(in srgb,var(--success) 35%,transparent);');
     } else {
-      setClassIfChanged(grantAllEl, 'px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer border-none');
-      setCssIfChanged(grantAllEl, 'background:#3b82f6;color:#ffffff;border:none;');
+      setClassIfChanged(grantAllEl, 'h-8 px-2.5 rounded-lg text-base gap-1.5 bg-primary text-primary-foreground hover:opacity-90 shadow-sm border-none cursor-pointer');
+      setCssIfChanged(grantAllEl, '');
     }
   }
   setPermRawText(document.getElementById('agy-perm-open-guide-btn'), copy.openGuide);
@@ -453,22 +453,22 @@ function renderSettingsPermissionsSection() {
     if (info.busy) {
       if (btnEl.disabled !== true) btnEl.disabled = true;
       setPermRawText(btnEl, copy.checking);
-      setClassIfChanged(btnEl, 'px-3 py-1.5 rounded-full text-xs font-medium cursor-default');
+      setClassIfChanged(btnEl, 'h-8 px-2.5 rounded-lg text-base gap-1.5 cursor-default');
       setCssIfChanged(btnEl, light
-        ? 'background:rgba(37,99,235,0.1);color:#2563eb;border:1px solid rgba(37,99,235,0.28);min-width:74px;'
-        : 'background:rgba(59,130,246,0.16);color:#60a5fa;border:1px solid rgba(59,130,246,0.35);min-width:74px;');
+        ? 'background:color-mix(in srgb,var(--primary) 14%,transparent);color:var(--primary);border:1px solid color-mix(in srgb,var(--primary) 35%,transparent);min-width:74px;'
+        : 'background:color-mix(in srgb,var(--primary) 14%,transparent);color:var(--primary);border:1px solid color-mix(in srgb,var(--primary) 35%,transparent);min-width:74px;');
     } else if (info.granted) {
       if (btnEl.disabled !== true) btnEl.disabled = true;
       setPermRawText(btnEl, copy.granted);
-      setClassIfChanged(btnEl, 'px-3 py-1.5 rounded-full text-xs font-medium cursor-default');
+      setClassIfChanged(btnEl, 'h-8 px-2.5 rounded-lg text-base gap-1.5 cursor-default');
       setCssIfChanged(btnEl, light
-        ? 'background:rgba(22,163,74,0.1);color:#15803d;border:1px solid rgba(22,163,74,0.3);min-width:74px;'
-        : 'background:rgba(34,197,94,0.14);color:#4ade80;border:1px solid rgba(34,197,94,0.35);min-width:74px;');
+        ? 'background:color-mix(in srgb,var(--success) 14%,transparent);color:var(--success);border:1px solid color-mix(in srgb,var(--success) 35%,transparent);min-width:74px;'
+        : 'background:color-mix(in srgb,var(--success) 14%,transparent);color:var(--success);border:1px solid color-mix(in srgb,var(--success) 35%,transparent);min-width:74px;');
     } else {
       if (btnEl.disabled !== false) btnEl.disabled = false;
       setPermRawText(btnEl, copy.grant);
-      setClassIfChanged(btnEl, 'px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer border-none');
-      setCssIfChanged(btnEl, 'background:#3b82f6;color:#ffffff;border:none;min-width:74px;');
+      setClassIfChanged(btnEl, 'h-8 px-2.5 rounded-lg text-base gap-1.5 bg-primary text-primary-foreground hover:opacity-90 shadow-sm border-none cursor-pointer');
+      setCssIfChanged(btnEl, 'min-width:74px;');
     }
   }
 }

@@ -23,7 +23,7 @@ public final class ThemePrefs {
     }
 
     public static String normalizeUiStyle(String value) {
-        return "upstream".equals(value) || "repo".equals(value) ? value : "official";
+        return "upstream".equals(value) ? value : "official";
     }
 
     public static String loadUiStyle(Context appContext) {
