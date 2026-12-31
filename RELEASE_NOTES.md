@@ -1,15 +1,17 @@
+# Release Notes
+
 ## v2.43.10 (versionCode 81)
 
-Android upstream v2.43.10 integrated with the standard edition.
+Android upstream v2.43.10 integrated for both standard and region-bypass editions, with multi-provider Custom API, in-list thinking effort selection, Orchestrator executor routing, and M556/catalog hardening.
 
 ### What's Changed
 
-- **Android upstream 2.43.10:** New core, Host Mode, official remote support, voice AEC, 31-locale UI, terminal controls, media gestures, multi-profile ports, and Android 10/11 compatibility fixes.
-- **Native alignment:** Custom model rows and Android settings controls now use the current native menu, switch, and primary-button resources.
-- **Custom models preserved:** Chat and Orchestrator keep an independent Custom API section; official models remain unchanged when selected.
-- **Two interface styles preserved:** Original and Upstream remain selectable independently of light/dark mode.
-
-# Release Notes
+- **Android upstream 2.43.10 (`go1.28-20261211-RC00`):** Updated `language_server` core, Host Mode, official Remote Control, native voice AEC, 31-locale UI, terminal extra keys, media zoom gestures, multi-profile ports, Android 10/11 WebView fixes, and updated dual-edition (`antigravity.apk` and `antigravity-region-bypass.apk`) patch pipeline.
+- **Multi-provider Custom API:** Added `+` provider management in Settings -> Models with independent enable toggles, per-provider URL/protocol/key/catalog isolation, saved key privacy (`hasApiKey` only; raw keys are never returned to the frontend), and automatic migration from legacy single-provider settings to `providers_v1`.
+- **Model dropdowns & thinking effort in model menus:** Fetched models can now be picked directly from dropdowns for pinned, planner, and executor fields; thinking intensity (`Auto`, `Off`, `Minimal`, `Low`, `Medium`, `High`, `XHigh`) is selectable directly in both chat and Orchestrator model menus and saved per provider/model.
+- **Orchestrator executor source & route separation:** Added per-provider executor source selection (`Built-in model` to follow native Orchestrator settings or pick an eligible native executor, or `Current API provider` for a separate or same custom model), backed by exact planner/executor slot matching and strict credential separation between official and relay requests.
+- **M556 & model-catalog hardening:** Excluded `MODEL_PLACEHOLDER_M556` from automatic custom formatting/pairing, prevented stale queued model configs from overwriting newly validated selections, and changed failed model-catalog fetches to return retryable HTTP 503 instead of caching an empty catalog.
+- **UI alignment & copy cleanup:** Aligned custom model rows and Settings controls to current native menu, switch, and primary-button resources, removed decorative status labels across UI and updater dictionaries, and kept Original and Upstream appearance styles independently of light/dark mode.
 
 ## v2.41.2-fix8 (versionCode 80)
 

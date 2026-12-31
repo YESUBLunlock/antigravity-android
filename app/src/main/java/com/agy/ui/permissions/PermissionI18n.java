@@ -208,11 +208,11 @@ public final class PermissionI18n {
         }
         if (AppPermissionManager.PERM_INSTALL_PACKAGES.equals(id)) {
             return AppLanguageManager.tr(ctx,
-                    "Allow seamless in-app OTA updates and installing APKs built on this device.",
+                    "Allow app updates and installing APKs built on this device.",
                     "Permitir actualizaciones OTA dentro de la app e instalar APKs compilados aquí.",
                     "السماح بالتحديثات المباشرة داخل التطبيق وتثبيت ملفات APK المبنية محليًا.",
-                    "支持应用内一键更新升级，以及安装本地编译生成的 APK。",
-                    "支援應用內一鍵更新升級，以及安裝本機編譯產生的 APK。",
+                    "支持应用更新和本地编译的 APK 安装。",
+                    "支援應用程式更新和本機編譯 APK 的安裝。",
                     "Обновление приложения внутри него и установка собранных APK-файлов.");
         }
         if (AppPermissionManager.PERM_MICROPHONE.equals(id)) {
@@ -296,12 +296,12 @@ public final class PermissionI18n {
 
     public static String btnGranted(Context ctx) {
         return AppLanguageManager.tr(ctx,
-                "✓ Granted",
-                "✓ Listo",
-                "✓ ممنوح",
-                "✓ 已授予",
-                "✓ 已授予",
-                "✓ Выдано");
+                "Granted",
+                "Listo",
+                "ممنوح",
+                "已授予",
+                "已授予",
+                "Выдано");
     }
 
     public static String btnGrantAll(Context ctx) {
@@ -309,8 +309,8 @@ public final class PermissionI18n {
                 "Grant All Available Permissions",
                 "Conceder todos los permisos",
                 "منح جميع الأذونات المتاحة",
-                "一键授予可用权限",
-                "一鍵授予可用權限",
+                "授予可用权限",
+                "授予可用權限",
                 "Выдать все доступные разрешения");
     }
 

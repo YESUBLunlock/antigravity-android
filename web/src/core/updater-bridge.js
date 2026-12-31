@@ -174,7 +174,7 @@ function renderMobileUpdatePill() {
 
     var subEl = document.createElement('span');
     subEl.style.cssText = 'font-size:11px;opacity:0.75;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
-    subEl.textContent = 'Downloaded & verified · keeps all data';
+    subEl.textContent = 'Ready to install';
 
     textCol.appendChild(titleEl);
     textCol.appendChild(subEl);
@@ -340,7 +340,7 @@ function renderSettingsUpdatesSection() {
     setCssIfChanged(btn, '');
   } else {
     setTextIfChanged(badge, 'v' + installedVer);
-    setTextIfChanged(desc, 'Automatic GitHub Releases OTA updates enabled.');
+    setTextIfChanged(desc, 'Check for new versions on GitHub.');
     if (btn.disabled !== false) btn.disabled = false;
     setTextIfChanged(btn, 'Check for Updates');
     setClassIfChanged(btn, 'h-8 px-2.5 rounded-lg text-base gap-1.5 bg-secondary text-secondary-foreground hover:text-foreground border-none cursor-pointer');

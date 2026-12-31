@@ -49,7 +49,6 @@ public final class CustomApiProxyServer {
     private static final int CONTROL_PLANE_CONNECT_TIMEOUT_MS = 3_500;
     private static final int CONTROL_PLANE_READ_TIMEOUT_MS = 8_000;
     private static final long MODELS_CACHE_TTL_MS = 5 * 60_000L;
-    private static final long MODELS_FALLBACK_TTL_MS = 60_000L;
     private static final int MAX_REQUEST_BODY_BYTES = 64 * 1024 * 1024;
     private static final int MAX_HEADER_LINE_BYTES = 64 * 1024;
 
@@ -272,18 +271,33 @@ public final class CustomApiProxyServer {
             forwardOfficial(method, path, query, headers, bodyBytes, false, out);
             return;
         }
-        if (!CustomApiPrefs.isEnabled(appContext)) {
-            sendJsonError(out, 503, "Custom API is disabled");
+        JSONObject provider = CustomApiPrefs.snapshotProvider(appContext, route.providerId);
+        if (provider == null) {
+            sendJsonError(out, 503, "Custom API provider is unavailable");
             return;
         }
-        String baseUrl = CustomApiPrefs.getBaseUrl(appContext);
-        String apiKey = CustomApiPrefs.getApiKey(appContext);
-        boolean isOrchestrator = !route.executor.isEmpty();
-        String effectiveModel = isOrchestrator && ((!route.executorId.isEmpty() && route.executorId.equals(requestedModel))
-                || isExecutorRequest(requestedModel, outerReq, geminiReq))
-                ? route.executor : route.model;
-        String protocol = CustomApiPrefs.resolveProtocol(CustomApiPrefs.getProtocol(appContext), baseUrl, effectiveModel);
-        String thinkingLevel = resolveEffectiveThinkingLevel(CustomApiPrefs.getThinkingLevel(appContext), geminiReq, effectiveModel);
+        boolean isOrchestrator = route.nativeExecutor || !route.executor.isEmpty();
+        boolean execute = false;
+        if (isOrchestrator) {
+            int phase = requestPhase(route, requestedModel, outerReq, geminiReq);
+            if (phase < 0) {
+                sendJsonError(out, 409, "Cannot identify the Orchestrator model. Refresh and reselect both models.");
+                return;
+            }
+            execute = phase == 1;
+            if (route.nativeExecutor && execute) {
+                // take() removed the local marker from the original request (including wrapped requests).
+                forwardOfficial(method, path, query, headers, outerReq.toString().getBytes(StandardCharsets.UTF_8), false, out);
+                return;
+            }
+        }
+        String baseUrl = provider.optString("baseUrl", "");
+        String apiKey = provider.optString("apiKey", "");
+        String effectiveModel = execute ? route.executor : route.model;
+        String protocol = CustomApiPrefs.resolveProtocol(provider.optString("protocol", CustomApiPrefs.PROTOCOL_AUTO), baseUrl, effectiveModel);
+        String configuredThinking = !route.thinkingLevel.isEmpty() ? route.thinkingLevel
+                : provider.optString("thinkingLevel", CustomApiPrefs.THINKING_AUTO);
+        String thinkingLevel = resolveEffectiveThinkingLevel(configuredThinking, geminiReq, effectiveModel);
 
         boolean isStream = path.contains(":streamGenerateContent")
                 || path.contains(":streamGenerateChat")
@@ -337,7 +351,7 @@ public final class CustomApiProxyServer {
         String ct;
         byte[] respBytes;
         try {
-            HttpURLConnection conn = openConnection(targetUrl, method);
+            HttpURLConnection conn = openConnection(targetUrl, method, true);
             conn.setConnectTimeout(CONTROL_PLANE_CONNECT_TIMEOUT_MS);
             conn.setReadTimeout(CONTROL_PLANE_READ_TIMEOUT_MS);
             for (Map.Entry<String, String> e : headers.entrySet()) {
@@ -364,21 +378,21 @@ public final class CustomApiProxyServer {
                 conn.disconnect();
             }
         } catch (IOException ioEx) {
-            Log.w(TAG, "fetchAvailableModels upstream unreachable, using local fallback: " + ioEx.getMessage());
-            byte[] fallback = "{\"models\":{}}".getBytes(StandardCharsets.UTF_8);
-            cachedAvailableModelsBytes = fallback;
-            cachedAvailableModelsCacheKey = cacheKey;
-            cachedAvailableModelsExpiresAt = System.currentTimeMillis() + MODELS_FALLBACK_TTL_MS;
-            writeHeaders(out, 200, "OK", "application/json; charset=utf-8", fallback.length, false);
-            out.write(fallback);
-            out.flush();
+            sendJsonError(out, 503, "Model catalog unavailable. Refresh models and retry.");
             return;
         }
 
         if (code == 200 && respBytes.length > 0) {
-            cachedAvailableModelsBytes = respBytes;
-            cachedAvailableModelsCacheKey = cacheKey;
-            cachedAvailableModelsExpiresAt = System.currentTimeMillis() + MODELS_CACHE_TTL_MS;
+            try {
+                JSONObject models = new JSONObject(new String(respBytes, StandardCharsets.UTF_8)).optJSONObject("models");
+                if (models != null && models.length() > 0) {
+                    cachedAvailableModelsBytes = respBytes;
+                    cachedAvailableModelsCacheKey = cacheKey;
+                    cachedAvailableModelsExpiresAt = System.currentTimeMillis() + MODELS_CACHE_TTL_MS;
+                }
+            } catch (org.json.JSONException invalid) {
+                // Pass the original response through, but never cache malformed data.
+            }
         }
         if (code >= 400 && respBytes.length == 0) {
             sendJsonError(out, code, "Upstream Cloud Code HTTP " + code);
@@ -455,7 +469,7 @@ public final class CustomApiProxyServer {
         String origin = path.startsWith("/v1internal:") ? CustomApiPrefs.DEFAULT_CLOUD_CODE_ENDPOINT
                 : CustomApiPrefs.DEFAULT_API_SERVER_URL;
         String targetUrl = origin + path + (query.isEmpty() ? "" : "?" + query);
-        HttpURLConnection conn = openConnection(targetUrl, method);
+        HttpURLConnection conn = openConnection(targetUrl, method, true);
         if (controlPlane) {
             conn.setConnectTimeout(CONTROL_PLANE_CONNECT_TIMEOUT_MS);
             conn.setReadTimeout(CONTROL_PLANE_READ_TIMEOUT_MS);
@@ -509,20 +523,27 @@ public final class CustomApiProxyServer {
                 || p.startsWith("/v1internal:report");
     }
 
-    private static boolean isExecutorRequest(String requestedModel, JSONObject outerReq, JSONObject geminiReq) {
-        String rm = requestedModel == null ? "" : requestedModel.toLowerCase(Locale.US);
-        if (rm.contains("executor") || rm.contains("subagent") || rm.contains("worker")) return true;
-        String reqType = outerReq != null ? outerReq.optString("requestType", "").toLowerCase(Locale.US) : "";
-        if (reqType.contains("planner") || reqType.contains("orchestrator")) return false;
-        if (reqType.contains("executor") || reqType.contains("subagent") || reqType.contains("worker")) return true;
-        String sys = extractSystemInstruction(geminiReq);
-        if (!sys.isEmpty()) {
-            String head = sys.length() > 400 ? sys.substring(0, 400).toLowerCase(Locale.US) : sys.toLowerCase(Locale.US);
-            if (head.contains("you are an executor") || head.contains("you are the executor") || head.startsWith("executor agent")) {
-                return true;
-            }
+    private static boolean matchesSlot(String model, String id, String key, int value) {
+        if (model.isEmpty()) return false;
+        String bareId = id.startsWith("models/") ? id.substring(7) : id;
+        return model.equals(bareId) || (value > 0 && model.equals(Integer.toString(value)))
+                || (!key.isEmpty() && (model.equals(key) || model.equals("MODEL_" + key)));
+    }
+
+    // 0 planner, 1 executor, -1 conflicting or unknown. Never infer a role from prompt text.
+    private static int requestPhase(CustomApiRoutes route, String requested, JSONObject outer, JSONObject inner) {
+        String model = requested.startsWith("models/") ? requested.substring(7) : requested;
+        boolean plan = matchesSlot(model, route.plannerId, route.plannerKey, route.plannerValue);
+        boolean exec = matchesSlot(model, route.executorId, route.executorKey, route.executorValue);
+        for (JSONObject envelope : new JSONObject[]{outer, inner}) {
+            String type = envelope.optString("requestType", envelope.optString("request_type", "")).toLowerCase(Locale.US);
+            plan |= type.equals("planner") || type.equals("orchestrator_planner");
+            exec |= type.equals("executor") || type.equals("orchestrator_executor");
         }
-        return false;
+        if (plan && exec) return -1;
+        if (exec) return 1;
+        if (plan || route.plannerId.isEmpty()) return 0;
+        return -1;
     }
 
     private static String resolveEffectiveThinkingLevel(String configuredLevel, JSONObject geminiReq, String requestedModel) {
@@ -1886,7 +1907,7 @@ public final class CustomApiProxyServer {
                                                    byte[] reqBytes, String label, String model) throws IOException {
         IOException lastIo = null;
         for (int attempt = 0; attempt < 2; attempt++) {
-            HttpURLConnection conn = openConnection(url, "POST");
+            HttpURLConnection conn = openConnection(url, "POST", false);
             if (attempt > 0) {
                 // Force a fresh socket on retry to bypass dead pooled keep-alive connections.
                 conn.setRequestProperty("Connection", "close");
@@ -2161,7 +2182,7 @@ public final class CustomApiProxyServer {
                 try {
                     if ("gemini".equals(mode)) {
                         String url = joinGeminiUrl(baseUrl, "/v1beta/models", "");
-                        HttpURLConnection conn = openConnection(url, "GET");
+                        HttpURLConnection conn = openConnection(url, "GET", false);
                         conn.setConnectTimeout(10_000);
                         conn.setReadTimeout(15_000);
                         if (apiKey != null && !apiKey.isEmpty()) {
@@ -2203,7 +2224,7 @@ public final class CustomApiProxyServer {
                         } else {
                             url = clean + "/v1/models";
                         }
-                        HttpURLConnection conn = openConnection(url, "GET");
+                        HttpURLConnection conn = openConnection(url, "GET", false);
                         conn.setConnectTimeout(10_000);
                         conn.setReadTimeout(15_000);
                         conn.setRequestProperty("anthropic-version", "2023-06-01");
@@ -2230,7 +2251,7 @@ public final class CustomApiProxyServer {
                         conn.disconnect();
                     } else {
                         String url = resolveOpenAiEndpoint(baseUrl, "/models");
-                        HttpURLConnection conn = openConnection(url, "GET");
+                        HttpURLConnection conn = openConnection(url, "GET", false);
                         conn.setConnectTimeout(10_000);
                         conn.setReadTimeout(15_000);
                         if (apiKey != null && !apiKey.isEmpty()) {
@@ -2794,12 +2815,12 @@ public final class CustomApiProxyServer {
         return rest.trim();
     }
 
-    private static HttpURLConnection openConnection(String urlStr, String method) throws IOException {
+    private static HttpURLConnection openConnection(String urlStr, String method, boolean followRedirects) throws IOException {
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
         conn.setRequestMethod(method);
         conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
         conn.setReadTimeout(READ_TIMEOUT_MS);
-        conn.setInstanceFollowRedirects(true);
+        conn.setInstanceFollowRedirects(followRedirects);
         conn.setUseCaches(false);
         conn.setRequestProperty("Accept-Encoding", "identity");
         conn.setRequestProperty("Connection", "keep-alive");

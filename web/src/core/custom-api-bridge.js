@@ -1,18 +1,12 @@
 /**
- * core/custom-api-bridge.js - Fuses Custom API / relay settings directly into
- * official Settings -> Models alongside API Keys & Orchestrator Settings.
- *
- * - Official Gemini API Key (BYOK) works natively with zero proxy overhead when
- *   Custom API is disabled.
- * - When enabled, supports Gemini Native (/v1beta zero-reparse passthrough),
- *   OpenAI Chat, OpenAI Responses, and Anthropic Messages relays.
- * - Orchestrator fields follow Antigravity's native Planner + Executor model
- *   architecture rather than injecting a detached model-picker extension.
+ * core/custom-api-bridge.js - provider settings in Settings -> Models.
+ * Each provider has its own endpoint, credentials and model list.
  */
 
 function customApiLang() {
   try {
-    var l = (window.__AG_RESOLVED_LANG__ || window.__AG_LANG__ || (navigator && navigator.language) || 'en').toLowerCase();
+    var l = (window.__agUiI18n && window.__agUiI18n.getResolvedLang && window.__agUiI18n.getResolvedLang()) || window.__AG_RESOLVED_LANG__ || window.__AG_LANG__ || (navigator && navigator.language) || 'en';
+    l = String(l).toLowerCase();
     if (l.indexOf('zh-tw') === 0 || l.indexOf('zh-hk') === 0 || l.indexOf('zh-hant') === 0) return 'zh-TW';
     if (l.indexOf('zh') === 0) return 'zh-CN';
   } catch (e) {}
@@ -26,62 +20,49 @@ function customApiT(en, zhCn, zhTw) {
   return en;
 }
 
-function readNativeCustomApiSettings() {
-  var fallback = {
-    enabled: false,
-    protocol: 'auto',
-    resolvedProtocol: 'openai',
-    baseUrl: '',
-    hasApiKey: false,
-    apiKeyPreview: '',
-    modelOverride: '',
-    thinkingLevel: 'auto',
-    orchestratorModel: '',
-    executorModel: '',
-    proxyActive: false,
-    effectiveEndpoint: ''
+var customApiSelectedId = '';
+var customApiDraft = null;
+var customApiFetchTimer = null;
+var customApiFetchRequestId = '';
+
+function normalizeCustomProvider(p) {
+  if (!p || typeof p !== 'object') return null;
+  return {
+    id: String(p.id || ''), name: String(p.name || ''), enabled: !!p.enabled,
+    protocol: String(p.protocol || 'auto'), resolvedProtocol: String(p.resolvedProtocol || ''),
+    baseUrl: String(p.baseUrl || ''), hasApiKey: !!p.hasApiKey,
+    modelOverride: String(p.modelOverride || ''), thinkingLevel: String(p.thinkingLevel || 'auto'),
+    orchestratorModel: String(p.orchestratorModel || ''), executorModel: String(p.executorModel || ''),
+    executorSource: p.executorSource === 'native' ? 'native' : 'custom', nativeExecutorId: String(p.nativeExecutorId || ''),
+    catalog: Array.isArray(p.catalog) ? p.catalog.map(String).filter(Boolean) : []
   };
+}
+
+function readNativeCustomApiSettings() {
+  var fallback = { providers: [], proxyActive: false, enabled: false };
   try {
     if (window.Android && typeof window.Android.getCustomApiSettingsJson === 'function') {
       var raw = window.Android.getCustomApiSettingsJson();
-      if (raw && typeof raw === 'string') {
-        var parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === 'object') {
-          return {
-            enabled: !!parsed.enabled,
-            protocol: String(parsed.protocol || 'auto'),
-            resolvedProtocol: String(parsed.resolvedProtocol || 'openai'),
-            baseUrl: String(parsed.baseUrl || ''),
-            hasApiKey: !!parsed.hasApiKey,
-            apiKeyPreview: String(parsed.apiKeyPreview || ''),
-            catalog: Array.isArray(parsed.catalog) ? parsed.catalog : [],
-            modelOverride: String(parsed.modelOverride || ''),
-            thinkingLevel: String(parsed.thinkingLevel || 'auto'),
-            orchestratorModel: String(parsed.orchestratorModel || ''),
-            executorModel: String(parsed.executorModel || ''),
-            proxyActive: !!parsed.proxyActive,
-            effectiveEndpoint: String(parsed.effectiveEndpoint || '')
-          };
+      var parsed = raw && typeof raw === 'string' ? JSON.parse(raw) : raw;
+      if (parsed && typeof parsed === 'object') {
+        var providers = [];
+        if (Array.isArray(parsed.providers)) {
+          for (var i = 0; i < parsed.providers.length; i++) {
+            var p = normalizeCustomProvider(parsed.providers[i]);
+            if (p && p.id && p.baseUrl) providers.push(p);
+          }
+        } else if (parsed.baseUrl) {
+          providers.push(normalizeCustomProvider({ id: 'legacy', enabled: parsed.enabled, protocol: parsed.protocol, baseUrl: parsed.baseUrl, hasApiKey: !!parsed.hasApiKey, modelOverride: parsed.modelOverride, thinkingLevel: parsed.thinkingLevel, orchestratorModel: parsed.orchestratorModel, executorModel: parsed.executorModel, catalog: parsed.catalog }));
         }
+        return { providers: providers, proxyActive: !!parsed.proxyActive, enabled: !!parsed.enabled };
       }
     }
-  } catch (e) {
-    warn('customApi.getSettings', e);
-  }
+  } catch (e) { warn('customApi.getSettings', e); }
   return fallback;
 }
 
-function readNativeCustomApiModels() {
-  try {
-    if (window.Android && typeof window.Android.getCustomApiModelsJson === 'function') {
-      var raw = window.Android.getCustomApiModelsJson();
-      if (raw && typeof raw === 'string') {
-        var parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === 'object') return parsed;
-      }
-    }
-  } catch (e) {}
-  return { fetching: false, ok: false, models: [] };
+function cloneCustomProvider(p) {
+  return p ? JSON.parse(JSON.stringify(p)) : null;
 }
 
 function styleCustomApiSwitch(btn, on) {
@@ -98,140 +79,13 @@ function styleCustomApiSwitch(btn, on) {
 
 function protectCustomApiInput(el, sec) {
   if (!el || !sec) return;
-  el.addEventListener('focus', function() {
-    sec.setAttribute('data-focused', '1');
-  });
+  el.addEventListener('focus', function() { sec.setAttribute('data-focused', '1'); });
   el.addEventListener('blur', function() {
     setTimeout(function() {
       var active = document.activeElement;
-      if (!active || !sec.contains(active)) {
-        sec.setAttribute('data-focused', '0');
-      }
+      if (!active || !sec.contains(active)) sec.setAttribute('data-focused', '0');
     }, 120);
   });
-  el.addEventListener('input', function() {
-    sec.setAttribute('data-dirty', '1');
-  });
-}
-
-var customApiModelPollTimer = null;
-
-function populateModelDatalistAndSelect(models, currentVal) {
-  var sel = document.getElementById('agy-custom-api-model-select');
-  var dl = document.getElementById('agy-custom-api-models-datalist');
-  if (dl) {
-    while (dl.firstChild) dl.removeChild(dl.firstChild);
-    if (Array.isArray(models)) {
-      for (var d = 0; d < models.length; d++) {
-        var optD = document.createElement('option');
-        optD.value = String(models[d] || '').trim();
-        if (optD.value) dl.appendChild(optD);
-      }
-    }
-  }
-  if (!sel) return;
-  var sec = document.getElementById('agy-settings-custom-api-section');
-  if (sec && document.activeElement === sel) return;
-
-  var prev = currentVal !== undefined
-    ? String(currentVal || '')
-    : (document.getElementById('agy-custom-api-model') ? document.getElementById('agy-custom-api-model').value : '');
-
-  while (sel.firstChild) sel.removeChild(sel.firstChild);
-
-  var defOpt = document.createElement('option');
-  defOpt.value = '';
-  defOpt.textContent = (models && models.length > 0)
-    ? customApiT('— Pin a model (' + models.length + ') —', '— 选择置顶模型 (' + models.length + ') —', '— 選擇置頂模型 (' + models.length + ') —')
-    : customApiT('— Tap "Fetch Models" to load list —', '— 点击“获取模型”自动拉取列表 —', '— 點擊「取得模型」自動拉取列表 —');
-  sel.appendChild(defOpt);
-
-  var foundPrev = false;
-  if (Array.isArray(models)) {
-    for (var i = 0; i < models.length; i++) {
-      var id = String(models[i] || '').trim();
-      if (!id) continue;
-      var o = document.createElement('option');
-      o.value = id;
-      o.textContent = id;
-      if (id === prev) foundPrev = true;
-      sel.appendChild(o);
-    }
-  }
-  sel.value = foundPrev ? prev : '';
-}
-
-function triggerCustomApiModelFetch() {
-  var urlEl = document.getElementById('agy-custom-api-base-url');
-  var protoEl = document.getElementById('agy-custom-api-protocol');
-  var keyEl = document.getElementById('agy-custom-api-key');
-  var fetchBtn = document.getElementById('agy-custom-api-fetch-btn');
-  var modelDesc = document.getElementById('agy-custom-api-model-desc');
-  var baseUrl = urlEl ? String(urlEl.value || '').trim() : '';
-  if (!baseUrl) {
-    if (modelDesc) {
-      modelDesc.textContent = customApiT('Enter API Base URL first, then fetch models.', '请先填写 API Base URL 再获取模型列表。', '請先填寫 API Base URL 再取得模型列表。');
-    }
-    return;
-  }
-  var protocol = protoEl ? String(protoEl.value || 'auto') : 'auto';
-  var apiKey = keyEl ? String(keyEl.value || '').trim() : '';
-  var st = readNativeCustomApiSettings();
-  var keepExistingKey = (apiKey === '' && st.hasApiKey);
-  if (!window.Android || typeof window.Android.fetchCustomApiModels !== 'function') return;
-
-  if (fetchBtn) {
-    fetchBtn.disabled = true;
-    fetchBtn.textContent = customApiT('Fetching...', '获取中...', '取得中...');
-  }
-  if (modelDesc) {
-    modelDesc.textContent = customApiT('Fetching available models from relay...', '正在从接口拉取可用模型列表...', '正在從介面拉取可用模型列表...');
-  }
-  try {
-    window.Android.fetchCustomApiModels(protocol, baseUrl, apiKey, keepExistingKey);
-  } catch (e) {
-    warn('customApi.fetchModels', e);
-  }
-
-  if (customApiModelPollTimer) {
-    clearInterval(customApiModelPollTimer);
-    customApiModelPollTimer = null;
-  }
-  var ticks = 0;
-  customApiModelPollTimer = setInterval(function() {
-    ticks++;
-    var res = readNativeCustomApiModels();
-    if (!res.fetching || ticks > 60) {
-      clearInterval(customApiModelPollTimer);
-      customApiModelPollTimer = null;
-      var btn = document.getElementById('agy-custom-api-fetch-btn');
-      if (btn) {
-        btn.disabled = false;
-        btn.textContent = customApiT('Fetch Models', '获取模型', '取得模型');
-      }
-      var desc = document.getElementById('agy-custom-api-model-desc');
-      if (res.ok && Array.isArray(res.models) && res.models.length > 0) {
-        window.dispatchEvent(new Event('agy-custom-models'));
-        populateModelDatalistAndSelect(res.models);
-        if (desc) {
-          desc.textContent = customApiT(
-            'Loaded ' + res.models.length + ' models (' + (res.protocol || protocol) + '). Select below or type any model ID.',
-            '已拉取 ' + res.models.length + ' 个模型（' + (res.protocol || protocol) + '），可直接选择或手动输入。',
-            '已拉取 ' + res.models.length + ' 個模型（' + (res.protocol || protocol) + '），可直接選擇或手動輸入。'
-          );
-        }
-      } else {
-        populateModelDatalistAndSelect([]);
-        if (desc) {
-          desc.textContent = customApiT(
-            'Fetch failed: ' + (res.error || 'empty list') + ' (you can still type a model ID manually).',
-            '拉取失败：' + (res.error || '列表为空') + '（仍可手动输入模型 ID）。',
-            '拉取失敗：' + (res.error || '列表為空') + '（仍可手動輸入模型 ID）。'
-          );
-        }
-      }
-    }
-  }, 250);
 }
 
 function findModelsSettingsMount() {
@@ -239,596 +93,460 @@ function findModelsSettingsMount() {
   return document.getElementById('agy-models-custom-api-anchor');
 }
 
-function saveCustomApiForm(relaunchAfter) {
+function makeBtn(text, primary, id) {
+  var b = document.createElement('button');
+  b.type = 'button';
+  b.textContent = text;
+  if (id) b.id = id;
+  b.className = primary
+    ? 'h-8 px-2.5 rounded-lg text-base gap-1.5 bg-primary text-primary-foreground hover:opacity-90 shadow-sm border-none cursor-pointer'
+    : 'h-8 px-2.5 rounded-lg text-base gap-1.5 bg-secondary text-secondary-foreground hover:text-foreground border-none cursor-pointer';
+  return b;
+}
+
+function makeFieldRow(sec, labelText, noteId) {
+  var row = document.createElement('div');
+  row.className = 'py-2.5 px-3 w-full bg-transparent flex flex-col gap-1.5';
+  var label = document.createElement('span');
+  label.textContent = labelText;
+  row.appendChild(label);
+  return { row: row, label: label };
+}
+
+function fillModelSelect(selectEl, models, currentValue) {
+  if (!selectEl) return;
+  selectEl.textContent = '';
+  var placeholder = document.createElement('option');
+  placeholder.value = '';
+  placeholder.textContent = customApiT('Select fetched model', '从已获取模型中选择', '從已取得模型中選擇');
+  selectEl.appendChild(placeholder);
+  models.forEach(function(id) {
+    var option = document.createElement('option');
+    option.value = id;
+    option.textContent = id;
+    selectEl.appendChild(option);
+  });
+  selectEl.value = models.indexOf(currentValue) >= 0 ? currentValue : '';
+}
+
+function syncAllModelSelects(models) {
+  ['model', 'planner', 'executor'].forEach(function(role) {
+    var id = 'agy-custom-api-provider-' + role;
+    var input = document.getElementById(id);
+    fillModelSelect(document.getElementById(id + '-select'), models, input ? input.value : '');
+  });
+}
+
+function cancelProviderFetch(clearCatalog) {
+  if (customApiFetchTimer) clearInterval(customApiFetchTimer);
+  customApiFetchTimer = null;
+  customApiFetchRequestId = '';
+  var btn = document.getElementById('agy-custom-api-provider-fetch-btn');
+  if (btn && btn.disabled) {
+    btn.disabled = false;
+    btn.textContent = customApiT('Fetch models', '获取模型', '取得模型');
+  }
+  if (!clearCatalog || !customApiDraft) return;
+  customApiDraft.catalog = [];
+  syncAllModelSelects([]);
+  var note = document.getElementById('agy-custom-api-model-desc');
+  if (note) note.textContent = '';
+}
+
+function refreshNativeExecutors() {
+  var select = document.getElementById('agy-custom-api-native-executor');
+  if (!select || !customApiDraft) return;
+  var choices = window.__agyNativeExecutors || [];
+  var current = customApiDraft.nativeExecutorId;
+  select.textContent = '';
+  function add(id, name, disabled) {
+    var option = document.createElement('option');
+    option.value = id;
+    option.textContent = name;
+    option.disabled = !!disabled;
+    option.selected = id === current;
+    select.appendChild(option);
+  }
+  add('', choices.length ? customApiT('Use Orchestrator settings', '跟随编排器设置', '跟隨編排器設定')
+    : customApiT('No built-in executors available', '暂无可用的内置执行模型', '暫無可用的內建執行模型'));
+  choices.forEach(function(m) { add(m.id, m.label); });
+  if (current && !choices.some(function(m) { return current === m.id; })) {
+    add(current, current + customApiT(' (unavailable)', '（不可用）', '（無法使用）'), true);
+  }
+  select.value = current;
+}
+window.addEventListener('agy-native-executors', refreshNativeExecutors);
+
+function currentEditorProvider(draft) {
+  var el = function(id) { return document.getElementById(id); };
+  var baseUrl = el('agy-custom-api-provider-base-url');
+  var keyEl = el('agy-custom-api-provider-key');
+  return {
+    id: draft ? draft.id : '', name: el('agy-custom-api-provider-name') ? el('agy-custom-api-provider-name').value.trim() : '',
+    enabled: el('agy-custom-api-provider-enabled') ? el('agy-custom-api-provider-enabled').getAttribute('aria-checked') === 'true' : !!(draft && draft.enabled),
+    protocol: el('agy-custom-api-provider-protocol') ? el('agy-custom-api-provider-protocol').value : 'auto',
+    baseUrl: baseUrl ? baseUrl.value.trim() : '', apiKey: keyEl ? keyEl.value : '',
+    keepExistingApiKey: !!(draft && draft.hasApiKey && keyEl && keyEl.value === ''),
+    clearApiKey: !!(keyEl && keyEl.getAttribute('data-clear') === '1'),
+    modelOverride: el('agy-custom-api-provider-model') ? el('agy-custom-api-provider-model').value.trim() : '',
+    thinkingLevel: el('agy-custom-api-provider-thinking') ? el('agy-custom-api-provider-thinking').value : 'auto',
+    orchestratorModel: el('agy-custom-api-provider-planner') ? el('agy-custom-api-provider-planner').value.trim() : '',
+    executorModel: el('agy-custom-api-provider-executor') ? el('agy-custom-api-provider-executor').value.trim() : '',
+    executorSource: draft.executorSource, nativeExecutorId: draft.nativeExecutorId,
+    catalog: draft && draft.catalog ? draft.catalog.slice() : []
+  };
+}
+
+function syncDraftField(draft, field, value) {
+  if (!draft) return;
+  if (field === 'enabled') draft.enabled = !!value;
+  else if (field === 'catalog') return;
+  else draft[field] = value;
   var sec = document.getElementById('agy-settings-custom-api-section');
-  var toggleBtn = document.getElementById('agy-custom-api-enable-toggle');
-  var protoSel = document.getElementById('agy-custom-api-protocol');
-  var urlInp = document.getElementById('agy-custom-api-base-url');
-  var keyInp = document.getElementById('agy-custom-api-key');
-  var modelInp = document.getElementById('agy-custom-api-model');
-  var thinkSel = document.getElementById('agy-custom-api-thinking');
-  var plannerInp = document.getElementById('agy-custom-api-planner');
-  var executorInp = document.getElementById('agy-custom-api-executor');
+  if (sec) sec.setAttribute('data-dirty', '1');
+}
+
+function saveSelectedProvider(relaunchAfter) {
+  var sec = document.getElementById('agy-settings-custom-api-section');
   var note = document.getElementById('agy-custom-api-note');
-  if (!sec || !toggleBtn || !protoSel || !urlInp || !keyInp || !modelInp) return;
-
-  var nextEnabled = toggleBtn.getAttribute('aria-checked') === 'true';
-  var nextProto = protoSel.value || 'auto';
-  var nextUrl = (urlInp.value || '').trim();
-  var rawKey = (keyInp.value || '').trim();
-  var stNow = readNativeCustomApiSettings();
-  var keepKey = (rawKey === '' && stNow.hasApiKey);
-  var nextModel = (modelInp.value || '').trim();
-  var nextThink = thinkSel ? (thinkSel.value || 'auto') : 'auto';
-  var nextPlanner = plannerInp ? (plannerInp.value || '').trim() : '';
-  var nextExecutor = executorInp ? (executorInp.value || '').trim() : '';
-
-  if (nextEnabled && !nextUrl) {
-    if (note) {
-      note.textContent = customApiT(
-        'Please enter a valid API Base URL before enabling Custom API (or disable it to use official Gemini API Key above).',
-        '启用自定义 API 前请先填写有效的 API Base URL（若使用官方 Gemini API Key，关闭此开关直接用上方原生入口即可）。',
-        '啟用自訂 API 前請先填寫有效的 API Base URL（若使用官方 Gemini API Key，關閉此開關直接用上方原生入口即可）。'
-      );
-    }
+  var draft = customApiDraft;
+  if (!draft || !window.Android || typeof window.Android.saveCustomApiProvider !== 'function') return;
+  var value = currentEditorProvider(draft);
+  if (!value.baseUrl) {
+    if (note) note.textContent = customApiT('Enter a URL.', '请填写地址。', '請填寫位址。');
     return;
   }
-
-  try {
-    if (window.Android && typeof window.Android.setCustomApiSettings === 'function') {
-      window.Android.setCustomApiSettings(nextEnabled, nextProto, nextUrl, rawKey, keepKey, nextModel);
-    }
-    if (window.Android && typeof window.Android.setCustomApiThinkingLevel === 'function') {
-      window.Android.setCustomApiThinkingLevel(nextThink);
-    }
-    if (window.Android && typeof window.Android.setCustomApiOrchestratorModels === 'function') {
-      window.Android.setCustomApiOrchestratorModels(nextPlanner, nextExecutor);
-    }
-    window.dispatchEvent(new Event('agy-custom-models'));
-    keyInp.value = '';
-    sec.setAttribute('data-dirty', '0');
-    sec.setAttribute('data-toggle-touched', '0');
-    sec.setAttribute('data-focused', '0');
-    renderSettingsCustomApiSection();
-
-    if (relaunchAfter && window.Android && typeof window.Android.relaunchApp === 'function') {
-      if (note) {
-        note.textContent = customApiT('Saved. Restarting app to apply...', '已保存，正在重启应用以生效...', '已儲存，正在重啟應用程式以生效...');
-      }
-      setTimeout(function() {
-        try { window.Android.relaunchApp(); } catch (e) {}
-      }, 150);
-    } else if (note) {
-      note.textContent = customApiT(
-        'Saved. Tap "Save & Restart" if you toggled Custom API on/off or changed the endpoint.',
-        '已保存。切换开关或修改地址后，点击“保存并重启”即可立即生效。',
-        '已儲存。切換開關或修改位址後，點擊「儲存並重啟」即可立即生效。'
-      );
-    }
-  } catch (e) {
-    warn('customApi.save', e);
+  var payload = {
+    id: value.id, name: value.name, enabled: value.enabled, protocol: value.protocol, baseUrl: value.baseUrl,
+    apiKey: value.apiKey, keepExistingApiKey: value.keepExistingApiKey, clearApiKey: value.clearApiKey,
+    modelOverride: value.modelOverride, thinkingLevel: value.thinkingLevel,
+    orchestratorModel: value.orchestratorModel, executorModel: value.executorModel,
+    executorSource: value.executorSource, nativeExecutorId: value.nativeExecutorId,
+    catalog: value.catalog
+  };
+  var raw;
+  try { raw = window.Android.saveCustomApiProvider(JSON.stringify(payload)); } catch (e) { warn('customApi.save', e); raw = '{"ok":false}'; }
+  var parsed = null;
+  try { parsed = raw && typeof raw === 'string' ? JSON.parse(raw) : raw; } catch (e) {}
+  if (!parsed || !parsed.ok) {
+    if (note) note.textContent = customApiT('Save failed. Check the URL and key.', '保存失败，请检查地址和密钥。', '儲存失敗，請檢查位址和金鑰。');
+    return;
+  }
+  cancelProviderFetch();
+  customApiSelectedId = String(parsed.id || value.id || '');
+  customApiDraft = null;
+  window.dispatchEvent(new Event('agy-custom-models'));
+  if (sec) sec.setAttribute('data-dirty', '0');
+  renderSettingsCustomApiSection(true);
+  note = document.getElementById('agy-custom-api-note');
+  if (relaunchAfter && window.Android && typeof window.Android.relaunchApp === 'function') {
+    if (note) note.textContent = customApiT('Saved. Restarting…', '已保存，正在重启…', '已儲存，正在重啟…');
+    setTimeout(function() { try { window.Android.relaunchApp(); } catch (e) {} }, 150);
+  } else if (note) {
+    note.textContent = customApiT('Saved.', '已保存。', '已儲存。');
   }
 }
 
-function renderSettingsCustomApiSection() {
+function selectProvider(id) {
+  var sec = document.getElementById('agy-settings-custom-api-section');
+  if (sec && sec.getAttribute('data-dirty') === '1' && customApiDraft) {
+    if (!window.confirm(customApiT('Discard unsaved changes?', '放弃未保存的修改？', '放棄未儲存的修改？'))) return;
+  }
+  cancelProviderFetch();
+  customApiSelectedId = id || '';
+  customApiDraft = null;
+  renderSettingsCustomApiSection(true);
+}
+
+function addProvider() {
+  var sec = document.getElementById('agy-settings-custom-api-section');
+  if (sec && sec.getAttribute('data-dirty') === '1' && customApiDraft) {
+    if (!window.confirm(customApiT('Discard unsaved changes?', '放弃未保存的修改？', '放棄未儲存的修改？'))) return;
+  }
+  cancelProviderFetch();
+  customApiSelectedId = '__new__';
+  customApiDraft = normalizeCustomProvider({ id: '', name: '', enabled: true, executorSource: window.__agyNativeExecutors?.length ? 'native' : 'custom', protocol: 'auto', baseUrl: '', hasApiKey: false, modelOverride: '', thinkingLevel: 'auto', orchestratorModel: '', executorModel: '', catalog: [] });
+  renderSettingsCustomApiSection(true);
+}
+
+function fetchCurrentProviderModels() {
+  var sec = document.getElementById('agy-settings-custom-api-section');
+  var draft = customApiDraft;
+  var note = document.getElementById('agy-custom-api-model-desc');
+  var btn = document.getElementById('agy-custom-api-provider-fetch-btn');
+  var value = currentEditorProvider(draft);
+  if (!value.baseUrl || !window.Android || typeof window.Android.fetchCustomApiModels !== 'function') {
+    if (note) note.textContent = customApiT('Enter a URL first.', '请先填写地址。', '請先填寫位址。');
+    return;
+  }
+  var payload = { id: value.id, protocol: value.protocol, baseUrl: value.baseUrl, apiKey: value.apiKey, keepExistingApiKey: value.keepExistingApiKey, clearApiKey: value.clearApiKey };
+  var requestId = '';
+  try { requestId = String(window.Android.fetchCustomApiModels(JSON.stringify(payload)) || ''); } catch (e) { warn('customApi.fetch', e); }
+  if (!requestId) return;
+  customApiFetchRequestId = requestId;
+  if (btn) { btn.disabled = true; btn.textContent = customApiT('Fetching…', '获取中…', '取得中…'); }
+  if (note) note.textContent = customApiT('Fetching models…', '正在获取模型…', '正在取得模型…');
+  if (customApiFetchTimer) clearInterval(customApiFetchTimer);
+  var ticks = 0;
+  customApiFetchTimer = setInterval(function() {
+    ticks++;
+    if (customApiFetchRequestId !== requestId) return;
+    var now = currentEditorProvider(draft);
+    if (draft !== customApiDraft || !sec.isConnected || now.baseUrl !== value.baseUrl || now.protocol !== value.protocol
+        || now.apiKey !== value.apiKey || now.clearApiKey !== value.clearApiKey || now.keepExistingApiKey !== value.keepExistingApiKey) {
+      cancelProviderFetch();
+      return;
+    }
+    var raw = '';
+    try { raw = window.Android.getCustomApiModelsJson(requestId); } catch (e) {}
+    var res = null;
+    try { res = raw && typeof raw === 'string' ? JSON.parse(raw) : raw; } catch (e) {}
+    if (!res || res.fetching) {
+      if (ticks > 80) {
+        cancelProviderFetch();
+        if (note) note.textContent = customApiT('Fetch timed out.', '获取超时。', '取得逾時。');
+      }
+      return;
+    }
+    cancelProviderFetch();
+    var modelInput = document.getElementById('agy-custom-api-provider-model');
+    var models = Array.isArray(res.models) ? res.models.map(String).filter(Boolean) : [];
+    if (res.ok && models.length) {
+      draft.catalog = models.slice();
+      sec.setAttribute('data-dirty', '1');
+      if (modelInput && !modelInput.value) draft.modelOverride = modelInput.value = models[0];
+      syncAllModelSelects(models);
+      if (note) note.textContent = customApiT(models.length + ' models loaded.', '已获取 ' + models.length + ' 个模型。', '已取得 ' + models.length + ' 個模型。');
+    } else if (note) {
+      note.textContent = customApiT('Fetch failed. You can enter a model ID manually.', '获取失败，可以手动输入模型 ID。', '取得失敗，可以手動輸入模型 ID。');
+    }
+  }, 250);
+}
+
+function renderSettingsCustomApiSection(force) {
   if (typeof document === 'undefined') return;
   var container = findModelsSettingsMount();
   if (!container) return;
   var sec = document.getElementById('agy-settings-custom-api-section');
-  if (sec && sec.parentElement === container) {
-    var active = document.activeElement;
-    if ((active && sec.contains(active)) || sec.getAttribute('data-focused') === '1') {
-      return;
-    }
+  if (!force && sec && sec.parentElement === container && sec.querySelector('#agy-custom-api-provider-list')
+      && sec.querySelector('#agy-custom-api-provider-body') && (!customApiDraft || sec.querySelector('#agy-custom-api-provider-key'))) return;
+  cancelProviderFetch();
+  var st = readNativeCustomApiSettings();
+  var providers = st.providers || [];
+  if (!customApiDraft && customApiSelectedId && customApiSelectedId !== '__new__') {
+    var selected = providers.filter(function(p) { return p.id === customApiSelectedId; })[0];
+    if (selected) customApiDraft = cloneCustomProvider(selected);
   }
-
-  var isNew = !sec;
-  if (isNew) {
+  if (!customApiDraft && providers.length === 1) {
+    customApiSelectedId = providers[0].id;
+    customApiDraft = cloneCustomProvider(providers[0]);
+  }
+  {
+    if (sec) sec.remove();
     sec = document.createElement('div');
     sec.id = 'agy-settings-custom-api-section';
     sec.className = 'space-y-2 w-full';
-
     var hdrWrap = document.createElement('div');
     hdrWrap.className = 'flex flex-col gap-1';
     var hdrRow = document.createElement('div');
     hdrRow.className = 'flex items-center justify-between gap-2';
     var h3 = document.createElement('h3');
-    h3.id = 'agy-settings-custom-api-h3';
-    h3.className = 'm-0 font-medium';
-    hdrRow.appendChild(h3);
-
-    var badge = document.createElement('span');
-    badge.id = 'agy-custom-api-status-badge';
-    badge.className = 'text-xs text-muted-foreground';
-    badge.style.cssText = 'font-size:11px;opacity:0.85;';
-    hdrRow.appendChild(badge);
-    hdrWrap.appendChild(hdrRow);
-
+    h3.id = 'agy-settings-custom-api-h3'; h3.className = 'm-0 font-medium';
+    h3.textContent = customApiT('Custom API', '自定义 API', '自訂 API');
+    var addBtn = document.createElement('button');
+    addBtn.id = 'agy-custom-api-add-provider';
+    addBtn.type = 'button';
+    addBtn.className = 'h-8 min-w-8 px-2 rounded-lg bg-secondary text-secondary-foreground border-none cursor-pointer inline-flex items-center justify-center';
+    addBtn.setAttribute('aria-label', customApiT('Add provider', '添加厂商', '新增廠商'));
+    addBtn.title = customApiT('Add provider', '添加厂商', '新增廠商');
+    addBtn.textContent = '+';
+    addBtn.addEventListener('click', addProvider);
+    hdrRow.appendChild(h3); hdrRow.appendChild(addBtn); hdrWrap.appendChild(hdrRow);
     var subtitle = document.createElement('p');
-    subtitle.id = 'agy-settings-custom-api-subtitle';
     subtitle.className = 'm-0 text-sm text-muted-foreground';
+    subtitle.textContent = customApiT('Providers are used only when their model is selected below.', '只有选中厂商的模型时，才使用该厂商。', '只有選中廠商的模型時，才使用該廠商。');
     hdrWrap.appendChild(subtitle);
-
     var card = document.createElement('div');
     card.className = 'agy-card bg-transparent rounded-xl border border-border overflow-hidden divide-y divide-border';
-
-    var fieldStyle = 'box-sizing:border-box;width:100%;padding:8px 10px;border-radius:8px;font-size:13px;line-height:1.4;outline:none;';
-
-    var datalist = document.createElement('datalist');
-    datalist.id = 'agy-custom-api-models-datalist';
-    sec.appendChild(datalist);
-
-    // Row 1: Enable Custom API / Relay
-    var enableRow = document.createElement('div');
-    enableRow.className = 'py-2.5 px-3 w-full bg-transparent flex justify-between gap-3 items-center';
-    var enableLeft = document.createElement('div');
-    enableLeft.className = 'flex-1 min-w-0 flex flex-col gap-0.5';
-    var enableTitle = document.createElement('span');
-    enableTitle.id = 'agy-custom-api-enable-title';
-    var enableDesc = document.createElement('span');
-    enableDesc.id = 'agy-custom-api-enable-desc';
-    enableDesc.className = 'text-sm text-muted-foreground';
-    enableLeft.appendChild(enableTitle);
-    enableLeft.appendChild(enableDesc);
-
-    var toggleBtn = document.createElement('button');
-    toggleBtn.id = 'agy-custom-api-enable-toggle';
-    toggleBtn.type = 'button';
-    toggleBtn.setAttribute('role', 'switch');
-    var thumb = document.createElement('span');
-    toggleBtn.appendChild(thumb);
-    toggleBtn.addEventListener('click', function() {
-      var next = toggleBtn.getAttribute('aria-checked') !== 'true';
-      styleCustomApiSwitch(toggleBtn, next);
-      sec.setAttribute('data-dirty', '1');
-      sec.setAttribute('data-toggle-touched', '1');
-    });
-    enableRow.appendChild(enableLeft);
-    enableRow.appendChild(toggleBtn);
-    card.appendChild(enableRow);
-
-    // Row 2: Protocol
-    var protoRow = document.createElement('div');
-    protoRow.className = 'py-2.5 px-3 w-full bg-transparent flex flex-col gap-1.5';
-    var protoTitle = document.createElement('span');
-    protoTitle.id = 'agy-custom-api-proto-title';
-    var protoSel = document.createElement('select');
-    protoSel.id = 'agy-custom-api-protocol';
-    protoSel.className = 'bg-secondary text-secondary-foreground border-none cursor-pointer';
-    protoSel.style.cssText = fieldStyle;
-    var opts = [
-      { v: 'auto', t: 'Auto-Detect / 自动识别' },
-      { v: 'gemini', t: 'Gemini Native (/v1beta 直通)' },
-      { v: 'openai', t: 'OpenAI Chat (/v1/chat/completions)' },
-      { v: 'openai_responses', t: 'OpenAI Responses (/v1/responses)' },
-      { v: 'anthropic', t: 'Anthropic Messages (/v1/messages)' }
-    ];
-    for (var i = 0; i < opts.length; i++) {
-      var o = document.createElement('option');
-      o.value = opts[i].v;
-      o.textContent = opts[i].t;
-      protoSel.appendChild(o);
-    }
-    protoSel.addEventListener('change', function() {
-      sec.setAttribute('data-dirty', '1');
-    });
-    var protoDesc = document.createElement('span');
-    protoDesc.id = 'agy-custom-api-proto-desc';
-    protoDesc.className = 'text-sm text-muted-foreground';
-    protoRow.appendChild(protoTitle);
-    protoRow.appendChild(protoSel);
-    protoRow.appendChild(protoDesc);
-    card.appendChild(protoRow);
-
-    // Row 3: Base URL
-    var urlRow = document.createElement('div');
-    urlRow.className = 'py-2.5 px-3 w-full bg-transparent flex flex-col gap-1.5';
-    var urlLbl = document.createElement('label');
-    urlLbl.id = 'agy-custom-api-base-url-label';
-    urlLbl.htmlFor = 'agy-custom-api-base-url';
-    var urlInp = document.createElement('input');
-    urlInp.id = 'agy-custom-api-base-url';
-    urlInp.type = 'url';
-    urlInp.placeholder = 'https://your-relay.example.com/v1';
-    urlInp.autocomplete = 'off';
-    urlInp.spellcheck = false;
-    urlInp.className = 'bg-secondary text-secondary-foreground border border-border';
-    urlInp.style.cssText = fieldStyle;
-    protectCustomApiInput(urlInp, sec);
-    urlInp.addEventListener('input', function() {
-      if (urlInp.value && urlInp.value.trim().length > 0 && sec.getAttribute('data-toggle-touched') !== '1') {
-        if (toggleBtn.getAttribute('aria-checked') !== 'true') {
-          styleCustomApiSwitch(toggleBtn, true);
-        }
-      }
-    });
-    var urlDesc = document.createElement('span');
-    urlDesc.id = 'agy-custom-api-base-url-desc';
-    urlDesc.className = 'text-sm text-muted-foreground';
-    urlRow.appendChild(urlLbl);
-    urlRow.appendChild(urlInp);
-    urlRow.appendChild(urlDesc);
-    card.appendChild(urlRow);
-
-    // Row 4: API Key
-    var keyRow = document.createElement('div');
-    keyRow.className = 'py-2.5 px-3 w-full bg-transparent flex flex-col gap-1.5';
-    var keyTop = document.createElement('div');
-    keyTop.className = 'flex items-center justify-between gap-2';
-    var keyLbl = document.createElement('label');
-    keyLbl.id = 'agy-custom-api-key-label';
-    keyLbl.htmlFor = 'agy-custom-api-key';
-    var keyVisBtn = document.createElement('button');
-    keyVisBtn.id = 'agy-custom-api-key-vis-btn';
-    keyVisBtn.type = 'button';
-    keyVisBtn.className = 'px-2.5 py-1 rounded-md text-xs bg-secondary text-secondary-foreground border-none cursor-pointer shrink-0';
-    keyTop.appendChild(keyLbl);
-    keyTop.appendChild(keyVisBtn);
-
-    var keyInp = document.createElement('input');
-    keyInp.id = 'agy-custom-api-key';
-    keyInp.type = 'password';
-    keyInp.placeholder = 'sk-... / AIza...';
-    keyInp.setAttribute('autocomplete', 'new-password');
-    keyInp.setAttribute('autocapitalize', 'off');
-    keyInp.setAttribute('autocorrect', 'off');
-    keyInp.spellcheck = false;
-    keyInp.className = 'bg-secondary text-secondary-foreground border border-border';
-    keyInp.style.cssText = fieldStyle;
-    protectCustomApiInput(keyInp, sec);
-    keyVisBtn.addEventListener('click', function(ev) {
-      ev.preventDefault();
-      ev.stopPropagation();
-      var show = keyInp.type === 'password';
-      keyInp.type = show ? 'text' : 'password';
-      keyVisBtn.textContent = show ? customApiT('Hide', '隐藏', '隱藏') : customApiT('Show', '显示', '顯示');
-    });
-
-    var keyDesc = document.createElement('span');
-    keyDesc.id = 'agy-custom-api-key-desc';
-    keyDesc.className = 'text-sm text-muted-foreground';
-    keyRow.appendChild(keyTop);
-    keyRow.appendChild(keyInp);
-    keyRow.appendChild(keyDesc);
-    card.appendChild(keyRow);
-
-    // Row 5: Main Model + Fetch Models
-    var modelRow = document.createElement('div');
-    modelRow.className = 'py-2.5 px-3 w-full bg-transparent flex flex-col gap-1.5';
-    var modelTop = document.createElement('div');
-    modelTop.className = 'flex items-center justify-between gap-2';
-    var modelLbl = document.createElement('label');
-    modelLbl.id = 'agy-custom-api-model-label';
-    modelLbl.htmlFor = 'agy-custom-api-model';
-    var fetchBtn = document.createElement('button');
-    fetchBtn.id = 'agy-custom-api-fetch-btn';
-    fetchBtn.type = 'button';
-    fetchBtn.className = 'px-2.5 py-1 rounded-md text-xs font-medium bg-secondary text-secondary-foreground border-none cursor-pointer shrink-0';
-    fetchBtn.addEventListener('click', function(ev) {
-      ev.preventDefault();
-      ev.stopPropagation();
-      triggerCustomApiModelFetch();
-    });
-    modelTop.appendChild(modelLbl);
-    modelTop.appendChild(fetchBtn);
-
-    var modelSel = document.createElement('select');
-    modelSel.id = 'agy-custom-api-model-select';
-    modelSel.className = 'bg-secondary text-secondary-foreground border-none cursor-pointer';
-    modelSel.style.cssText = fieldStyle;
-    modelSel.addEventListener('change', function() {
-      var mInp = document.getElementById('agy-custom-api-model');
-      if (mInp && modelSel.value) {
-        mInp.value = modelSel.value;
-        sec.setAttribute('data-dirty', '1');
-      }
-    });
-
-    var modelInp = document.createElement('input');
-    modelInp.id = 'agy-custom-api-model';
-    modelInp.type = 'text';
-    modelInp.setAttribute('list', 'agy-custom-api-models-datalist');
-    modelInp.placeholder = 'gemini-2.5-pro / deepseek-reasoner / claude-sonnet-4-5';
-    modelInp.autocomplete = 'off';
-    modelInp.spellcheck = false;
-    modelInp.className = 'bg-secondary text-secondary-foreground border border-border';
-    modelInp.style.cssText = fieldStyle;
-    protectCustomApiInput(modelInp, sec);
-
-    var modelDesc = document.createElement('span');
-    modelDesc.id = 'agy-custom-api-model-desc';
-    modelDesc.className = 'text-sm text-muted-foreground';
-    modelRow.appendChild(modelTop);
-    modelRow.appendChild(modelSel);
-    modelRow.appendChild(modelInp);
-    modelRow.appendChild(modelDesc);
-    card.appendChild(modelRow);
-
-    // Row 6: Thinking Depth
-    var thinkRow = document.createElement('div');
-    thinkRow.className = 'py-2.5 px-3 w-full bg-transparent flex flex-col gap-1.5';
-    var thinkLbl = document.createElement('label');
-    thinkLbl.id = 'agy-custom-api-thinking-label';
-    thinkLbl.htmlFor = 'agy-custom-api-thinking';
-    var thinkSel = document.createElement('select');
-    thinkSel.id = 'agy-custom-api-thinking';
-    thinkSel.className = 'bg-secondary text-secondary-foreground border-none cursor-pointer';
-    thinkSel.style.cssText = fieldStyle;
-    var thinkOpts = [
-      { v: 'auto', t: customApiT('Auto (Follow Native Level)', '跟随原生思考强度（推荐）', '跟隨原生思考強度（推薦）') },
-      { v: 'off', t: customApiT('Off (Fastest TTFT)', '关闭思考（首字最快）', '關閉思考（首字最快）') },
-      { v: 'minimal', t: customApiT('Minimal (1K budget)', '极简（1K 预算）', '極簡（1K 預算）') },
-      { v: 'low', t: customApiT('Low (2K budget)', '低（2K 预算）', '低（2K 預算）') },
-      { v: 'medium', t: customApiT('Medium (8K budget)', '中（8K 预算）', '中（8K 預算）') },
-      { v: 'high', t: customApiT('High (16K budget)', '高（16K 预算）', '高（16K 預算）') },
-      { v: 'xhigh', t: customApiT('XHigh (32K budget)', '超高（32K 预算）', '超高（32K 預算）') }
-    ];
-    for (var ti = 0; ti < thinkOpts.length; ti++) {
-      var to = document.createElement('option');
-      to.value = thinkOpts[ti].v;
-      to.textContent = thinkOpts[ti].t;
-      thinkSel.appendChild(to);
-    }
-    thinkSel.addEventListener('change', function() {
-      sec.setAttribute('data-dirty', '1');
-    });
-    var thinkDesc = document.createElement('span');
-    thinkDesc.id = 'agy-custom-api-thinking-desc';
-    thinkDesc.className = 'text-sm text-muted-foreground';
-    thinkRow.appendChild(thinkLbl);
-    thinkRow.appendChild(thinkSel);
-    thinkRow.appendChild(thinkDesc);
-    card.appendChild(thinkRow);
-
-    // Row 7: Orchestrator (Planner + Executor) Model Overrides
-    var orchRow = document.createElement('div');
-    orchRow.className = 'py-2.5 px-3 w-full bg-transparent flex flex-col gap-2';
-    var orchTitle = document.createElement('span');
-    orchTitle.id = 'agy-custom-api-orch-title';
-    var orchDesc = document.createElement('span');
-    orchDesc.id = 'agy-custom-api-orch-desc';
-    orchDesc.className = 'text-sm text-muted-foreground';
-
-    var plannerLbl = document.createElement('label');
-    plannerLbl.id = 'agy-custom-api-planner-label';
-    plannerLbl.htmlFor = 'agy-custom-api-planner';
-    plannerLbl.className = 'text-xs text-muted-foreground';
-    var plannerInp = document.createElement('input');
-    plannerInp.id = 'agy-custom-api-planner';
-    plannerInp.type = 'text';
-    plannerInp.setAttribute('list', 'agy-custom-api-models-datalist');
-    plannerInp.placeholder = customApiT('Optional pinned planner', '可选：置顶规划模型 ID', '可選：置頂規劃模型 ID');
-    plannerInp.autocomplete = 'off';
-    plannerInp.spellcheck = false;
-    plannerInp.className = 'bg-secondary text-secondary-foreground border border-border';
-    plannerInp.style.cssText = fieldStyle;
-    protectCustomApiInput(plannerInp, sec);
-
-    var executorLbl = document.createElement('label');
-    executorLbl.id = 'agy-custom-api-executor-label';
-    executorLbl.htmlFor = 'agy-custom-api-executor';
-    executorLbl.className = 'text-xs text-muted-foreground';
-    var executorInp = document.createElement('input');
-    executorInp.id = 'agy-custom-api-executor';
-    executorInp.type = 'text';
-    executorInp.setAttribute('list', 'agy-custom-api-models-datalist');
-    executorInp.placeholder = customApiT('Optional: faster model for execution (blank = selected planner)', '可选：搜索与编辑代码用的快模型（留空跟随规划模型）', '可選：搜尋與編輯程式碼用的快模型（留空跟隨規劃模型）');
-    executorInp.autocomplete = 'off';
-    executorInp.spellcheck = false;
-    executorInp.className = 'bg-secondary text-secondary-foreground border border-border';
-    executorInp.style.cssText = fieldStyle;
-    protectCustomApiInput(executorInp, sec);
-
-    orchRow.appendChild(orchTitle);
-    orchRow.appendChild(orchDesc);
-    orchRow.appendChild(plannerLbl);
-    orchRow.appendChild(plannerInp);
-    orchRow.appendChild(executorLbl);
-    orchRow.appendChild(executorInp);
-    card.appendChild(orchRow);
-
-    // Row 8: Actions (Save / Save & Restart / Reset)
-    var actRow = document.createElement('div');
-    actRow.className = 'py-2.5 px-3 w-full bg-transparent flex flex-col gap-2';
-    var btnRow = document.createElement('div');
-    btnRow.className = 'flex items-center gap-2 flex-wrap';
-
-    var saveRestartBtn = document.createElement('button');
-    saveRestartBtn.id = 'agy-custom-api-save-restart-btn';
-    saveRestartBtn.type = 'button';
-    saveRestartBtn.className = 'px-3 py-1.5 rounded-lg border-none text-xs font-medium bg-primary text-primary-foreground hover:opacity-90 shadow-sm cursor-pointer';
-    saveRestartBtn.addEventListener('click', function() { saveCustomApiForm(true); });
-
-    var saveBtn = document.createElement('button');
-    saveBtn.id = 'agy-custom-api-save-btn';
-    saveBtn.type = 'button';
-    saveBtn.className = 'h-8 px-2.5 rounded-lg text-base gap-1.5 bg-secondary text-secondary-foreground border-none cursor-pointer';
-    saveBtn.addEventListener('click', function() { saveCustomApiForm(false); });
-
-    var resetBtn = document.createElement('button');
-    resetBtn.id = 'agy-custom-api-reset-btn';
-    resetBtn.type = 'button';
-    resetBtn.className = 'h-8 px-2.5 rounded-lg text-base gap-1.5 bg-secondary text-secondary-foreground border-none cursor-pointer';
-    resetBtn.addEventListener('click', function() {
-      try {
-        if (window.Android && typeof window.Android.resetCustomApiSettings === 'function') {
-          window.Android.resetCustomApiSettings();
-          window.dispatchEvent(new Event('agy-custom-models'));
-        }
-        sec.setAttribute('data-dirty', '0');
-        sec.setAttribute('data-toggle-touched', '0');
-        sec.setAttribute('data-focused', '0');
-        populateModelDatalistAndSelect([], '');
-        renderSettingsCustomApiSection();
-        var noteEl = document.getElementById('agy-custom-api-note');
-        if (noteEl) {
-          noteEl.textContent = customApiT(
-            'Reset to official defaults. Restart app to apply.',
-            '已恢复官方默认配置，重启应用后生效。',
-            '已恢復官方預設配置，重啟應用程式後生效。'
-          );
-        }
-      } catch (e) {
-        warn('customApi.reset', e);
-      }
-    });
-
-    btnRow.appendChild(saveRestartBtn);
-    btnRow.appendChild(saveBtn);
-    btnRow.appendChild(resetBtn);
-
-    var note = document.createElement('span');
-    note.id = 'agy-custom-api-note';
-    note.className = 'text-xs text-muted-foreground';
-
-    actRow.appendChild(btnRow);
-    actRow.appendChild(note);
-    card.appendChild(actRow);
-
-    sec.appendChild(hdrWrap);
-    sec.appendChild(card);
+    var list = document.createElement('div');
+    list.id = 'agy-custom-api-provider-list';
+    card.appendChild(list);
+    var body = document.createElement('div');
+    body.id = 'agy-custom-api-provider-body';
+    card.appendChild(body);
+    sec.appendChild(hdrWrap); sec.appendChild(card);
+    container.appendChild(sec);
   }
   if (sec.parentElement !== container) container.appendChild(sec);
-
-  // Sync labels & persisted values
-  var st = readNativeCustomApiSettings();
-  var dirty = sec.getAttribute('data-dirty') === '1';
-
-  var h3El = document.getElementById('agy-settings-custom-api-h3');
-  if (h3El) h3El.textContent = customApiT('Custom API & Relay', '自定义 API 与中转站', '自訂 API 與中轉站');
-
-  var subEl = document.getElementById('agy-settings-custom-api-subtitle');
-  if (subEl) {
-    subEl.textContent = customApiT(
-      'Use official Gemini API Key above for zero-proxy direct access, or enable a third-party Gemini / OpenAI / DeepSeek / Claude relay here.',
-      '使用官方 Gemini API Key 时直接用上方原生入口（零代理延迟）；需要对接第三方 Gemini / OpenAI / DeepSeek / Claude 中转站时在此开启。',
-      '使用官方 Gemini API Key 時直接用上方原生入口（零代理延遲）；需要對接第三方 Gemini / OpenAI / DeepSeek / Claude 中轉站時在此開啟。'
-    );
-  }
-
-  var badgeEl = document.getElementById('agy-custom-api-status-badge');
-  if (badgeEl) {
-    if (st.enabled && st.baseUrl) {
-      badgeEl.textContent = customApiT('Active · ', '已启用 · ', '已啟用 · ') + String(st.resolvedProtocol || st.protocol).toUpperCase();
-    } else {
-      badgeEl.textContent = customApiT('Off (Official)', '未启用（官方直连）', '未啟用（官方直連）');
+  var listEl = document.getElementById('agy-custom-api-provider-list');
+  if (listEl) {
+    while (listEl.firstChild) listEl.removeChild(listEl.firstChild);
+    providers.forEach(function(p) {
+      var row = document.createElement('div');
+      row.className = 'py-2.5 px-3 w-full bg-transparent flex justify-between gap-3 items-center';
+      var nameBtn = document.createElement('button');
+      nameBtn.type = 'button';
+      nameBtn.className = 'min-w-0 flex-1 text-left bg-transparent border-none cursor-pointer p-0';
+      nameBtn.textContent = p.name || p.baseUrl;
+      nameBtn.setAttribute('data-provider-id', p.id);
+      nameBtn.addEventListener('click', function() { selectProvider(p.id); });
+      var state = document.createElement('span');
+      state.className = 'text-sm text-muted-foreground shrink-0';
+      state.textContent = p.enabled ? '' : customApiT('Off', '已关闭', '已關閉');
+      row.appendChild(nameBtn); row.appendChild(state); listEl.appendChild(row);
+    });
+    if (!providers.length) {
+      var empty = document.createElement('div');
+      empty.className = 'py-2.5 px-3 text-sm text-muted-foreground';
+      empty.textContent = customApiT('No providers.', '尚未添加厂商。', '尚未新增廠商。');
+      listEl.appendChild(empty);
     }
   }
-
-  var enableTitleEl = document.getElementById('agy-custom-api-enable-title');
-  if (enableTitleEl) enableTitleEl.textContent = customApiT('Enable Custom API Relay', '启用自定义 API 中转', '啟用自訂 API 中轉');
-  var enableDescEl = document.getElementById('agy-custom-api-enable-desc');
-  if (enableDescEl) {
-    enableDescEl.textContent = customApiT(
-      'Choose a relay model in chat or under Orchestrator. Official models still use Google.',
-      '在聊天模型列表或编排器子菜单选择中转模型。选择官方模型仍走官方接口。',
-      '在聊天模型清單或編排器子選單選擇中轉模型。選擇官方模型仍使用官方介面。'
-    );
+  var bodyEl = document.getElementById('agy-custom-api-provider-body');
+  if (!bodyEl) return;
+  while (bodyEl.firstChild) bodyEl.removeChild(bodyEl.firstChild);
+  if (!customApiDraft) return;
+  var draft = customApiDraft;
+  var fieldStyle = 'box-sizing:border-box;width:100%;padding:8px 10px;border-radius:8px;font-size:13px;line-height:1.4;outline:none;';
+  var fieldClass = 'bg-secondary text-secondary-foreground border border-border';
+  function draftFieldFor(input) {
+    var id = input.id || '';
+    if (id === 'agy-custom-api-provider-name') return 'name';
+    if (id === 'agy-custom-api-provider-protocol') return 'protocol';
+    if (id === 'agy-custom-api-provider-base-url') return 'baseUrl';
+    if (id === 'agy-custom-api-provider-model') return 'modelOverride';
+    if (id === 'agy-custom-api-provider-thinking') return 'thinkingLevel';
+    if (id === 'agy-custom-api-provider-planner') return 'orchestratorModel';
+    if (id === 'agy-custom-api-provider-executor') return 'executorModel';
+    return '';
   }
-
-  var protoTitleEl = document.getElementById('agy-custom-api-proto-title');
-  if (protoTitleEl) protoTitleEl.textContent = customApiT('API Protocol', '接口协议', '介面協議');
-  var protoDescEl = document.getElementById('agy-custom-api-proto-desc');
-  if (protoDescEl) {
-    protoDescEl.textContent = customApiT(
-      'Auto detects protocol from URL and model name. Pick Gemini Native for /v1beta relays.',
-      '默认按 URL 和模型名自动识别；Gemini 中转站可直接选 Gemini Native (/v1beta 直通)。',
-      '預設依 URL 與模型名自動識別；Gemini 中轉站可直接選 Gemini Native (/v1beta 直通)。'
-    );
+  function addField(labelText, input) {
+    var made = makeFieldRow(sec, labelText);
+    input.className = fieldClass; if (input.tagName !== 'SELECT') input.style.cssText = fieldStyle;
+    protectCustomApiInput(input, sec);
+    function onEdit() {
+      sec.setAttribute('data-dirty', '1');
+      var field = draftFieldFor(input);
+      if ((field === 'baseUrl' || field === 'protocol') && draft[field] !== input.value) cancelProviderFetch(true);
+      if (field) syncDraftField(draft, field, input.value);
+    }
+    input.addEventListener('input', onEdit);
+    input.addEventListener('change', onEdit);
+    made.row.appendChild(input); bodyEl.appendChild(made.row); return input;
   }
-
-  var urlLblEl = document.getElementById('agy-custom-api-base-url-label');
-  if (urlLblEl) urlLblEl.textContent = customApiT('API Base URL', 'API Base URL', 'API Base URL');
-  var urlDescEl = document.getElementById('agy-custom-api-base-url-desc');
-  if (urlDescEl) {
-    urlDescEl.textContent = customApiT(
-      'Relay root URL (e.g. https://api.deepseek.com or https://your-relay.com/v1).',
-      '填写中转站地址（如 https://api.deepseek.com 或 https://your-relay.com/v1）。',
-      '填寫中轉站位址（如 https://api.deepseek.com 或 https://your-relay.com/v1）。'
-    );
+  var toggleRow = document.createElement('div');
+  toggleRow.className = 'py-2.5 px-3 w-full bg-transparent flex justify-between gap-3 items-center';
+  var toggleLabel = document.createElement('span');
+  toggleLabel.textContent = draft.name || customApiT('New provider', '新厂商', '新廠商');
+  var toggleBtn = document.createElement('button');
+  toggleBtn.id = 'agy-custom-api-provider-enabled'; toggleBtn.type = 'button'; toggleBtn.setAttribute('role', 'switch');
+  toggleBtn.appendChild(document.createElement('span'));
+  toggleBtn.addEventListener('click', function() { var on = toggleBtn.getAttribute('aria-checked') !== 'true'; styleCustomApiSwitch(toggleBtn, on); sec.setAttribute('data-dirty', '1'); syncDraftField(customApiDraft, 'enabled', on); });
+  toggleRow.appendChild(toggleLabel); toggleRow.appendChild(toggleBtn); bodyEl.appendChild(toggleRow);
+  styleCustomApiSwitch(toggleBtn, draft.enabled);
+  var nameInp = document.createElement('input'); nameInp.id = 'agy-custom-api-provider-name'; nameInp.type = 'text'; nameInp.value = draft.name || ''; nameInp.placeholder = customApiT('Name', '名称', '名稱'); nameInp.autocomplete = 'off'; nameInp.spellcheck = false; addField(customApiT('Name', '名称', '名稱'), nameInp);
+  var protoSel = document.createElement('select'); protoSel.id = 'agy-custom-api-provider-protocol'; protoSel.className = 'bg-secondary text-secondary-foreground border-none cursor-pointer'; protoSel.style.cssText = fieldStyle;
+  [['auto', customApiT('Auto', '自动', '自動')], ['gemini', 'Gemini'], ['openai', 'OpenAI Chat'], ['openai_responses', 'OpenAI Responses'], ['anthropic', 'Anthropic']].forEach(function(o) { var opt = document.createElement('option'); opt.value = o[0]; opt.textContent = o[1]; protoSel.appendChild(opt); });
+  protoSel.value = draft.protocol || 'auto'; addField(customApiT('Protocol', '协议', '協議'), protoSel);
+  var urlInp = document.createElement('input'); urlInp.id = 'agy-custom-api-provider-base-url'; urlInp.type = 'url'; urlInp.value = draft.baseUrl || ''; urlInp.placeholder = 'https://example.com/v1'; urlInp.autocomplete = 'off'; urlInp.spellcheck = false; addField(customApiT('Base URL', '地址', '位址'), urlInp);
+  var keyRowMade = makeFieldRow(sec, customApiT('API key', 'API 密钥', 'API 金鑰'));
+  var keyTop = document.createElement('div'); keyTop.className = 'flex items-center justify-between gap-2';
+  var keyLbl = keyRowMade.label;
+  var clearBtn = document.createElement('button'); clearBtn.type = 'button'; clearBtn.className = 'h-8 px-2.5 rounded-lg text-base gap-1.5 bg-secondary text-secondary-foreground border-none cursor-pointer'; clearBtn.textContent = customApiT('Clear saved key', '清除已保存密钥', '清除已儲存金鑰');
+  var keyInp = document.createElement('input'); keyInp.id = 'agy-custom-api-provider-key'; keyInp.type = 'password'; keyInp.value = ''; keyInp.placeholder = draft.hasApiKey ? customApiT('Saved key — leave blank to keep', '已保存密钥，留空保持', '已儲存金鑰，留空保持') : ''; keyInp.setAttribute('autocomplete', 'new-password'); keyInp.setAttribute('autocapitalize', 'off'); keyInp.setAttribute('autocorrect', 'off'); keyInp.spellcheck = false; keyInp.className = fieldClass; keyInp.style.cssText = fieldStyle; protectCustomApiInput(keyInp, sec);
+  keyInp.addEventListener('input', function() { cancelProviderFetch(true); keyInp.removeAttribute('data-clear'); sec.setAttribute('data-dirty', '1'); });
+  clearBtn.addEventListener('click', function() { cancelProviderFetch(true); keyInp.value = ''; keyInp.placeholder = ''; keyInp.setAttribute('data-clear', '1'); sec.setAttribute('data-dirty', '1'); if (draft) draft.hasApiKey = false; });
+  keyTop.appendChild(keyLbl); keyTop.appendChild(clearBtn); keyRowMade.row.appendChild(keyTop); keyRowMade.row.appendChild(keyInp); bodyEl.appendChild(keyRowMade.row);
+  var modelRowMade = makeFieldRow(sec, customApiT('Pinned model', '置顶模型', '置頂模型'));
+  var modelTop = document.createElement('div'); modelTop.className = 'flex items-center justify-between gap-2';
+  var modelLbl = modelRowMade.label;
+  var fetchBtn = makeBtn(customApiT('Fetch models', '获取模型', '取得模型'), false, 'agy-custom-api-provider-fetch-btn');
+  fetchBtn.addEventListener('click', function(ev) { ev.preventDefault(); fetchCurrentProviderModels(); });
+  modelTop.appendChild(modelLbl); modelTop.appendChild(fetchBtn);
+  function addModelSelect(input, field, label) {
+    var select = document.createElement('select');
+    select.id = input.id + '-select';
+    select.setAttribute('aria-label', label);
+    select.className = 'bg-secondary text-secondary-foreground border-none cursor-pointer';
+    select.style.cssText = fieldStyle;
+    select.addEventListener('change', function() {
+      if (!select.value) return;
+      input.value = select.value;
+      syncDraftField(draft, field, input.value);
+    });
+    input.addEventListener('input', function() {
+      select.value = draft.catalog.indexOf(input.value) >= 0 ? input.value : '';
+    });
+    input.parentNode.insertBefore(select, input);
   }
-
-  var keyLblEl = document.getElementById('agy-custom-api-key-label');
-  if (keyLblEl) keyLblEl.textContent = customApiT('API Key', 'API Key', 'API Key');
-  var keyVisEl = document.getElementById('agy-custom-api-key-vis-btn');
-  var keyInpEl = document.getElementById('agy-custom-api-key');
-  if (keyVisEl && keyInpEl) {
-    keyVisEl.textContent = keyInpEl.type === 'text'
-      ? customApiT('Hide', '隐藏', '隱藏')
-      : customApiT('Show', '显示', '顯示');
+  var catalog = draft.catalog || [];
+  var modelInp = document.createElement('input'); modelInp.id = 'agy-custom-api-provider-model'; modelInp.type = 'text'; modelInp.value = draft.modelOverride || ''; modelInp.autocomplete = 'off'; modelInp.spellcheck = false; modelInp.className = fieldClass; modelInp.style.cssText = fieldStyle; protectCustomApiInput(modelInp, sec);
+  modelInp.addEventListener('input', function() { syncDraftField(draft, 'modelOverride', modelInp.value); });
+  var modelDesc = document.createElement('span'); modelDesc.id = 'agy-custom-api-model-desc'; modelDesc.className = 'text-sm text-muted-foreground'; modelDesc.textContent = catalog.length ? catalog.length + customApiT(' models loaded.', ' 个模型。', ' 個模型。') : '';
+  modelRowMade.row.appendChild(modelTop); modelRowMade.row.appendChild(modelInp); modelRowMade.row.appendChild(modelDesc); bodyEl.appendChild(modelRowMade.row);
+  var thinkSel = document.createElement('select'); thinkSel.id = 'agy-custom-api-provider-thinking'; thinkSel.className = 'bg-secondary text-secondary-foreground border-none cursor-pointer'; thinkSel.style.cssText = fieldStyle;
+  [['auto', customApiT('Follow native', '跟随原生', '跟隨原生')], ['off', customApiT('Off', '关闭', '關閉')], ['minimal', 'Minimal'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['xhigh', 'XHigh']].forEach(function(o) { var opt = document.createElement('option'); opt.value = o[0]; opt.textContent = o[1]; thinkSel.appendChild(opt); });
+  thinkSel.value = draft.thinkingLevel || 'auto'; addField(customApiT('Default thinking', '默认思考强度', '預設思考強度'), thinkSel);
+  var plannerInp = document.createElement('input'); plannerInp.id = 'agy-custom-api-provider-planner'; plannerInp.type = 'text'; plannerInp.value = draft.orchestratorModel || ''; plannerInp.autocomplete = 'off'; plannerInp.spellcheck = false; addField(customApiT('Planner model', '规划模型', '規劃模型'), plannerInp);
+  var source = document.createElement('select');
+  source.id = 'agy-custom-api-executor-source';
+  source.style.cssText = fieldStyle;
+  [['native', customApiT('Built-in models', '内置模型', '內建模型')],
+   ['custom', customApiT('Current API provider', '当前 API 厂商', '目前 API 廠商')]].forEach(function(pair) {
+    var item = document.createElement('option');
+    item.value = pair[0]; item.textContent = pair[1]; item.selected = draft.executorSource === item.value;
+    source.appendChild(item);
+  });
+  addField(customApiT('Executor source', '执行模型来源', '執行模型來源'), source);
+  var nativeSelect = document.createElement('select');
+  nativeSelect.id = 'agy-custom-api-native-executor';
+  nativeSelect.style.cssText = fieldStyle;
+  addField(customApiT('Executor model', '执行模型', '執行模型'), nativeSelect);
+  nativeSelect.addEventListener('change', function() { syncDraftField(draft, 'nativeExecutorId', nativeSelect.value); });
+  refreshNativeExecutors();
+  var executorInp = document.createElement('input'); executorInp.id = 'agy-custom-api-provider-executor'; executorInp.type = 'text'; executorInp.value = draft.executorModel || ''; executorInp.autocomplete = 'off'; executorInp.spellcheck = false; addField(customApiT('Executor model (blank uses the same model as the planner)', '执行模型（留空使用规划模型，即同一模型）', '執行模型（留空使用規劃模型，即同一模型）'), executorInp);
+  function showExecutorSource() {
+    var native = draft.executorSource === 'native';
+    nativeSelect.parentNode.style.display = native ? '' : 'none';
+    executorInp.parentNode.style.display = native ? 'none' : '';
   }
-  var keyDescEl = document.getElementById('agy-custom-api-key-desc');
-  if (keyDescEl) {
-    keyDescEl.textContent = st.hasApiKey
-      ? customApiT('Saved key: ' + st.apiKeyPreview + ' (leave blank to keep).', '已保存密钥：' + st.apiKeyPreview + '（留空则保持不变）。', '已儲存金鑰：' + st.apiKeyPreview + '（留空則保持不變）。')
-      : customApiT('Stored locally on this device only.', '仅保存在本机，不会上传到第三方。', '僅儲存在本機，不會上傳至第三方。');
+  source.addEventListener('change', function() {
+    syncDraftField(draft, 'executorSource', source.value);
+    showExecutorSource();
+  });
+  showExecutorSource();
+  addModelSelect(modelInp, 'modelOverride', modelLbl.textContent);
+  addModelSelect(plannerInp, 'orchestratorModel', customApiT('Planner model', '规划模型', '規劃模型'));
+  addModelSelect(executorInp, 'executorModel', customApiT('Executor model', '执行模型', '執行模型'));
+  syncAllModelSelects(catalog);
+  var actRow = document.createElement('div'); actRow.className = 'py-2.5 px-3 w-full bg-transparent flex flex-col gap-2';
+  var btnRow = document.createElement('div'); btnRow.className = 'flex items-center gap-2 flex-wrap';
+  var saveRestartBtn = makeBtn(customApiT('Save & Restart', '保存并重启', '儲存並重啟'), true); saveRestartBtn.id = 'agy-custom-api-provider-save-restart-btn'; saveRestartBtn.addEventListener('click', function() { saveSelectedProvider(true); });
+  var saveBtn = makeBtn(customApiT('Save', '保存', '儲存'), false); saveBtn.id = 'agy-custom-api-provider-save-btn'; saveBtn.addEventListener('click', function() { saveSelectedProvider(false); });
+  var cancelBtn = makeBtn(customApiT('Cancel', '取消', '取消'), false); cancelBtn.id = 'agy-custom-api-provider-cancel-btn'; cancelBtn.addEventListener('click', function() { cancelProviderFetch(); sec.setAttribute('data-dirty', '0'); customApiDraft = null; if (customApiSelectedId === '__new__') customApiSelectedId = ''; renderSettingsCustomApiSection(true); });
+  var deleteBtn = null;
+  if (draft.id) {
+    deleteBtn = makeBtn(customApiT('Delete', '删除', '刪除'), false); deleteBtn.id = 'agy-custom-api-provider-delete-btn';
+    deleteBtn.addEventListener('click', function() {
+      if (!window.confirm(customApiT('Delete this provider?', '删除这个厂商？', '刪除這家廠商？'))) return;
+      var result;
+      try {
+        result = window.Android.deleteCustomApiProvider(draft.id);
+        if (typeof result === 'string') result = JSON.parse(result);
+      } catch (e) { result = null; }
+      if (!result || !result.ok) {
+        note.textContent = customApiT('Delete failed.', '删除失败。', '刪除失敗。');
+        return;
+      }
+      cancelProviderFetch();
+      customApiDraft = null; customApiSelectedId = ''; sec.setAttribute('data-dirty', '0');
+      window.dispatchEvent(new Event('agy-custom-models'));
+      renderSettingsCustomApiSection(true);
+    });
   }
-
-  var modelLblEl = document.getElementById('agy-custom-api-model-label');
-  if (modelLblEl) modelLblEl.textContent = customApiT('Pinned model ID', '置顶模型 ID', '置頂模型 ID');
-  var fetchBtnEl = document.getElementById('agy-custom-api-fetch-btn');
-  if (fetchBtnEl && !fetchBtnEl.disabled) {
-    fetchBtnEl.textContent = customApiT('Fetch Models', '获取模型', '取得模型');
-  }
-  var modelDescEl = document.getElementById('agy-custom-api-model-desc');
-  if (modelDescEl && !modelDescEl.textContent) {
-    modelDescEl.textContent = customApiT(
-      'Fetch models or enter an ID. The pinned model appears first in Custom API.',
-      '获取模型或手动输入 ID。置顶模型排在自定义 API 列表最前面。',
-      '取得模型或手動輸入 ID。置頂模型排在自訂 API 清單最前面。'
-    );
-  }
-
-  var thinkLblEl = document.getElementById('agy-custom-api-thinking-label');
-  if (thinkLblEl) thinkLblEl.textContent = customApiT('Thinking Effort', '思考深度', '思考深度');
-  var thinkDescEl = document.getElementById('agy-custom-api-thinking-desc');
-  if (thinkDescEl) {
-    thinkDescEl.textContent = customApiT(
-      'Auto keeps the client native thinking config (recommended for Gemini). Set Off for fastest first token.',
-      '“跟随原生”保留客户端自带思考配置（同协议 Gemini 推荐）；选“关闭”可获得最快首字速度。',
-      '「跟隨原生」保留用戶端自帶思考配置（同協議 Gemini 推薦）；選「關閉」可獲得最快首字速度。'
-    );
-  }
-
-  var orchTitleEl = document.getElementById('agy-custom-api-orch-title');
-  if (orchTitleEl) orchTitleEl.textContent = customApiT('Orchestrator Role Models (Optional)', '编排器角色模型（可选）', '編排器角色模型（可選）');
-  var orchDescEl = document.getElementById('agy-custom-api-orch-desc');
-  if (orchDescEl) {
-    orchDescEl.textContent = customApiT(
-      'Pin a planner in Orchestrator. The executor follows the selected relay planner unless specified.',
-      '规划模型置顶显示在编排器子菜单中。选择中转模型编排时，执行模型留空则跟随所选规划模型。',
-      '規劃模型置頂顯示在編排器子選單中。選擇中轉模型編排時，執行模型留空則跟隨所選規劃模型。'
-    );
-  }
-  var plannerLblEl = document.getElementById('agy-custom-api-planner-label');
-  if (plannerLblEl) plannerLblEl.textContent = customApiT('Orchestrator Model (Planner)', '编排器模型（规划 / Planner）', '編排器模型（規劃 / Planner）');
-  var executorLblEl = document.getElementById('agy-custom-api-executor-label');
-  if (executorLblEl) executorLblEl.textContent = customApiT('Executor Model', '执行器模型（执行 / Executor）', '執行器模型（執行 / Executor）');
-
-  var saveRestartBtnEl = document.getElementById('agy-custom-api-save-restart-btn');
-  if (saveRestartBtnEl) saveRestartBtnEl.textContent = customApiT('Save & Restart', '保存并重启', '儲存並重啟');
-  var saveBtnEl = document.getElementById('agy-custom-api-save-btn');
-  if (saveBtnEl) saveBtnEl.textContent = customApiT('Save Only', '仅保存', '僅儲存');
-  var resetBtnEl = document.getElementById('agy-custom-api-reset-btn');
-  if (resetBtnEl) resetBtnEl.textContent = customApiT('Reset', '恢复默认', '恢復預設');
-
-  if (!dirty) {
-    styleCustomApiSwitch(document.getElementById('agy-custom-api-enable-toggle'), st.enabled);
-    var pSel = document.getElementById('agy-custom-api-protocol');
-    if (pSel) pSel.value = st.protocol || 'auto';
-    var uInp = document.getElementById('agy-custom-api-base-url');
-    if (uInp) uInp.value = st.baseUrl || '';
-    var mInp = document.getElementById('agy-custom-api-model');
-    if (mInp) mInp.value = st.modelOverride || '';
-    var tSel = document.getElementById('agy-custom-api-thinking');
-    if (tSel) tSel.value = st.thinkingLevel || 'auto';
-    var plInp = document.getElementById('agy-custom-api-planner');
-    if (plInp) plInp.value = st.orchestratorModel || '';
-    var exInp = document.getElementById('agy-custom-api-executor');
-    if (exInp) exInp.value = st.executorModel || '';
-
-    populateModelDatalistAndSelect(st.catalog || [], st.modelOverride || '');
-  }
+  btnRow.appendChild(saveRestartBtn); btnRow.appendChild(saveBtn); btnRow.appendChild(cancelBtn); if (deleteBtn) btnRow.appendChild(deleteBtn);
+  var note = document.createElement('span'); note.id = 'agy-custom-api-note'; note.className = 'text-xs text-muted-foreground';
+  actRow.appendChild(btnRow); actRow.appendChild(note); bodyEl.appendChild(actRow);
 }
 
 (function installCustomApiSettingsObserver() {
@@ -840,39 +558,26 @@ function renderSettingsCustomApiSection() {
     scheduled = true;
     setTimeout(function() {
       scheduled = false;
-      try {
-        renderSettingsCustomApiSection();
-      } catch (e) {
-        warn('customApi.render', e);
-      }
+      try { renderSettingsCustomApiSection(false); } catch (e) { warn('customApi.render', e); }
     }, 100);
   }
   try {
     var obs = new MutationObserver(function(mutations) {
       var removedMount = false;
       for (var i = 0; i < mutations.length; i++) {
-        if (mutations[i].target.closest?.('#agy-settings-custom-api-section')) continue;
+        if (mutations[i].target.closest && mutations[i].target.closest('#agy-settings-custom-api-section')) continue;
         if (mutations[i].removedNodes && mutations[i].removedNodes.length > 0) {
           for (var j = 0; j < mutations[i].removedNodes.length; j++) {
             var removed = mutations[i].removedNodes[j];
-            if (removed && removed.nodeType === 1 && (removed.id === 'agy-models-custom-api-anchor' || removed.querySelector?.('#agy-models-custom-api-anchor'))) {
-              removedMount = true;
-            }
+            if (removed && removed.nodeType === 1 && (removed.id === 'agy-settings-custom-api-section' || removed.id === 'agy-models-custom-api-anchor' || removed.querySelector?.('#agy-models-custom-api-anchor'))) removedMount = true;
           }
         }
-if (removedMount || (mutations[i].addedNodes && mutations[i].addedNodes.length > 0)) {
-          if (findModelsSettingsMount()) {
-            scheduleRender();
-            return;
-          }
+        if (removedMount || (mutations[i].addedNodes && mutations[i].addedNodes.length > 0)) {
+          if (findModelsSettingsMount()) { scheduleRender(); return; }
         }
       }
     });
-    function observeSettings() {
-      obs.observe(document.body, { childList: true, subtree: true });
-      if (findModelsSettingsMount()) scheduleRender();
-    }
-    if (document.body) observeSettings();
-    else document.addEventListener('DOMContentLoaded', observeSettings);
+    function observeSettings() { obs.observe(document.body, { childList: true, subtree: true }); if (findModelsSettingsMount()) scheduleRender(); }
+    if (document.body) observeSettings(); else document.addEventListener('DOMContentLoaded', observeSettings);
   } catch (e) {}
 })();

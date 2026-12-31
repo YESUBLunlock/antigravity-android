@@ -22,7 +22,7 @@
 
 **Antigravity for Android** packages official Google Antigravity (Linux ARM64 `2.43.10`) as a standalone Android APK running directly in Android userspace (Bionic + bundled glibc loader) without PRoot, chroot, or virtualization.
 
-This repository integrates features from both [werdio325-png/antigravity-android](https://github.com/werdio325-png/antigravity-android) and [Yhoanes/antigravity-android](https://github.com/Yhoanes/antigravity-android), keeping a consistent debug signing key for in-place upgrades, a Desktop Mode toggle, and working `2.41.2` builds for both standard and `--region-bypass` editions.
+This repository integrates features from both [werdio325-png/antigravity-android](https://github.com/werdio325-png/antigravity-android) and [Yhoanes/antigravity-android](https://github.com/Yhoanes/antigravity-android), keeping a consistent debug signing key for in-place upgrades, a Desktop Mode toggle, and working `2.43.10` builds for both standard and `--region-bypass` editions.
 
 ---
 

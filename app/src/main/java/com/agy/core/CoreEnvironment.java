@@ -82,11 +82,8 @@ public final class CoreEnvironment {
             env.put("CLOUD_CODE_URL", effectiveCloudCodeUrl);
             env.put("GOOGLE_GEMINI_BASE_URL", effectiveApiUrl);
             env.put("GOOGLE_VERTEX_BASE_URL", effectiveApiUrl);
-            // The proxy, not the core, owns the relay key. Keep native OAuth/BYOK intact.
-            Log.i(TAG, "core env: custom API protocol="
-                    + CustomApiPrefs.getProtocol(rm.appContext())
-                    + " endpoint=" + effectiveApiUrl
-                    + " cloudCodeUrl=" + effectiveCloudCodeUrl);
+            // The proxy owns provider keys; native OAuth/BYOK stay unchanged.
+            Log.i(TAG, "core env: custom API endpoint=" + effectiveApiUrl);
         }
         // Configure browser and desktop environment so core OAuth/open tools find the browser
         File xdgOpen = new File(bin, "xdg-open");

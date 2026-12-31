@@ -583,162 +583,136 @@ public final class AndroidBridge {
     }
 
     @JavascriptInterface
-    public String getCustomApiSettingsJson() {
+    public String getCustomApiSettingsJson(String authToken) {
+        if (!isAuthorized(authToken)) return "{\"providers\":[],\"proxyActive\":false,\"enabled\":false}";
         try {
-            boolean enabled = com.agy.core.CustomApiPrefs.isEnabled(appContext);
-            String protocol = com.agy.core.CustomApiPrefs.getProtocol(appContext);
-            String baseUrl = com.agy.core.CustomApiPrefs.getBaseUrl(appContext);
-            String apiKey = com.agy.core.CustomApiPrefs.getApiKey(appContext);
-            String modelOverride = com.agy.core.CustomApiPrefs.getModelOverride(appContext);
-            String resolved = com.agy.core.CustomApiPrefs.resolveProtocol(protocol, baseUrl, modelOverride);
-            String proxyUrl = com.agy.core.CoreRuntimeState.customApiProxyUrl;
-            String effective = com.agy.core.CustomApiPrefs.resolveEffectiveApiServerUrl(appContext, proxyUrl);
-            String preview = "";
-            if (!apiKey.isEmpty()) {
-                preview = apiKey.length() <= 8
-                        ? "****"
-                        : apiKey.substring(0, 4) + "..." + apiKey.substring(apiKey.length() - 4);
-            }
             org.json.JSONObject o = new org.json.JSONObject();
-            o.put("enabled", enabled);
-            o.put("protocol", protocol);
-            o.put("resolvedProtocol", resolved);
-            o.put("baseUrl", baseUrl);
-            o.put("hasApiKey", !apiKey.isEmpty());
-            o.put("apiKeyPreview", preview);
-            o.put("modelOverride", modelOverride);
-            o.put("catalog", new org.json.JSONArray(com.agy.core.CustomApiPrefs.getCatalog(appContext)));
-            o.put("thinkingLevel", com.agy.core.CustomApiPrefs.getThinkingLevel(appContext));
-            o.put("orchestratorMode", com.agy.core.CustomApiPrefs.getOrchestratorMode(appContext));
-            o.put("orchestratorModel", com.agy.core.CustomApiPrefs.getOrchestratorModel(appContext));
-            o.put("executorModel", com.agy.core.CustomApiPrefs.getExecutorModel(appContext));
-            o.put("orchestratorThinking", com.agy.core.CustomApiPrefs.getOrchestratorThinking(appContext));
-            o.put("proxyActive", proxyUrl != null && !proxyUrl.isEmpty());
-            o.put("effectiveEndpoint", effective);
+            o.put("providers", new org.json.JSONArray(com.agy.core.CustomApiPrefs.getProvidersSanitizedJson(appContext)));
+            o.put("proxyActive", com.agy.core.CoreRuntimeState.customApiProxyUrl != null && !com.agy.core.CoreRuntimeState.customApiProxyUrl.isEmpty());
+            o.put("enabled", com.agy.core.CustomApiPrefs.isEnabled(appContext));
             return o.toString();
         } catch (Throwable t) {
-            return "{\"enabled\":false,\"protocol\":\"auto\",\"baseUrl\":\"\"}";
+            return "{\"providers\":[],\"proxyActive\":false,\"enabled\":false}";
         }
     }
 
     @JavascriptInterface
-    public String customApiRouteAuth(String authToken, String model, String executor, String executorId) {
-        if (!isAuthorized(authToken) || !com.agy.core.CustomApiPrefs.isEnabled(appContext)
-                || com.agy.core.CoreRuntimeState.customApiProxyUrl == null) return "";
-        return com.agy.core.CustomApiRoutes.register(model, executor, executorId);
-    }
-
-    // Fetching can precede Save. Associate results with the exact saved relay, not just its URL.
-    private String fetchedUrl, fetchedProtocol, fetchedKey, fetchedModels;
-
-    private synchronized void persistMatchingCatalog() {
-        if (fetchedModels != null && fetchedUrl.equals(com.agy.core.CustomApiPrefs.getBaseUrl(appContext))
-                && fetchedProtocol.equals(com.agy.core.CustomApiPrefs.getProtocol(appContext))
-                && fetchedKey.equals(com.agy.core.CustomApiPrefs.getApiKey(appContext))) {
-            com.agy.core.CustomApiPrefs.setCatalog(appContext, fetchedModels);
+    public synchronized String customApiRouteAuth(String authToken, String model, String providerId, String executor,
+                                                  String executorId, String thinkingLevel, String pairing) {
+        if (!isAuthorized(authToken) || com.agy.core.CoreRuntimeState.customApiProxyUrl == null) return "";
+        org.json.JSONObject provider = com.agy.core.CustomApiPrefs.snapshotProvider(appContext, String.valueOf(providerId));
+        if (provider == null) return "";
+        String selected = model == null ? "" : model.trim();
+        String exec = executor == null ? "" : executor.trim();
+        if (!com.agy.core.CustomApiPrefs.providerAllowsModel(appContext, String.valueOf(providerId), selected)) return "";
+        String worker = executorId == null ? "" : executorId.trim();
+        if (pairing == null || pairing.isEmpty()) {
+            if (!exec.isEmpty() || !worker.isEmpty()) return "";
+            return com.agy.core.CustomApiRoutes.register(selected, providerId, "", "", thinkingLevel);
+        }
+        try {
+            org.json.JSONObject pair = new org.json.JSONObject(pairing);
+            boolean nativeExecutor = pair.getBoolean("native");
+            if (nativeExecutor != "native".equals(provider.optString("executorSource"))) return "";
+            String plannerId = pair.getString("plannerId").trim();
+            if (worker.isEmpty() || plannerId.isEmpty()) return "";
+            if (nativeExecutor) {
+                String configured = provider.optString("nativeExecutorId", "");
+                if (!exec.isEmpty() || (!configured.isEmpty() && !configured.equals(worker))) return "";
+            } else {
+                String configured = provider.optString("executorModel", "");
+                if (!exec.equals(configured.isEmpty() ? selected : configured)
+                        || !com.agy.core.CustomApiPrefs.providerAllowsModel(appContext, providerId, exec)) return "";
+            }
+            return com.agy.core.CustomApiRoutes.register(selected, providerId, exec, worker, thinkingLevel,
+                    nativeExecutor, plannerId, pair.optString("plannerKey", ""), pair.optString("executorKey", ""),
+                    pair.getInt("plannerValue"), pair.getInt("executorValue"));
+        } catch (org.json.JSONException invalid) {
+            return "";
         }
     }
 
     @JavascriptInterface
-    public synchronized boolean setCustomApiSettingsAuth(String authToken, boolean enabled, String protocol,
-                                            String baseUrl, String apiKey, boolean keepExistingApiKey,
-                                            String modelOverride) {
-        if (!isAuthorized(authToken)) return false;
-        String finalKey = keepExistingApiKey
-                ? com.agy.core.CustomApiPrefs.getApiKey(appContext)
-                : (apiKey == null ? "" : apiKey);
-        com.agy.core.CustomApiPrefs.save(appContext, enabled, protocol, baseUrl, finalKey, modelOverride);
-        persistMatchingCatalog();
-        return true;
+    public synchronized String saveCustomApiProviderAuth(String authToken, String providerJson) {
+        if (!isAuthorized(authToken)) return "{\"ok\":false}";
+        try {
+            return com.agy.core.CustomApiPrefs.saveProvider(appContext, String.valueOf(providerJson)).toString();
+        } catch (Throwable t) {
+            return "{\"ok\":false}";
+        }
     }
 
     @JavascriptInterface
-    public boolean setCustomApiModelOverrideAuth(String authToken, String modelOverride) {
-        if (!isAuthorized(authToken)) return false;
-        com.agy.core.CustomApiPrefs.setModelOverride(appContext, modelOverride);
-        return true;
-    }
-
-    @JavascriptInterface
-    public boolean setCustomApiThinkingLevelAuth(String authToken, String thinkingLevel) {
-        if (!isAuthorized(authToken)) return false;
-        com.agy.core.CustomApiPrefs.setThinkingLevel(appContext, thinkingLevel);
-        return true;
-    }
-
-    @JavascriptInterface
-    public boolean setCustomApiProtocolAuth(String authToken, String protocol) {
-        if (!isAuthorized(authToken)) return false;
-        com.agy.core.CustomApiPrefs.setProtocol(appContext, protocol);
-        return true;
-    }
-
-    @JavascriptInterface
-    public boolean setCustomApiOrchestratorAuth(String authToken, String mode, String model, String thinkingLevel) {
-        if (!isAuthorized(authToken)) return false;
-        com.agy.core.CustomApiPrefs.setOrchestratorConfig(appContext, mode, model, thinkingLevel);
-        return true;
-    }
-
-    @JavascriptInterface
-    public boolean setCustomApiOrchestratorModelsAuth(String authToken, String plannerModel, String executorModel) {
-        if (!isAuthorized(authToken)) return false;
-        com.agy.core.CustomApiPrefs.setOrchestratorModels(appContext, plannerModel, executorModel);
-        return true;
+    public synchronized String deleteCustomApiProviderAuth(String authToken, String providerId) {
+        if (!isAuthorized(authToken)) return "{\"ok\":false}";
+        try {
+            return com.agy.core.CustomApiPrefs.deleteProvider(appContext, String.valueOf(providerId)).toString();
+        } catch (Throwable t) {
+            return "{\"ok\":false}";
+        }
     }
 
     @JavascriptInterface
     public synchronized boolean resetCustomApiSettingsAuth(String authToken) {
         if (!isAuthorized(authToken)) return false;
-        fetchedUrl = fetchedProtocol = fetchedKey = fetchedModels = null;
+        synchronized (fetchLock) { fetchResults.clear(); }
         com.agy.core.CustomApiPrefs.reset(appContext);
-        com.agy.core.CoreRuntimeState.customApiModelsJson = null;
         return true;
     }
 
-    @JavascriptInterface
-    public String getCustomApiModelsJson() {
-        if (com.agy.core.CoreRuntimeState.customApiModelsFetching) {
-            return "{\"fetching\":true,\"ok\":false,\"models\":[]}";
-        }
-        String cached = com.agy.core.CoreRuntimeState.customApiModelsJson;
-        return (cached != null && !cached.isEmpty())
-                ? cached
-                : "{\"fetching\":false,\"ok\":false,\"models\":[]}";
-    }
+    private final Object fetchLock = new Object();
+    private final java.util.Map<String, String> fetchResults = new java.util.LinkedHashMap<>();
 
-    @JavascriptInterface
-    public boolean fetchCustomApiModelsAuth(String authToken, String protocol, String baseUrl,
-                                            String apiKey, boolean keepExistingApiKey) {
-        if (!isAuthorized(authToken)) return false;
-        final String finalKey = keepExistingApiKey
-                ? com.agy.core.CustomApiPrefs.getApiKey(appContext)
-                : (apiKey == null ? "" : apiKey.trim());
-        com.agy.core.CoreRuntimeState.customApiModelsFetching = true;
-        Thread t = new Thread(() -> {
-            try {
-                String result = com.agy.core.CustomApiProxyServer.fetchUpstreamModelsJson(protocol, baseUrl, finalKey);
-                org.json.JSONObject parsed = new org.json.JSONObject(result);
-                if (parsed.optBoolean("ok")) {
-                    synchronized (this) {
-                        fetchedUrl = parsed.getString("baseUrl");
-                        fetchedProtocol = com.agy.core.CustomApiPrefs.normalizeProtocol(protocol);
-                        fetchedKey = finalKey;
-                        fetchedModels = parsed.getJSONArray("models").toString();
-                        persistMatchingCatalog();
-                    }
-                }
-                com.agy.core.CoreRuntimeState.customApiModelsJson = result;
-            } catch (Throwable ex) {
-                com.agy.core.CoreRuntimeState.customApiModelsJson =
-                        "{\"fetching\":false,\"ok\":false,\"models\":[],\"error\":\"Fetch error\"}";
-            } finally {
-                com.agy.core.CoreRuntimeState.customApiModelsFetching = false;
+    private void rememberFetch(String requestId, String value) {
+        synchronized (fetchLock) {
+            fetchResults.put(requestId, value);
+            while (fetchResults.size() > 24) {
+                fetchResults.remove(fetchResults.keySet().iterator().next());
             }
+        }
+    }
+
+    @JavascriptInterface
+    public String fetchCustomApiModelsAuth(String authToken, String providerJson) {
+        if (!isAuthorized(authToken)) return "";
+        final String requestId = java.util.UUID.randomUUID().toString();
+        final org.json.JSONObject input;
+        try { input = new org.json.JSONObject(String.valueOf(providerJson)); } catch (Throwable t) { return ""; }
+        rememberFetch(requestId, "");
+        Thread t = new Thread(() -> {
+            String value;
+            String key = "";
+            try {
+                String providerId = input.optString("id", "");
+                String url = com.agy.core.CustomApiPrefs.normalizeBaseUrl(input.optString("baseUrl", ""));
+                if (!com.agy.core.CustomApiPrefs.validProviderUrl(url)) throw new IllegalArgumentException("Invalid URL");
+                String protocol = com.agy.core.CustomApiPrefs.normalizeProtocol(input.optString("protocol", "auto"));
+                org.json.JSONObject saved = providerId.isEmpty() ? null : com.agy.core.CustomApiPrefs.snapshotProviderForFetch(appContext, providerId);
+                boolean sameUrl = saved != null && url.equals(saved.optString("baseUrl", ""));
+                key = input.has("apiKey") ? input.optString("apiKey", "").trim() : "";
+                if (input.optBoolean("clearApiKey", false)) key = "";
+                else if (key.isEmpty() && sameUrl && input.optBoolean("keepExistingApiKey", false)) key = saved.optString("apiKey", "");
+                String result = com.agy.core.CustomApiProxyServer.fetchUpstreamModelsJson(protocol, url, key);
+                org.json.JSONObject parsed = new org.json.JSONObject(result);
+                if (!providerId.isEmpty() && parsed.optBoolean("ok") && sameUrl) {
+                    com.agy.core.CustomApiPrefs.updateCatalog(appContext, providerId, url, key, protocol, parsed.optJSONArray("models"));
+                }
+                value = result;
+            } catch (Throwable ex) {
+                value = "{\"fetching\":false,\"ok\":false,\"models\":[],\"error\":\"Fetch failed\"}";
+            }
+            rememberFetch(requestId, value);
         }, "AgyFetchCustomModels");
-        t.setDaemon(true);
-        t.start();
-        return true;
+        t.setDaemon(true); t.start();
+        return requestId;
+    }
+
+    @JavascriptInterface
+    public String getCustomApiModelsJson(String authToken, String requestId) {
+        if (!isAuthorized(authToken)) return "{\"fetching\":false,\"ok\":false,\"models\":[]}";
+        String value;
+        synchronized (fetchLock) { value = fetchResults.get(requestId); }
+        return value == null || value.isEmpty() ? "{\"fetching\":true,\"ok\":false,\"models\":[]}" : value;
     }
 
     @JavascriptInterface

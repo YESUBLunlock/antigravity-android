@@ -1,97 +1,282 @@
-// Loaded into the official React bundle by patch_main.py. Keep provider IDs separate
-// from the native enum used by the core for tool formatting and plan/execute mode.
+// Loaded into the official React bundle by patch_main.py. Provider IDs are kept
+// out of user-visible labels and are used only in persisted custom labels.
 const agyPicker = (() => {
   const listeners = new Set();
+  const EFFORTS = ['auto', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh'];
+  const EFFORT_STORAGE_KEY = 'agy.customModelEffort.v1';
+  const remembered = Object.create(null);
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(EFFORT_STORAGE_KEY) || '{}');
+    for (const [key, value] of Object.entries(saved)) {
+      if (EFFORTS.includes(value)) remembered[key] = value;
+    }
+  } catch (_) {}
+  function cleanThinking(level) {
+    const value = String(level || '').trim().toLowerCase();
+    return EFFORTS.includes(value) ? value : 'auto';
+  }
+  function effortLabel(level) {
+    const lang = window.__agUiI18n?.getResolvedLang?.() || window.__AG_RESOLVED_LANG__ || window.__AG_LANG__
+      || (typeof navigator !== 'undefined' && navigator.language) || 'en';
+    const zh = /^zh/i.test(lang), tw = /^zh[-_](tw|hk|hant)/i.test(lang);
+    if (level === 'auto') return tw ? '自動' : zh ? '自动' : 'Auto';
+    if (level === 'minimal') return 'Minimal';
+    const native = typeof kX === 'function' && kX(level === 'off' ? 'none' : level);
+    if (native) return native;
+    if (level === 'off') return tw ? '關閉' : zh ? '关闭' : 'Off';
+    return {low: 'Low', medium: 'Medium', high: 'High', xhigh: 'XHigh'}[level];
+  }
+  function rememberEffort(providerId, modelId, effort) {
+    remembered[providerId + '\0' + modelId] = cleanThinking(effort);
+    try { window.localStorage.setItem(EFFORT_STORAGE_KEY, JSON.stringify(remembered)); } catch (_) {}
+  }
+  function effectiveEffort(provider, modelId, selected, planner) {
+    if (selected?.agyProviderId === provider.id && selected.agyModel === modelId && selected.agyPlanner === planner && selected.agyThinking) {
+      return cleanThinking(selected.agyThinking);
+    }
+    return remembered[provider.id + '\0' + modelId] || provider.thinkingLevel;
+  }
   let catalog;
   const cache = new WeakMap();
-  // The enum is used locally for Gemini tool formatting only, never as a catalog entry.
   const offlineBase = { value: J.Model.GOOGLE_GEMINI_2_5_PRO };
+  function clean(modelId) { return String(modelId || '').trim().replace(/^models\//, ''); }
+  function list(values) { return [...new Set((values || []).map(clean).filter(Boolean))]; }
+  function displayName(provider) {
+    const name = String(provider.name || '').trim();
+    if (name) return name;
+    try { return new URL(provider.baseUrl).hostname; } catch (_) { return provider.id || 'Custom API'; }
+  }
   function read() {
-    const empty = { models: [], planners: [], executor: '' };
+    const empty = { providers: [], models: [], planners: [] };
     if (!window.Android?.customApiRoute) return empty;
     try {
       const s = JSON.parse(window.Android.getCustomApiSettingsJson());
-      if (!s.enabled || !s.proxyActive) return empty;
-      const clean = modelId => String(modelId || '').trim().replace(/^models\//, '');
-      const ids = [s.modelOverride, s.orchestratorModel, s.executorModel, ...(s.catalog || [])];
-      const list = values => [...new Set(values.map(clean).filter(Boolean))];
-      return { models: list(ids), planners: list([s.orchestratorModel, ...ids]), executor: clean(s.executorModel) };
+      if (!s.proxyActive) return empty;
+      const source = Array.isArray(s.providers) ? s.providers : [s];
+      const providers = [];
+      for (const raw of source) {
+        if (!raw || !raw.enabled || !raw.baseUrl) continue;
+        const id = String(raw.id || '').trim();
+        if (!id) continue;
+        const native = raw.executorSource === 'native';
+        const executor = native ? '' : clean(raw.executorModel);
+        const models = list([raw.modelOverride, raw.orchestratorModel, executor, ...(raw.catalog || [])]);
+        providers.push({ id, name: displayName(raw), models, thinkingLevel: cleanThinking(raw.thinkingLevel),
+          planners: list([raw.orchestratorModel, ...models]),
+          executor, native, nativeExecutorId: native ? String(raw.nativeExecutorId || '').trim() : '', modelOverride: clean(raw.modelOverride),
+          orchestratorModel: clean(raw.orchestratorModel) });
+      }
+      return { providers,
+        models: providers.flatMap((provider) => provider.models.map((modelId) => ({ providerId: provider.id, modelId }))),
+        planners: providers.flatMap((provider) => provider.planners.map((modelId) => ({ providerId: provider.id, modelId }))) };
     } catch (_) { return empty; }
+  }
+  function NativeExecutors({enabled}) {
+    const options = Ll(fC);
+    const roles = QOc(enabled);
+    I.useEffect(() => {
+      const candidates = enabled && GOc(options) && roles?.executors?.length && roles?.orchestrators?.length
+        ? vX(options, 'executor', roles).filter(usableSlot) : [];
+      window.__agyNativeExecutors = candidates.map(m => ({id: m.modelId, label: m.label || m.modelId}));
+      window.dispatchEvent(new Event('agy-native-executors'));
+      return () => {
+        delete window.__agyNativeExecutors;
+        window.dispatchEvent(new Event('agy-native-executors'));
+      };
+    }, [enabled, options, roles]);
+    return null;
+  }
+  function localText(en, cn, tw) {
+    const lang = window.__agUiI18n?.getResolvedLang?.() || window.__AG_RESOLVED_LANG__ || window.__AG_LANG__ || window.navigator?.language || 'en';
+    return /^zh[-_](tw|hk|hant)/i.test(lang) ? tw : /^zh/i.test(lang) ? cn : en;
+  }
+  function executorLabel(provider, modelId) {
+    const name = provider.native
+      ? provider.nativeExecutorId || localText('Orchestrator settings', '跟随编排器设置', '跟隨編排器設定')
+      : provider.executor && provider.executor !== modelId ? provider.executor : localText('Same model', '同一模型', '同一模型');
+    return localText('Executor: ', '执行：', '執行：') + name;
   }
   function snapshot() { return catalog || (catalog = read()); }
   function subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); }
-  window.addEventListener('agy-custom-models', () => {
-    catalog = read();
-    for (const fn of listeners) fn();
-  });
+  window.addEventListener('agy-custom-models', () => { catalog = read(); for (const fn of listeners) fn(); });
   function useCatalog() { return I.useSyncExternalStore(subscribe, snapshot, snapshot); }
-  function label(modelId, planner) { return (planner ? 'Orchestrator · ' : '') + modelId + ' (Custom API)'; }
-  function option(modelId, base, planner) {
-    // Redux selectors must return the same reference across unrelated state updates.
+  function stableLabel(providerId, modelId, planner, thinking) {
+    const suffix = thinking ? ':t=' + cleanThinking(thinking) : '';
+    return 'agy:' + providerId + ':' + (planner ? 'planner' : 'chat') + ':' + modelId + suffix + ' (Custom API)';
+  }
+  function friendlyLabel(provider, modelId, planner, thinking) {
+    const t = cleanThinking(thinking);
+    const effort = t === 'auto' ? '' : ' · ' + effortLabel(t);
+    return (planner ? 'Orchestrator · ' : '') + modelId + effort + ' (' + provider.name + ')';
+  }
+  function plannerTriggerLabel(choice) {
+    return choice?.agyPlanner ? friendlyLabel({name: choice.agyProviderName || 'Custom API'}, choice.agyModel, false, choice.agyThinking) : '';
+  }
+  function legacyLabel(providerId, modelId, planner) { return providerId === 'legacy' ? (planner ? 'Orchestrator · ' : '') + modelId + ' (Custom API)' : null; }
+  function option(provider, modelId, base, planner, thinking) {
+    const t = thinking ? cleanThinking(thinking) : '';
     if (!cache.has(base)) cache.set(base, new Map());
-    const rows = cache.get(base), key = label(modelId, planner);
-    if (!rows.has(key)) rows.set(key, { label: key, value: base.value, isCustom: true, agyModel: modelId,
-      agyPlanner: planner, modelId: planner ? base.modelId : undefined });
+    const rows = cache.get(base);
+    const key = stableLabel(provider.id, modelId, planner, t);
+    const label = friendlyLabel(provider, modelId, planner, t);
+    if (rows.get(key)?.agyProviderName !== provider.name || rows.get(key)?.label !== label) rows.set(key, {
+      label, value: base.value, isCustom: true, agyThinking: t,
+      agyModel: modelId, agyProviderId: provider.id, agyProviderName: provider.name,
+      agyPlanner: planner, modelId: planner ? base.modelId : undefined
+    });
     return rows.get(key);
   }
+  function rejectedKey(value) {
+    return value === (J.Model.PLACEHOLDER_M556 ?? 1556) || J.Model[value] === 'PLACEHOLDER_M556';
+  }
+  function usableSlot(m) {
+    return !!m && !m.disabled && !m.isCustom && !uX(m) && Number.isInteger(m.value) && m.value > 0
+      && !rejectedKey(m.value) && m.value !== J.Model.GOOGLE_GEMINI_INTERNAL_BYOM;
+  }
   function baseModel(options) {
-    const available = options.find(m => !m.disabled && !m.isCustom && !uX(m) && m.value);
-    return available || (options.length === 0 ? offlineBase : undefined);
+    const usable = options.filter(usableSlot);
+    return usable.find(m => !J.Model[m.value]?.startsWith('PLACEHOLDER_')) || usable[0] || offlineBase;
+  }
+  function planPair(choice, planners, executors, defaultPlan, defaultExec, preference) {
+    const provider = snapshot().providers.find(p => p.id === choice.agyProviderId);
+    const none = {planner: J.Model.UNSPECIFIED, executor: J.Model.UNSPECIFIED};
+    if (!provider) return none;
+    const valid = m => usableSlot(m) && !!clean(m.modelId);
+    const plans = planners.filter(valid);
+    const workers = executors.filter(valid);
+    const pinned = provider.nativeExecutorId;
+    const candidates = pinned ? workers.filter(m => m.modelId === pinned)
+      : [workers.find(m => m.value === preference), workers.find(m => m.value === defaultExec), ...workers];
+    if (pinned && candidates.length !== 1) return none;
+    for (const worker of candidates) {
+      if (!worker) continue;
+      const distinct = m => m.value !== worker.value && clean(m.modelId) !== clean(worker.modelId);
+      const plan = plans.find(m => m.value === defaultPlan && distinct(m)) || plans.find(distinct);
+      if (plan) return {planner: plan.value, executor: worker.value};
+    }
+    return none;
+  }
+  function keepFreshModels(current, saved, getLocalModels) {
+    const marked = p => p?.promptSectionCustomizationConfig?.appendPromptSections?.some(
+      section => /^\[\[agy-route:[0-9a-f-]{36}\]\]$/.test(section.content));
+    if (marked(current)) return true;
+    if (marked(saved)) throw Error(localText('Reselect the custom model.', '请重新选择自定义模型。', '請重新選擇自訂模型。'));
+    if (!current?.planModel || rejectedKey(current.planModel) || rejectedKey(current.planExecuteConfig?.executionModel)) return false;
+    if (!rejectedKey(saved.planModel) && !rejectedKey(saved.planExecuteConfig?.executionModel)) return false;
+    const models = getLocalModels?.();
+    return !!models?.length && !models.some(m => !m.disabled && rejectedKey(m.value));
   }
   function resolve(options, selection) {
     if (!selection?.customLabel?.endsWith(' (Custom API)')) return;
     const data = snapshot();
     for (const planner of [false, true]) {
-      const modelId = data.models.find(modelId => selection.customLabel === label(modelId, planner));
-      if (!modelId) continue;
-      const base = planner ? GOc(options) : baseModel(options);
-      if (base) return option(modelId, base, planner);
+      for (const provider of data.providers) {
+        const ids = planner ? provider.planners : provider.models;
+        for (const modelId of ids) {
+          const label = selection.customLabel;
+          const plain = label === stableLabel(provider.id, modelId, planner) || label === legacyLabel(provider.id, modelId, planner);
+          const effort = plain ? '' : EFFORTS.find((t) => label === stableLabel(provider.id, modelId, planner, t));
+          if (effort === undefined) continue;
+          const base = planner ? GOc(options) : baseModel(options);
+          if (base) return option(provider, modelId, base, planner, effort);
+        }
+      }
     }
   }
-  function Rows({ planner, base, selected, pick }) {
+  function Rows({ planner, base, selected, pick, hideThinkingEffort, setIsOpen }) {
     const data = useCatalog();
-    const ids = planner ? data.planners : data.models;
-    if (!base || base.disabled || !ids.length) return null;
-    return I.createElement('div', null,
-      I.createElement('div', { className: 'group flex select-none items-center justify-between gap-1 p-1 pl-2 text-sm font-medium' },
-        I.createElement('span', { className: 'opacity-50' }, 'Custom API')),
-      I.createElement('div', { className: 'flex flex-col gap-px' },
-        ids.map(modelId => I.createElement('div', { key: modelId, className: 'group relative' },
-          I.createElement(SM, { 'data-testid': planner ? 'orchestrator-picker-row' : 'model-selector-custom-item',
-            'data-model-label': label(modelId, planner), selected: selected?.agyModel === modelId && selected.agyPlanner === planner,
-            indicatorPlacement: 'leading',
-            onClick: () => pick(option(modelId, base, planner)) },
-            I.createElement(zX, { reserveSlot: true }),
-            I.createElement('span', { 'data-testid': 'model-selector-row-label', className: 'flex items-center gap-1.5 min-w-0' },
-              I.createElement('span', { className: 'min-w-0 overflow-x-clip text-ellipsis whitespace-nowrap supports-[text-box:trim-both_cap_alphabetic]:[text-box:trim-both_cap_alphabetic] supports-[text-box:trim-both_cap_alphabetic]:my-[max(0px,calc((1lh-1cap)/2))] text-sm text-left', title: modelId }, modelId)))))));
+    if (!base || base.disabled) return null;
+    const groups = data.providers.filter((provider) => (planner ? provider.planners : provider.models).length);
+    if (!groups.length) return null;
+    const hasSubmenu = !hideThinkingEffort && typeof ZM === 'function' && typeof $M === 'function'
+      && typeof RM === 'function' && typeof UM === 'function' && typeof VM === 'function';
+    function pickEffort(provider, modelId, effort) {
+      rememberEffort(provider.id, modelId, effort);
+      pick(option(provider, modelId, base, planner, effort));
+      if (planner && typeof setIsOpen === 'function') setIsOpen(false);
+    }
+    function modelRow(provider, modelId) {
+      const active = selected?.agyModel === modelId && selected?.agyProviderId === provider.id && selected.agyPlanner === planner;
+      const current = effectiveEffort(provider, modelId, selected, planner);
+      const choose = (effort) => pickEffort(provider, modelId, effort);
+      const props = {selected: active, 'data-provider-id': provider.id, 'data-effort': current,
+        'data-model-label': friendlyLabel(provider, modelId, planner, current)};
+      const icon = I.createElement(zX, {reserveSlot: true});
+      const trim = 'supports-[text-box:trim-both_cap_alphabetic]:[text-box:trim-both_cap_alphabetic] supports-[text-box:trim-both_cap_alphabetic]:my-[max(0px,calc((1lh-1cap)/2))]';
+      const text = I.createElement('span', {title: modelId,
+        className: 'min-w-0 overflow-x-clip text-ellipsis whitespace-nowrap text-sm text-left ' + trim,
+        ...(hasSubmenu && !planner ? {'data-testid': 'model-selector-effort-group', 'data-model-base': modelId} : {})}, modelId);
+      const label = planner && active ? I.createElement('span', {className: 'flex flex-col min-w-0'}, text,
+        I.createElement('span', {className: 'text-xs text-muted-foreground truncate'}, executorLabel(provider, modelId))) : text;
+      if (!hasSubmenu) return I.createElement('div', {key: modelId, className: 'group relative'},
+        I.createElement(SM, {...props, 'data-testid': planner ? 'orchestrator-picker-row' : 'model-selector-custom-item',
+          indicatorPlacement: 'leading', onClick: () => choose(current)}, icon,
+          I.createElement('span', {'data-testid': 'model-selector-row-label', className: 'flex items-center gap-1.5 min-w-0'}, label)));
+      return I.createElement(ZM, {key: modelId, title: modelId},
+        I.createElement($M, {...props, 'data-testid': planner ? 'orchestrator-picker-row' : 'model-selector-effort-group-row',
+          'data-model-base': modelId, onDesktopClick: () => choose(current)}, icon, label,
+          I.createElement('span', {className: 'shrink-0 opacity-70 text-sm ' + trim}, effortLabel(current))),
+        I.createElement(RM, {side: 'right', align: 'start', className: planner ? 'min-w-40' : 'min-w-40 max-w-60'},
+          !planner && typeof OBd === 'function' ? I.createElement(OBd, {variant: 'submenu'}) : null,
+          I.createElement(UM, {value: active ? current : '', onValueChange: choose},
+            EFFORTS.map((effort) => I.createElement(VM, {key: effort, value: effort, closeOnClick: true},
+              I.createElement('span', {'data-testid': planner ? 'orchestrator-picker-effort' : 'model-selector-effort-option',
+                'data-effort': effort}, effortLabel(effort)))))));
+    }
+    return I.createElement(I.Fragment, null, groups.map((provider) => {
+      const ids = planner ? provider.planners : provider.models;
+      return I.createElement('div', {key: provider.id},
+        I.createElement('div', {className: 'group flex select-none items-center justify-between gap-1 p-1 pl-2 text-sm font-medium'},
+          I.createElement('span', {className: 'opacity-50'}, provider.name)),
+        I.createElement('div', {className: 'flex flex-col gap-px'}, ids.map((modelId) => modelRow(provider, modelId))));
+    }));
   }
   function ChatRows() {
-    const { modelOptions, selectedModel, setSelectedModel, bestOfNConfig, agyLocal } = BX();
+    const { modelOptions, selectedModel, setSelectedModel, hideThinkingEffort, setIsOpen, bestOfNConfig, agyLocal } = BX();
     if (!agyLocal || bestOfNConfig?.isBestOfNEnabled) return null;
-    return I.createElement(Rows, { planner: false, base: baseModel(modelOptions), selected: selectedModel, pick: setSelectedModel });
+    return I.createElement(Rows, { planner: false, base: baseModel(modelOptions), selected: selectedModel, pick: setSelectedModel, hideThinkingEffort, setIsOpen });
   }
   function PlannerRows({ base }) {
-    const { selectedModel, setSelectedModel, bestOfNConfig, agyLocal, orchestratorExecutors } = BX();
+    const { selectedModel, setSelectedModel, hideThinkingEffort, setIsOpen, bestOfNConfig, agyLocal, orchestratorExecutors } = BX();
     if (!agyLocal || bestOfNConfig?.isBestOfNEnabled || !orchestratorExecutors.length) return null;
-    return I.createElement(Rows, { planner: true, base, selected: selectedModel, pick: setSelectedModel });
+    return I.createElement(Rows, { planner: true, base, selected: selectedModel, pick: setSelectedModel, hideThinkingEffort, setIsOpen });
   }
   function attach(config, choice, models = []) {
     if (!choice?.agyModel) return config;
     const data = snapshot();
-    if (!data.models.includes(choice.agyModel)) throw Error('Select a current Custom API model');
-    if (choice.agyPlanner && !config.plannerConfig?.planExecuteConfig?.executionModel) {
-      throw Error('Orchestrator is unavailable for this conversation');
-    }
-    const executor = choice.agyPlanner ? data.executor || choice.agyModel : '';
-    const execution = config.plannerConfig?.planExecuteConfig?.executionModel;
-    const executorId = execution ? models.find(m => m.value === execution)?.modelId : '';
-    const handle = window.Android.customApiRoute(choice.agyModel, executor, executorId || '');
-    if (!handle) throw Error('Custom API unavailable. Save and restart.');
+    const provider = data.providers.find((item) => item.id === choice.agyProviderId);
+    if (!provider || !provider.models.includes(choice.agyModel)) throw Error('Select a current Custom API model');
     const copy = id(N.CascadeConfigSchema, config);
-    const planner = copy.plannerConfig;
+    const planner = copy.plannerConfig ||= Bc(N.CascadePlannerConfigSchema, {});
+    planner.customModelInfoOverride = undefined;
+    let executor = '', executorId = '', pairing = '';
+    if (choice.agyPlanner) {
+      const slot = (value) => {
+        const matches = models.filter(m => m.value === value && usableSlot(m) && clean(m.modelId));
+        return matches.length === 1 ? matches[0] : null;
+      };
+      const plan = slot(planner.planModel);
+      const worker = slot(planner.planExecuteConfig?.executionModel);
+      if (!plan || !worker || plan.value === worker.value || clean(plan.modelId) === clean(worker.modelId)
+          || (provider.nativeExecutorId && worker.modelId !== provider.nativeExecutorId)) {
+        throw Error(localText('Refresh models and reselect the planner and executor.',
+          '请刷新模型列表，重新选择规划和执行模型。', '請重新整理模型清單，重新選擇規劃和執行模型。'));
+      }
+      executorId = worker.modelId;
+      executor = provider.native ? '' : provider.executor || choice.agyModel;
+      pairing = JSON.stringify({native: provider.native, plannerId: plan.modelId,
+        plannerValue: plan.value, executorValue: worker.value,
+        plannerKey: J.Model[plan.value], executorKey: J.Model[worker.value]});
+    } else {
+      planner.planModel = baseModel(models).value;
+      planner.planExecuteConfig = undefined;
+    }
+    const handle = window.Android.customApiRoute(choice.agyModel, choice.agyProviderId, executor, executorId, choice.agyThinking || '', pairing);
+    if (!handle) throw Error('Custom API unavailable. Save and restart.');
     const sections = planner.promptSectionCustomizationConfig ||= Bc(N.PromptSectionCustomizationConfigSchema, {});
+    sections.appendPromptSections = sections.appendPromptSections.filter(section => !/^\[\[agy-route:[0-9a-f-]{36}\]\]$/.test(section.content));
     sections.appendPromptSections.push(Bc(N.PromptSectionSchema, { content: handle }));
     return copy;
   }
-  return { useCatalog, resolve, ChatRows, PlannerRows, attach };
+  return { NativeExecutors, planPair, keepFreshModels, useCatalog, resolve, ChatRows, PlannerRows, attach, stableLabel, plannerTriggerLabel };
 })();

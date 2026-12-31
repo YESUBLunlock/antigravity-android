@@ -1086,27 +1086,34 @@ def apply_custom_picker(content):
         # Use the real native orchestrator row when switching back, not the last custom planner.
         ('let aa=\nx.keptRow;S=chrome.i18n', 'let aa=\nx.keptRow.agyPlanner?a:x.keptRow;S=chrome.i18n'),
         ('S=E?"Default (Gemini Pro)":K?FOc(K,l,g):S;',
-         'S=c?.agyPlanner?c.agyModel:E?"Default (Gemini Pro)":K?FOc(K,l,g):S;'),
+         'S=c?.agyPlanner?agyPicker.plannerTriggerLabel(c):E?"Default (Gemini Pro)":K?FOc(K,l,g):S;'),
         ('{rows:H,index:l,selected:O?K:void 0,defaultOption:C?{selected:O&&E,onPick:V}',
          '{rows:H,index:l,selected:O&&!c?.agyPlanner?K:void 0,defaultOption:C?{selected:O&&!c?.agyPlanner&&E,onPick:V}'),
         ('hideThinkingEffort:g,veKey:r?"v211":void 0})))',
          'hideThinkingEffort:g,veKey:r?"v211":void 0}),I.createElement(agyPicker.PlannerRows,{base:aa})))'),
         ('ra="Orchestrator",ma=P?"Default (Gemini Pro)":R?FOc(R,v,r):""',
-         'ra="Orchestrator",ma=M?.agyPlanner?M.agyModel+" (Custom API)":P?"Default (Gemini Pro)":R?FOc(R,v,r):""'),
+         'ra="Orchestrator",ma=M?.agyPlanner?agyPicker.plannerTriggerLabel(M):P?"Default (Gemini Pro)":R?FOc(R,v,r):""'),
         ('function nUc(a,b=!0,c){var d=JX(a,c)?.modelId,',
-         'function nUc(a,b=!0,c){const agChoice=JX(a,c);var d=agChoice?.modelId,'),
+         'function nUc(a,b=!0,c){const agChoice=JX(a,c),agProviders=agyPicker.useCatalog();var d=agChoice?.modelId,'),
         ('if(n==="default")var y={planner:J.Model.UNSPECIFIED,executor:J.Model.UNSPECIFIED,defaultPlanner:z,defaultExecutor:B};',
-         'if(agChoice?.agyPlanner)var y={planner:z,executor:C.find(o=>o.value===q&&q!==z)?.value??(B!==z?B:C.find(o=>o.value!==z)?.value),defaultPlanner:z,defaultExecutor:B};'
+         'if(agChoice?.agyPlanner)var y=agyPicker.planPair(agChoice,A,C,z,B,q);'
          'else if(n==="default")y={planner:J.Model.UNSPECIFIED,executor:J.Model.UNSPECIFIED,defaultPlanner:z,defaultExecutor:B};'),
-        ('[m,d,t,n,p,q,u]);var v=b?.planModel', '[m,d,t,n,p,q,u,agChoice]);var v=b?.planModel'),
+        ('[m,d,t,n,p,q,u]);var v=b?.planModel', '[m,d,t,n,p,q,u,agChoice,agProviders]);var v=b?.planModel'),
         # Apply the route only after the native core config has been resolved, and never mutate the memoized config.
         ('(({modelConfigOverride:l})=>{var m=f?f():c;',
          '(({modelConfigOverride:l,currentModelConfig:agCurrent})=>{var m=f?f():c;const agChoice=l??agCurrent;'),
         ('l=$ed({config:m,modelConfigOverride:l,lookupCustomModelInfo:n=>fhb(n,{customModels:VB(g.getState())})});',
          'l=$ed({config:m,modelConfigOverride:l?.agyPlanner?void 0:l,lookupCustomModelInfo:n=>fhb(n,{customModels:VB(g.getState())})});'
-         'l=agyPicker.attach(l,agChoice,agChoice?.agyPlanner?fC(g.getState()):[]);'),
-        ('a.plannerConfig.planExecuteConfig=c.planExecuteConfig;b?.checkpointConfig',
-         'a.plannerConfig.planExecuteConfig=c.planExecuteConfig;c.promptSectionCustomizationConfig!==void 0&&(a.plannerConfig.promptSectionCustomizationConfig=c.promptSectionCustomizationConfig);b?.checkpointConfig'),
+         'l=agyPicker.attach(l,agChoice,agChoice?.agyModel?fC(g.getState()):[]);'),
+        # A queued message must not replace the newly validated pair or bring back an expired handle.
+        ('function afd(a,b){var c=b?.plannerConfig;', 'function afd(a,b,agModels){var c=b?.plannerConfig;'),
+        ('a.plannerConfig.planModel=c.planModel;a.plannerConfig.customModelInfoOverride=c.customModelInfoOverride;a.plannerConfig.planExecuteConfig=c.planExecuteConfig;b?.checkpointConfig',
+         'if(!agyPicker.keepFreshModels(a.plannerConfig,c,agModels)){a.plannerConfig.planModel=c.planModel;a.plannerConfig.customModelInfoOverride=c.customModelInfoOverride;a.plannerConfig.planExecuteConfig=c.planExecuteConfig}b?.checkpointConfig'),
+        ('getCurrentModelConfig:()=>t,requiresModelConfig:', 'getCurrentModelConfig:()=>t,getLocalModels:()=>u===void 0?fC(H.getState()):void 0,requiresModelConfig:'),
+        ('currentModelConfig:b.getCurrentModelConfig?.()}),q):void 0;', 'currentModelConfig:b.getCurrentModelConfig?.()}),q,b.getLocalModels):void 0;'),
+        ('S.isCustom?S.label:void 0', 'S.isCustom?(S.agyProviderId?agyPicker.stableLabel(S.agyProviderId,S.agyModel,S.agyPlanner,S.agyThinking):S.label):void 0'),
+        ('wa.isCustom?wa.label:void 0', 'wa.isCustom?(wa.agyProviderId?agyPicker.stableLabel(wa.agyProviderId,wa.agyModel,wa.agyPlanner,wa.agyThinking):wa.label):void 0'),
+        ('customLabel:O.isCustom?O.label:void 0', 'customLabel:O.isCustom?(O.agyProviderId?agyPicker.stableLabel(O.agyProviderId,O.agyModel,O.agyPlanner,O.agyThinking):O.label):void 0'),
         # Trajectory metadata reports the enum used for formatting, not the upstream relay ID.
         ('if(b&&q&&(!r||f!==void 0||!n)){var B=r?',
          'if(b&&q&&!p?.endsWith(" (Custom API)")&&(!r||f!==void 0||!n)){var B=r?'),
@@ -1122,7 +1129,7 @@ def apply_ui_style_patch(content):
     appearance = 'I.createElement(bX,{screen:"Appearance"}),a?a():I.createElement(IKc,null)'
     theme = 'document.body.classList.toggle("theme-light",!k);'
     changes = [
-        (models, models.replace(',b(ij.', ',I.createElement("div",{id:"agy-models-custom-api-anchor",className:"w-full"}),b(ij.'),
+        (models, models.replace(',b(ij.', ',I.createElement(agyPicker.NativeExecutors,{enabled:a&&b(ij.ORCHESTRATOR_MODEL)&&b(ij.ORCHESTRATOR_EXECUTOR_MODEL)}),I.createElement("div",{id:"agy-models-custom-api-anchor",className:"w-full"}),b(ij.'),
          'agy-models-custom-api-anchor'),
         (appearance, appearance.replace(',a?a()', ',I.createElement("div",{id:"agy-appearance-style-anchor"}),a?a()'),
          'agy-appearance-style-anchor'),
