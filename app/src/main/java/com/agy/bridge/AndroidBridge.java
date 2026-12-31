@@ -8,6 +8,7 @@ import com.agy.oauth.OAuthManager;
 import com.agy.runtime.RuntimeManager;
 import com.agy.shell.ShizukuBridge;
 import com.agy.theme.ThemeManager;
+import com.agy.theme.ThemePrefs;
 import com.agy.ui.MainActivity;
 
 import java.nio.charset.StandardCharsets;
@@ -140,6 +141,18 @@ public final class AndroidBridge {
     @JavascriptInterface
     public String getTheme() {
         return themeBridge.getTheme();
+    }
+
+    @JavascriptInterface
+    public String getUiStyle() {
+        return ThemePrefs.loadUiStyle(appContext);
+    }
+
+    @JavascriptInterface
+    public boolean setUiStyleAuth(String authToken, String style) {
+        if (!isAuthorized(authToken)) return false;
+        ThemePrefs.saveUiStyle(appContext, style);
+        return true;
     }
 
     @JavascriptInterface

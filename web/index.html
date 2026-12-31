@@ -21,21 +21,28 @@
     <!-- Fast theme bootstrap: honors light/dark from ?hostTheme / __AG_HOST_THEME__. -->
     <script src="./generated/boot/theme-bootstrap.js"></script>
 
-    <!-- Fast Dark Theme Skeleton & Sleek Loading Screen Styles -->
+    <!-- Match the built-in theme until the runtime applies the user's palette. -->
     <style>
       :root {
-        --bg-main: #0b0e17;
-        --bg-card: rgba(18, 23, 38, 0.75);
-        --accent-glow: #38bdf8;
-        --text-primary: #f1f5f9;
-        --text-secondary: #94a3b8;
+        --bg-main: #101010;
+        --bg-card: #191919;
+        --accent-glow: #007acc;
+        --text-primary: #cccccc;
+        --text-secondary: #9d9d9d;
       }
       html.light {
-        --bg-main: #ffffff;
-        --bg-card: rgba(255, 255, 255, 0.75);
-        --accent-glow: #0284c7;
-        --text-primary: #0f172a;
-        --text-secondary: #64748b;
+        --bg-main: #f9f9f9;
+        --bg-card: color-mix(in srgb, #f9f9f9 70%, #fff);
+        --text-primary: #101010;
+        --text-secondary: color-mix(in srgb, #101010 75%, #f9f9f9);
+      }
+      html[data-agy-ui-style="repo"] {
+        --bg-main: #12191f;
+        --text-primary: #e1ebee;
+      }
+      html.light[data-agy-ui-style="repo"] {
+        --bg-main: #f5f8fa;
+        --text-primary: #1b3038;
       }
       *, *::before, *::after {
         box-sizing: border-box;

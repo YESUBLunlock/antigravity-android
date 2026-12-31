@@ -88,7 +88,7 @@ function styleCustomApiSwitch(btn, on) {
   if (!btn) return;
   btn.setAttribute('aria-checked', on ? 'true' : 'false');
   btn.style.cssText = 'position:relative;display:inline-flex;align-items:center;width:40px;height:22px;border-radius:9999px;border:none;padding:2px;cursor:pointer;flex-shrink:0;transition:background-color 150ms ease;background-color:'
-    + (on ? '#3b82f6' : 'rgba(148,163,184,0.35)') + ';';
+    + (on ? 'var(--primary)' : 'rgba(148,163,184,0.35)') + ';';
   var thumb = btn.firstChild;
   if (thumb && thumb.style) {
     thumb.style.cssText = 'display:block;width:18px;height:18px;border-radius:9999px;background:#ffffff;box-shadow:0 1px 2px rgba(0,0,0,0.28);transition:transform 150ms ease;transform:translateX('
@@ -661,7 +661,7 @@ function renderSettingsCustomApiSection() {
     var saveRestartBtn = document.createElement('button');
     saveRestartBtn.id = 'agy-custom-api-save-restart-btn';
     saveRestartBtn.type = 'button';
-    saveRestartBtn.style.cssText = 'background:#3b82f6;color:#ffffff;border:none;border-radius:9999px;padding:6px 14px;font-size:12px;font-weight:600;cursor:pointer;';
+    saveRestartBtn.style.cssText = 'background:var(--primary);color:var(--primary-foreground,#ffffff);border:none;border-radius:9999px;padding:6px 14px;font-size:12px;font-weight:600;cursor:pointer;';
     saveRestartBtn.addEventListener('click', function() { saveCustomApiForm(true); });
 
     var saveBtn = document.createElement('button');

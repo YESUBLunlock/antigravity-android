@@ -246,6 +246,23 @@ def apply_custom_picker(content):
     return content
 
 
+def apply_ui_style_patch(content):
+    appearance = 'H.createElement(BU,{screen:"Appearance"}),a?a():H.createElement(QDc,null)'
+    theme = 'document.body.classList.toggle("theme-light",!k);'
+    changes = [
+        (appearance, appearance.replace(',a?a()', ',H.createElement("div",{id:"agy-appearance-style-anchor"}),a?a()'),
+         'agy-appearance-style-anchor'),
+        (theme, theme + 'window.__agApplyUiStyle&&window.__agApplyUiStyle();', 'window.__agApplyUiStyle&&'),
+    ]
+    for original, patched, marker in changes:
+        if marker in content:
+            if content.count(marker) != 1 or content.count(patched) != 1 or original in content.replace(patched, '', 1):
+                raise RuntimeError(f"Unexpected or duplicate UI patch: {marker}")
+        else:
+            content = must_replace(content, original, patched, marker)
+    return content
+
+
 def patch_main(file_path):
     if not os.path.isfile(file_path):
         print(f"[web-patch-2.41.1] file not found: {file_path}", file=sys.stderr)
@@ -254,7 +271,7 @@ def patch_main(file_path):
     with open(file_path, "r", encoding="utf-8") as f:
         content = f.read()
 
-    updated = apply_custom_picker(content)
+    updated = apply_ui_style_patch(apply_custom_picker(content))
     if updated != content:
         content = updated
         with open(file_path, "w", encoding="utf-8", newline="\n") as f:
@@ -275,6 +292,8 @@ def patch_main(file_path):
         and "__agMpSmartV3" in content
         and "__AgRootEB" in content
         and "agy-application-settings-anchor" in content
+        and "agy-appearance-style-anchor" in content
+        and "window.__agApplyUiStyle" in content
         and "H.createElement($ae,null),r!==void 0" in content
         and 'userAgent.toLowerCase().includes("android")?!1:os()' in content
         and 'case "Automations":return H.createElement(que,null);' in content

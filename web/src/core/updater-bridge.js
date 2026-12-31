@@ -136,7 +136,7 @@ function renderMobileUpdatePill() {
     left.style.cssText = 'display:flex;align-items:center;gap:9px;min-width:0;flex:1;';
 
     var dot = document.createElement('span');
-    dot.style.cssText = 'width:8px;height:8px;border-radius:9999px;background:#3b82f6;flex-shrink:0;box-shadow:0 0 0 3px rgba(59,130,246,0.22);';
+    dot.style.cssText = 'width:8px;height:8px;border-radius:9999px;background:var(--primary);flex-shrink:0;';
 
     var textCol = document.createElement('div');
     textCol.style.cssText = 'display:flex;flex-direction:column;min-width:0;';
@@ -161,8 +161,8 @@ function renderMobileUpdatePill() {
     installBtn.type = 'button';
     installBtn.setAttribute('data-testid', 'agy-mobile-update-install');
     installBtn.style.cssText = [
-      'background:#3b82f6',
-      'color:#ffffff',
+      'background:var(--primary)',
+      'color:var(--primary-foreground,#ffffff)',
       'border:none',
       'border-radius:9999px',
       'padding:6px 12px',
@@ -311,7 +311,7 @@ function renderSettingsUpdatesSection() {
     if (btn.disabled !== false) btn.disabled = false;
     setTextIfChanged(btn, 'Restart to Update');
     setClassIfChanged(btn, 'px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer border-none');
-    setCssIfChanged(btn, 'background:#3b82f6;color:#ffffff;border:none;border-radius:9999px;padding:6px 13px;font-size:12px;font-weight:600;cursor:pointer;');
+    setCssIfChanged(btn, 'background:var(--primary);color:var(--primary-foreground,#ffffff);border:none;border-radius:9999px;padding:6px 13px;font-size:12px;font-weight:600;cursor:pointer;');
   } else if (st.type === 'downloading' || st.type === 'available for download') {
     setTextIfChanged(badge, 'v' + installedVer);
     setTextIfChanged(desc, 'Downloading update' + (targetVer ? ' v' + targetVer : '') + ' in background\u2026');
