@@ -144,7 +144,13 @@ public final class ChatGptOAuth {
     }
 
     static JSONObject loginAccount(JSONObject saved, boolean newWorkspace) throws Exception {
-        if (!newWorkspace) return saved;
+        if (!newWorkspace) {
+            // Unverified registrations (client_id without sub/session) must not be reused across attempts.
+            if (saved.has("client_id") && !saved.has("sub") && !saved.has("session")) {
+                return new JSONObject().put("host", required(saved, "host"));
+            }
+            return saved;
+        }
         if (saved.has("session") || !saved.has("client_id")) throw new IOException();
         // The host is stable; the issued client and subject belong to the old workspace.
         return new JSONObject().put("host", required(saved, "host"));
@@ -214,11 +220,8 @@ public final class ChatGptOAuth {
             if (r.status != 200) {
                 if (WORKSPACE_DENIED.equals(r.error())) {
                     failure = WORKSPACE_DENIED;
-                } else if (!newWorkspace && "invalid_grant".equals(r.error()) && DYNAMIC.equals(client)) {
-                    synchronized (STORE) {
-                        a.check();
-                        save(c, account.put("client_id", issued));
-                    }
+                } else if ("invalid_grant".equals(r.error())) {
+                    failure = "ChatGPT authorization code expired. Please try again.";
                 }
                 return;
             }

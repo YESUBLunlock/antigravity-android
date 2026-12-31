@@ -1,5 +1,15 @@
 # Release Notes
 
+## v2.43.10-fix5 (versionCode 86)
+
+Fixed persistent `3p_login_workspace_scope_denied` loops caused by reusing unverified ChatGPT OAuth client registrations across sign-in attempts for both standard and region-bypass editions.
+
+### What's Changed
+
+- **ChatGPT OAuth unverified registration reset:** Updated `ChatGptOAuth` so normal sign-in no longer reuses a stored `client_id` that lacks a verified `sub` or active `session`; instead it retains the stable `ext_agent_host_id` and starts a fresh dynamic registration so the user can choose an account and workspace in the browser. Verified registrations retain existing reauthorization behavior.
+- **No persistence on failed token exchange:** Stopped persisting newly issued `client_id` values when `authorization_code` exchange fails with `invalid_grant`, returning a clear retryable expiration message without writing partial registration state.
+- **Updated incomplete-registration UI guidance:** Hid the secondary account-switch button for incomplete registrations in Settings -> Models -> Custom API and updated localized hints (en / zh-CN / zh-TW) to explain that `Continue` will register again and prompt selecting a workspace the account belongs to.
+
 ## v2.43.10-fix4 (versionCode 85)
 
 Fixed HTTP 409 routing errors when subagents run under same-model Custom API Orchestrator configurations, and improved browser-side workspace denial recovery for ChatGPT OAuth across both standard and region-bypass editions.

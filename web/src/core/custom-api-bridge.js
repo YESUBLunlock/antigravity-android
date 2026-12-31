@@ -369,7 +369,8 @@ function addChatGptAccount(sec, body, fetchBtn) {
     var loading = pending && result.operation === 'loading';
     var waiting = pending && !loading && !signingOut;
     action.disabled = signingOut || loading;
-    var canSwitch = result && result.hasRegistration && (state === 'signed_out' || state === 'error');
+    var incomplete = !!(result && result.incompleteRegistration && (state === 'signed_out' || state === 'error'));
+    var canSwitch = !!(result && result.hasRegistration && !result.incompleteRegistration && (state === 'signed_out' || state === 'error'));
     switchAccount.hidden = !canSwitch;
     switchAccount.style.display = switchAccount.hidden ? 'none' : '';
     browserDenied.hidden = !waiting;
@@ -382,12 +383,15 @@ function addChatGptAccount(sec, body, fetchBtn) {
         'This app is restricted to workspace members. Use a member account or contact the app owner or OpenAI Support with the browser request ID.',
         '此应用仅限所属工作区成员使用。请使用成员账号，或携带浏览器中的请求 ID 联系应用所有者或 OpenAI 支持。',
         '此應用程式僅限所屬工作區成員使用。請使用成員帳號，或提供瀏覽器中的請求 ID 給應用程式擁有者或 OpenAI 支援。');
-      if (!canSwitch) hint += customApiT(' This was a new sign-in. The app cannot grant access.',
+      if (!canSwitch && !incomplete) hint += customApiT(' This was a new sign-in. The app cannot grant access.',
         '本次为新授权，应用无法授予工作区权限。', '本次為新授權，應用程式無法授予工作區權限。');
     }
-    if (canSwitch) {
-      if (result.incompleteRegistration) hint += customApiT(' Previous registration was not verified.',
-        '上次注册未完成身份验证。', '上次註冊未完成身分驗證。');
+    if (incomplete) {
+      hint += (hint ? ' ' : '') + customApiT(
+        'The previous registration did not finish. Continue will register again — pick an account and workspace you belong to (for example, your personal workspace) in the browser.',
+        '上次注册未完成，“继续”会重新发起注册，请在浏览器中选择你所属的账号和工作区（例如个人工作区）。',
+        '上次註冊未完成，「繼續」會重新發起註冊，請在瀏覽器中選擇你所屬的帳號與工作區（例如個人工作區）。');
+    } else if (canSwitch) {
       hint += customApiT(' Continue reuses the registered workspace. For a different one, choose “Use another account or workspace”.',
         '“继续”沿用原工作区。要重新选择，请点“使用其他账号或工作区”。',
         '「繼續」沿用原工作區。要重新選擇，請點「使用其他帳號或工作區」。');
