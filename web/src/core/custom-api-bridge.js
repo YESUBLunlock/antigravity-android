@@ -54,6 +54,7 @@ function readNativeCustomApiSettings() {
             baseUrl: String(parsed.baseUrl || ''),
             hasApiKey: !!parsed.hasApiKey,
             apiKeyPreview: String(parsed.apiKeyPreview || ''),
+            catalog: Array.isArray(parsed.catalog) ? parsed.catalog : [],
             modelOverride: String(parsed.modelOverride || ''),
             thinkingLevel: String(parsed.thinkingLevel || 'auto'),
             orchestratorModel: String(parsed.orchestratorModel || ''),
@@ -141,7 +142,7 @@ function populateModelDatalistAndSelect(models, currentVal) {
   var defOpt = document.createElement('option');
   defOpt.value = '';
   defOpt.textContent = (models && models.length > 0)
-    ? customApiT('— Keep default / Select fetched model (' + models.length + ') —', '— 不覆盖 / 从已获取模型中选择 (' + models.length + ') —', '— 不覆蓋 / 從已取得模型中選擇 (' + models.length + ') —')
+    ? customApiT('— Pin a model (' + models.length + ') —', '— 选择置顶模型 (' + models.length + ') —', '— 選擇置頂模型 (' + models.length + ') —')
     : customApiT('— Tap "Fetch Models" to load list —', '— 点击“获取模型”自动拉取列表 —', '— 點擊「取得模型」自動拉取列表 —');
   sel.appendChild(defOpt);
 
@@ -210,6 +211,7 @@ function triggerCustomApiModelFetch() {
       }
       var desc = document.getElementById('agy-custom-api-model-desc');
       if (res.ok && Array.isArray(res.models) && res.models.length > 0) {
+        window.dispatchEvent(new Event('agy-custom-models'));
         populateModelDatalistAndSelect(res.models);
         if (desc) {
           desc.textContent = customApiT(
@@ -305,6 +307,7 @@ function saveCustomApiForm(relaunchAfter) {
     if (window.Android && typeof window.Android.setCustomApiOrchestratorModels === 'function') {
       window.Android.setCustomApiOrchestratorModels(nextPlanner, nextExecutor);
     }
+    window.dispatchEvent(new Event('agy-custom-models'));
     keyInp.value = '';
     sec.setAttribute('data-dirty', '0');
     sec.setAttribute('data-toggle-touched', '0');
@@ -619,7 +622,7 @@ function renderSettingsCustomApiSection() {
     plannerInp.id = 'agy-custom-api-planner';
     plannerInp.type = 'text';
     plannerInp.setAttribute('list', 'agy-custom-api-models-datalist');
-    plannerInp.placeholder = customApiT('Optional: stronger model for planning (blank = main model)', '可选：规划与审查用的大模型（留空跟随主模型）', '可選：規劃與審查用的大模型（留空跟隨主模型）');
+    plannerInp.placeholder = customApiT('Optional pinned planner', '可选：置顶规划模型 ID', '可選：置頂規劃模型 ID');
     plannerInp.autocomplete = 'off';
     plannerInp.spellcheck = false;
     plannerInp.className = 'bg-secondary text-secondary-foreground border border-border';
@@ -634,7 +637,7 @@ function renderSettingsCustomApiSection() {
     executorInp.id = 'agy-custom-api-executor';
     executorInp.type = 'text';
     executorInp.setAttribute('list', 'agy-custom-api-models-datalist');
-    executorInp.placeholder = customApiT('Optional: faster model for execution (blank = main model)', '可选：搜索与编辑代码用的快模型（留空跟随主模型）', '可選：搜尋與編輯程式碼用的快模型（留空跟隨主模型）');
+    executorInp.placeholder = customApiT('Optional: faster model for execution (blank = selected planner)', '可选：搜索与编辑代码用的快模型（留空跟随规划模型）', '可選：搜尋與編輯程式碼用的快模型（留空跟隨規劃模型）');
     executorInp.autocomplete = 'off';
     executorInp.spellcheck = false;
     executorInp.className = 'bg-secondary text-secondary-foreground border border-border';
@@ -675,6 +678,7 @@ function renderSettingsCustomApiSection() {
       try {
         if (window.Android && typeof window.Android.resetCustomApiSettings === 'function') {
           window.Android.resetCustomApiSettings();
+          window.dispatchEvent(new Event('agy-custom-models'));
         }
         sec.setAttribute('data-dirty', '0');
         sec.setAttribute('data-toggle-touched', '0');
@@ -744,9 +748,9 @@ function renderSettingsCustomApiSection() {
   var enableDescEl = document.getElementById('agy-custom-api-enable-desc');
   if (enableDescEl) {
     enableDescEl.textContent = customApiT(
-      'Routes model requests to your custom relay endpoint. Gemini protocol uses raw zero-reparse streaming.',
-      '开启后将模型请求路由至自定义中转站；同协议 Gemini 走原始字节直通流，减少首字延迟。',
-      '開啟後將模型請求路由至自訂中轉站；同協議 Gemini 走原始位元組直通流，減少首字延遲。'
+      'Choose a relay model in chat or under Orchestrator. Official models still use Google.',
+      '在聊天模型列表或编排器子菜单选择中转模型。选择官方模型仍走官方接口。',
+      '在聊天模型清單或編排器子選單選擇中轉模型。選擇官方模型仍使用官方介面。'
     );
   }
 
@@ -789,7 +793,7 @@ function renderSettingsCustomApiSection() {
   }
 
   var modelLblEl = document.getElementById('agy-custom-api-model-label');
-  if (modelLblEl) modelLblEl.textContent = customApiT('Model Override', '主模型 ID', '主模型 ID');
+  if (modelLblEl) modelLblEl.textContent = customApiT('Pinned model ID', '置顶模型 ID', '置頂模型 ID');
   var fetchBtnEl = document.getElementById('agy-custom-api-fetch-btn');
   if (fetchBtnEl && !fetchBtnEl.disabled) {
     fetchBtnEl.textContent = customApiT('Fetch Models', '获取模型', '取得模型');
@@ -797,9 +801,9 @@ function renderSettingsCustomApiSection() {
   var modelDescEl = document.getElementById('agy-custom-api-model-desc');
   if (modelDescEl && !modelDescEl.textContent) {
     modelDescEl.textContent = customApiT(
-      'Optional. Overrides the model ID sent to your relay.',
-      '可选，指定发送给中转站的模型 ID；留空则沿用原请求模型名。',
-      '可選，指定傳送給中轉站的模型 ID；留空則沿用原請求模型名。'
+      'Fetch models or enter an ID. The pinned model appears first in Custom API.',
+      '获取模型或手动输入 ID。置顶模型排在自定义 API 列表最前面。',
+      '取得模型或手動輸入 ID。置頂模型排在自訂 API 清單最前面。'
     );
   }
 
@@ -819,9 +823,9 @@ function renderSettingsCustomApiSection() {
   var orchDescEl = document.getElementById('agy-custom-api-orch-desc');
   if (orchDescEl) {
     orchDescEl.textContent = customApiT(
-      'Matches native Orchestrator: pair a stronger Planner model with a faster Executor model (leave blank to use Main Model).',
-      '对齐官方编排器双模型分工：规划模型负责方案与审查，执行模型负责搜索与改代码（留空则跟随主模型）。',
-      '對齊官方編排器雙模型分工：規劃模型負責方案與審查，執行模型負責搜尋與改程式碼（留空則跟隨主模型）。'
+      'Pin a planner in Orchestrator. The executor follows the selected relay planner unless specified.',
+      '规划模型置顶显示在编排器子菜单中。选择中转模型编排时，执行模型留空则跟随所选规划模型。',
+      '規劃模型置頂顯示在編排器子選單中。選擇中轉模型編排時，執行模型留空則跟隨所選規劃模型。'
     );
   }
   var plannerLblEl = document.getElementById('agy-custom-api-planner-label');
@@ -851,12 +855,7 @@ function renderSettingsCustomApiSection() {
     var exInp = document.getElementById('agy-custom-api-executor');
     if (exInp) exInp.value = st.executorModel || '';
 
-    var cachedModels = readNativeCustomApiModels();
-    if (cachedModels && cachedModels.ok && Array.isArray(cachedModels.models) && cachedModels.models.length > 0) {
-      populateModelDatalistAndSelect(cachedModels.models, st.modelOverride || '');
-    } else {
-      populateModelDatalistAndSelect([], st.modelOverride || '');
-    }
+    populateModelDatalistAndSelect(st.catalog || [], st.modelOverride || '');
   }
 }
 
@@ -879,6 +878,7 @@ function renderSettingsCustomApiSection() {
   try {
     var obs = new MutationObserver(function(mutations) {
       for (var i = 0; i < mutations.length; i++) {
+        if (mutations[i].target.closest?.('#agy-settings-custom-api-section')) continue;
         if (mutations[i].addedNodes && mutations[i].addedNodes.length > 0) {
           if (document.getElementById('models-quota') || document.querySelector('[data-testid="models-quota-section"]')) {
             scheduleRender();

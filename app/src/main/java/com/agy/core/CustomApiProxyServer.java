@@ -58,9 +58,9 @@ public final class CustomApiProxyServer {
     private ServerSocket serverSocket;
     private ExecutorService executor;
     private volatile int boundPort = -1;
-    private volatile byte[] cachedAvailableModelsBytes;
-    private volatile String cachedAvailableModelsCacheKey = "";
-    private volatile long cachedAvailableModelsExpiresAt = 0L;
+    private byte[] cachedAvailableModelsBytes;
+    private String cachedAvailableModelsCacheKey = "";
+    private long cachedAvailableModelsExpiresAt = 0L;
 
     public CustomApiProxyServer(Context context) {
         this.appContext = context.getApplicationContext();
@@ -188,29 +188,16 @@ public final class CustomApiProxyServer {
             query = fullTarget.substring(qIdx + 1);
         }
 
-        String baseUrl = CustomApiPrefs.getBaseUrl(appContext);
-        String configuredProtocol = CustomApiPrefs.getProtocol(appContext);
-        String apiKey = resolveApiKey(headers, query);
-        String modelOverride = CustomApiPrefs.getModelOverride(appContext);
-        String protocol = CustomApiPrefs.resolveProtocol(configuredProtocol, baseUrl, modelOverride);
-
         if ("OPTIONS".equals(method)) {
             writeHeaders(out, 204, "No Content", "text/plain", -1, false);
             out.flush();
             return;
         }
 
-        if (baseUrl.isEmpty()) {
-            sendJsonError(out, 503, "Custom API base URL is not configured");
-            return;
-        }
-
-        // Cloud Code internal control-plane endpoints (auth/user info) pass through to Google,
-        // while /v1internal:fetchAvailableModels is patched to reflect Custom API availability,
-        // and ALL LLM generation endpoints are strictly intercepted and routed to the user's Custom API & model.
+        // Only explicit Custom API selections use the relay. Keep the official catalog intact.
         boolean isV1Internal = path.startsWith("/v1internal:");
         if ("/v1internal:fetchAvailableModels".equals(path)) {
-            handleFetchAvailableModels(method, path, query, headers, bodyBytes, modelOverride, baseUrl, protocol, out);
+            handleFetchAvailableModels(method, path, query, headers, bodyBytes, out);
             return;
         }
         boolean isV1InternalGen = "/v1internal:streamGenerateContent".equals(path)
@@ -222,7 +209,7 @@ public final class CustomApiProxyServer {
                 sendJson(out, 200, "{}");
                 return;
             }
-            forwardCloudCodeControlPlane(method, path, query, headers, bodyBytes, out);
+            forwardOfficial(method, path, query, headers, bodyBytes, true, out);
             return;
         }
 
@@ -238,15 +225,10 @@ public final class CustomApiProxyServer {
             return;
         }
 
-        // Model list & model info endpoints
-        if ("GET".equals(method) && isModelsEndpoint(path)) {
-            handleModelsList(protocol, baseUrl, apiKey, modelOverride, path, out);
-            return;
-        }
-
-        // Direct Gemini passthrough for non-v1internal paths when protocol is Gemini
-        if (!isV1InternalGen && CustomApiPrefs.PROTOCOL_GEMINI.equals(protocol)) {
-            forwardGeminiPassthrough(method, path, query, headers, bodyBytes, baseUrl, apiKey, modelOverride, out);
+        if (!isV1InternalGen && !("POST".equals(method) && (path.endsWith(":generateContent")
+                || path.endsWith(":streamGenerateContent") || path.endsWith(":generateChat")
+                || path.endsWith(":streamGenerateChat")))) {
+            forwardOfficial(method, path, query, headers, bodyBytes, false, out);
             return;
         }
 
@@ -279,31 +261,29 @@ public final class CustomApiProxyServer {
             }
         }
 
-        boolean isOrchestrator = isOrchestratorRequest(requestedModel, outerReq, geminiReq);
-        boolean isExecutor = !isOrchestrator && isExecutorRequest(requestedModel, outerReq, geminiReq);
-        String configuredThinking = CustomApiPrefs.getThinkingLevel(appContext);
-        String thinkingLevel = resolveEffectiveThinkingLevel(configuredThinking, geminiReq, requestedModel);
-        String effectiveModel = !modelOverride.isEmpty() ? modelOverride : requestedModel;
-
-        if (isOrchestrator) {
-            String plannerModel = CustomApiPrefs.getOrchestratorModel(appContext);
-            if (!plannerModel.isEmpty() && !isStaleOfficialPlaceholderForRelay(plannerModel, configuredProtocol, baseUrl)) {
-                effectiveModel = plannerModel;
-            }
-        } else if (isExecutor) {
-            String executorModel = CustomApiPrefs.getExecutorModel(appContext);
-            if (!executorModel.isEmpty() && !isStaleOfficialPlaceholderForRelay(executorModel, configuredProtocol, baseUrl)) {
-                effectiveModel = executorModel;
-            }
+        CustomApiRoutes route;
+        try {
+            route = CustomApiRoutes.take(geminiReq);
+        } catch (Exception invalid) {
+            sendJsonError(out, 409, "Custom API selection expired. Please select the model again.");
+            return;
         }
-
-        if (effectiveModel.startsWith("models/")) {
-            effectiveModel = effectiveModel.substring("models/".length()).trim();
+        if (route == null) {
+            forwardOfficial(method, path, query, headers, bodyBytes, false, out);
+            return;
         }
-        if (effectiveModel.isEmpty()) {
-            effectiveModel = CustomApiPrefs.PROTOCOL_GEMINI.equals(protocol) ? "gemini-2.5-pro" : "gpt-4o";
+        if (!CustomApiPrefs.isEnabled(appContext)) {
+            sendJsonError(out, 503, "Custom API is disabled");
+            return;
         }
-        protocol = CustomApiPrefs.resolveProtocol(configuredProtocol, baseUrl, effectiveModel);
+        String baseUrl = CustomApiPrefs.getBaseUrl(appContext);
+        String apiKey = CustomApiPrefs.getApiKey(appContext);
+        boolean isOrchestrator = !route.executor.isEmpty();
+        String effectiveModel = isOrchestrator && ((!route.executorId.isEmpty() && route.executorId.equals(requestedModel))
+                || isExecutorRequest(requestedModel, outerReq, geminiReq))
+                ? route.executor : route.model;
+        String protocol = CustomApiPrefs.resolveProtocol(CustomApiPrefs.getProtocol(appContext), baseUrl, effectiveModel);
+        String thinkingLevel = resolveEffectiveThinkingLevel(CustomApiPrefs.getThinkingLevel(appContext), geminiReq, effectiveModel);
 
         boolean isStream = path.contains(":streamGenerateContent")
                 || path.contains(":streamGenerateChat")
@@ -325,15 +305,24 @@ public final class CustomApiProxyServer {
     }
 
     // -------------------------------------------------------------------------
-    // 1. Gemini Passthrough (with optional Model Override & API Key injection)
+    // 1. Native model catalog and official API passthrough
     // -------------------------------------------------------------------------
 
-    private void handleFetchAvailableModels(String method, String path, String query,
-                                            Map<String, String> headers, byte[] bodyBytes,
-                                            String modelOverride, String baseUrl, String protocol, OutputStream out) throws IOException {
+    private synchronized void handleFetchAvailableModels(String method, String path, String query,
+                                            Map<String, String> headers, byte[] bodyBytes, OutputStream out) throws IOException {
         long now = System.currentTimeMillis();
-        String safeOverride = modelOverride == null ? "" : modelOverride;
-        String cacheKey = safeOverride + "|" + (baseUrl == null ? "" : baseUrl) + "|" + (protocol == null ? "" : protocol);
+        String cacheKey;
+        try {
+            MessageDigest hash = MessageDigest.getInstance("SHA-256");
+            for (String value : new String[]{headers.getOrDefault("authorization", ""),
+                    headers.getOrDefault("x-goog-api-key", ""), query}) {
+                hash.update(value.getBytes(StandardCharsets.UTF_8));
+                hash.update((byte) 0);
+            }
+            cacheKey = java.util.Arrays.toString(hash.digest(bodyBytes));
+        } catch (java.security.NoSuchAlgorithmException ex) {
+            throw new IOException(ex);
+        }
         byte[] cached = cachedAvailableModelsBytes;
         if (cached != null && now < cachedAvailableModelsExpiresAt && cacheKey.equals(cachedAvailableModelsCacheKey)) {
             writeHeaders(out, 200, "OK", "application/json; charset=utf-8", cached.length, false);
@@ -376,7 +365,7 @@ public final class CustomApiProxyServer {
             }
         } catch (IOException ioEx) {
             Log.w(TAG, "fetchAvailableModels upstream unreachable, using local fallback: " + ioEx.getMessage());
-            byte[] fallback = buildLocalAvailableModelsFallback(safeOverride);
+            byte[] fallback = "{\"models\":{}}".getBytes(StandardCharsets.UTF_8);
             cachedAvailableModelsBytes = fallback;
             cachedAvailableModelsCacheKey = cacheKey;
             cachedAvailableModelsExpiresAt = System.currentTimeMillis() + MODELS_FALLBACK_TTL_MS;
@@ -387,48 +376,9 @@ public final class CustomApiProxyServer {
         }
 
         if (code == 200 && respBytes.length > 0) {
-            try {
-                JSONObject root = new JSONObject(new String(respBytes, StandardCharsets.UTF_8));
-                JSONObject modelsObj = root.optJSONObject("models");
-                if (modelsObj != null) {
-                    String defId = root.optString("defaultAgentModelId", "");
-                    Iterator<String> it = modelsObj.keys();
-                    boolean labeledDefault = false;
-                    JSONObject firstInfo = null;
-                    while (it.hasNext()) {
-                        String mid = it.next();
-                        JSONObject info = modelsObj.optJSONObject(mid);
-                        if (info == null) continue;
-                        if (firstInfo == null) firstInfo = info;
-                        info.put("disabled", false);
-                        JSONObject quota = info.optJSONObject("quotaInfo");
-                        if (quota == null) {
-                            quota = new JSONObject();
-                            info.put("quotaInfo", quota);
-                        }
-                        quota.put("remainingFraction", 1.0);
-                        if (!safeOverride.isEmpty() && ((!defId.isEmpty() && defId.equals(mid)) || (!labeledDefault && defId.isEmpty()))) {
-                            info.put("displayName", safeOverride + " (Custom API)");
-                            info.put("tagTitle", "Custom API");
-                            labeledDefault = true;
-                        }
-                    }
-                    if (!safeOverride.isEmpty() && !labeledDefault && firstInfo != null) {
-                        firstInfo.put("displayName", safeOverride + " (Custom API)");
-                        firstInfo.put("tagTitle", "Custom API");
-                    }
-                }
-                byte[] modified = root.toString().getBytes(StandardCharsets.UTF_8);
-                cachedAvailableModelsBytes = modified;
-                cachedAvailableModelsCacheKey = cacheKey;
-                cachedAvailableModelsExpiresAt = System.currentTimeMillis() + MODELS_CACHE_TTL_MS;
-                writeHeaders(out, 200, "OK", "application/json; charset=utf-8", modified.length, false);
-                out.write(modified);
-                out.flush();
-                return;
-            } catch (Exception ex) {
-                Log.w(TAG, "fetchAvailableModels rewrite skipped: " + ex.getMessage());
-            }
+            cachedAvailableModelsBytes = respBytes;
+            cachedAvailableModelsCacheKey = cacheKey;
+            cachedAvailableModelsExpiresAt = System.currentTimeMillis() + MODELS_CACHE_TTL_MS;
         }
         if (code >= 400 && respBytes.length == 0) {
             sendJsonError(out, code, "Upstream Cloud Code HTTP " + code);
@@ -437,27 +387,6 @@ public final class CustomApiProxyServer {
         writeHeaders(out, code, statusText(code), ct, respBytes.length, false);
         out.write(respBytes);
         out.flush();
-    }
-
-    private static byte[] buildLocalAvailableModelsFallback(String modelOverride) {
-        try {
-            String modelId = (modelOverride != null && !modelOverride.isEmpty()) ? modelOverride : "gemini-2.5-pro";
-            JSONObject quota = new JSONObject();
-            quota.put("remainingFraction", 1.0);
-            JSONObject info = new JSONObject();
-            info.put("displayName", modelId + " (Custom API)");
-            info.put("tagTitle", "Custom API");
-            info.put("disabled", false);
-            info.put("quotaInfo", quota);
-            JSONObject models = new JSONObject();
-            models.put(modelId, info);
-            JSONObject root = new JSONObject();
-            root.put("models", models);
-            root.put("defaultAgentModelId", modelId);
-            return root.toString().getBytes(StandardCharsets.UTF_8);
-        } catch (Exception e) {
-            return "{\"models\":{}}".getBytes(StandardCharsets.UTF_8);
-        }
     }
 
     private static int estimateTokensFromRequestBody(byte[] bodyBytes) {
@@ -521,14 +450,16 @@ public final class CustomApiProxyServer {
         return Math.max(1, (int) Math.round(est));
     }
 
-    private void forwardCloudCodeControlPlane(String method, String path, String query,
-                                              Map<String, String> headers, byte[] bodyBytes,
-                                              OutputStream out) throws IOException {
-        String targetUrl = CustomApiPrefs.DEFAULT_CLOUD_CODE_ENDPOINT + path
-                + (query == null || query.isEmpty() ? "" : "?" + query);
+    private void forwardOfficial(String method, String path, String query, Map<String, String> headers,
+                                 byte[] bodyBytes, boolean controlPlane, OutputStream out) throws IOException {
+        String origin = path.startsWith("/v1internal:") ? CustomApiPrefs.DEFAULT_CLOUD_CODE_ENDPOINT
+                : CustomApiPrefs.DEFAULT_API_SERVER_URL;
+        String targetUrl = origin + path + (query.isEmpty() ? "" : "?" + query);
         HttpURLConnection conn = openConnection(targetUrl, method);
-        conn.setConnectTimeout(CONTROL_PLANE_CONNECT_TIMEOUT_MS);
-        conn.setReadTimeout(CONTROL_PLANE_READ_TIMEOUT_MS);
+        if (controlPlane) {
+            conn.setConnectTimeout(CONTROL_PLANE_CONNECT_TIMEOUT_MS);
+            conn.setReadTimeout(CONTROL_PLANE_READ_TIMEOUT_MS);
+        }
         for (Map.Entry<String, String> e : headers.entrySet()) {
             String k = e.getKey();
             if ("host".equals(k) || "content-length".equals(k) || "transfer-encoding".equals(k)
@@ -548,7 +479,7 @@ public final class CustomApiProxyServer {
         if (ct == null || ct.isEmpty()) ct = "application/json; charset=utf-8";
         boolean sse = ct.toLowerCase(Locale.US).contains("text/event-stream");
         try (InputStream respIn = code >= 400 ? conn.getErrorStream() : conn.getInputStream()) {
-            if (sse) {
+            if (sse || (code < 400 && path.contains(":streamGenerate"))) {
                 writeHeaders(out, code, statusText(code), ct, -1, true);
                 if (respIn != null) {
                     byte[] buf = new byte[2048];
@@ -578,30 +509,16 @@ public final class CustomApiProxyServer {
                 || p.startsWith("/v1internal:report");
     }
 
-    private static boolean isOrchestratorRequest(String requestedModel, JSONObject outerReq, JSONObject geminiReq) {
-        String rm = requestedModel == null ? "" : requestedModel.toLowerCase(Locale.US);
-        if (rm.contains("orchestrator") || rm.contains("planner")) return true;
-        String reqType = outerReq != null ? outerReq.optString("requestType", "").toLowerCase(Locale.US) : "";
-        if (reqType.contains("orchestrator") || reqType.contains("planner")) return true;
-        String sys = extractSystemInstruction(geminiReq);
-        if (!sys.isEmpty()) {
-            String head = sys.length() > 400 ? sys.substring(0, 400).toLowerCase(Locale.US) : sys.toLowerCase(Locale.US);
-            if (head.contains("you are an orchestrator") || head.contains("orchestrator agent")) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     private static boolean isExecutorRequest(String requestedModel, JSONObject outerReq, JSONObject geminiReq) {
         String rm = requestedModel == null ? "" : requestedModel.toLowerCase(Locale.US);
         if (rm.contains("executor") || rm.contains("subagent") || rm.contains("worker")) return true;
         String reqType = outerReq != null ? outerReq.optString("requestType", "").toLowerCase(Locale.US) : "";
+        if (reqType.contains("planner") || reqType.contains("orchestrator")) return false;
         if (reqType.contains("executor") || reqType.contains("subagent") || reqType.contains("worker")) return true;
         String sys = extractSystemInstruction(geminiReq);
         if (!sys.isEmpty()) {
             String head = sys.length() > 400 ? sys.substring(0, 400).toLowerCase(Locale.US) : sys.toLowerCase(Locale.US);
-            if (head.contains("you are an executor") || head.contains("executor agent")) {
+            if (head.contains("you are an executor") || head.contains("you are the executor") || head.startsWith("executor agent")) {
                 return true;
             }
         }
@@ -662,15 +579,6 @@ public final class CustomApiProxyServer {
         if (CustomApiPrefs.THINKING_HIGH.equals(l)) return 16384;
         if (CustomApiPrefs.THINKING_XHIGH.equals(l)) return 32768;
         return 8192;
-    }
-
-    private static boolean isStaleOfficialPlaceholderForRelay(String candidateModel, String configuredProtocol, String baseUrl) {
-        if (candidateModel == null || candidateModel.isEmpty()) return false;
-        String m = candidateModel.toLowerCase(Locale.US);
-        boolean isInternalPlaceholder = m.startsWith("gemini-4-") || m.contains("placeholder");
-        if (!isInternalPlaceholder) return false;
-        String u = baseUrl == null ? "" : baseUrl.toLowerCase(Locale.US);
-        return !u.contains("googleapis.com") && !CustomApiPrefs.PROTOCOL_GEMINI.equals(configuredProtocol);
     }
 
     private static boolean isOpenAiReasoningModel(String model) {
@@ -948,92 +856,7 @@ public final class CustomApiProxyServer {
         return wrapped;
     }
 
-    private void forwardGeminiPassthrough(String method, String path, String query,
-                                          Map<String, String> headers, byte[] bodyBytes,
-                                          String baseUrl, String apiKey, String modelOverride,
-                                          OutputStream out) throws IOException {
-        String effectivePath = path;
-        if (!modelOverride.isEmpty()) {
-            String requestedModel = extractModelFromGeminiPath(path);
-            if (!requestedModel.isEmpty()) {
-                String cleanOverride = modelOverride.startsWith("models/")
-                        ? modelOverride.substring("models/".length()).trim()
-                        : modelOverride;
-                String needle = "/models/" + requestedModel;
-                int pos = path.indexOf(needle);
-                if (pos >= 0 && !cleanOverride.isEmpty()) {
-                    effectivePath = path.substring(0, pos) + "/models/" + cleanOverride + path.substring(pos + needle.length());
-                }
-            }
-        }
-        String targetUrl = joinGeminiUrl(baseUrl, effectivePath, query);
-        String lowerBase = baseUrl == null ? "" : baseUrl.toLowerCase(Locale.US);
-        HttpURLConnection conn = openConnection(targetUrl, method);
-        conn.setRequestProperty("Content-Type",
-                headers.getOrDefault("content-type", "application/json; charset=utf-8"));
-        if (!apiKey.isEmpty()) {
-            String cleanKey = stripBearer(apiKey);
-            if (lowerBase.contains("googleapis.com")) {
-                if (cleanKey.startsWith("ya29.")) {
-                    conn.setRequestProperty("Authorization", formatBearer(cleanKey));
-                } else {
-                    conn.setRequestProperty("x-goog-api-key", cleanKey);
-                }
-            } else {
-                conn.setRequestProperty("x-goog-api-key", cleanKey);
-                conn.setRequestProperty("Authorization", formatBearer(cleanKey));
-            }
-        } else {
-            String auth = headers.get("authorization");
-            if (auth != null && !auth.isEmpty()) {
-                conn.setRequestProperty("Authorization", auth);
-            }
-        }
-        String accept = headers.get("accept");
-        if (accept != null && !accept.isEmpty()) {
-            conn.setRequestProperty("Accept", accept);
-        }
-        if (bodyBytes.length > 0 && ("POST".equals(method) || "PUT".equals(method) || "PATCH".equals(method))) {
-            conn.setDoOutput(true);
-            try (OutputStream cos = conn.getOutputStream()) {
-                cos.write(bodyBytes);
-            }
-        }
-        int code = conn.getResponseCode();
-        String ct = conn.getContentType();
-        if (ct == null || ct.isEmpty()) ct = "application/json; charset=utf-8";
-        boolean sse = ct.toLowerCase(Locale.US).contains("text/event-stream");
-        try (InputStream respIn = code >= 400 ? conn.getErrorStream() : conn.getInputStream()) {
-            if (sse) {
-                writeHeaders(out, code, statusText(code), ct, -1, true);
-                if (respIn != null) {
-                    byte[] buf = new byte[2048];
-                    int n;
-                    while ((n = respIn.read(buf)) != -1) {
-                        out.write(buf, 0, n);
-                        out.flush();
-                    }
-                }
-            } else {
-                byte[] respBytes = respIn != null ? readAllBytes(respIn) : new byte[0];
-                if (code >= 400 && respBytes.length == 0) {
-                    sendJsonError(out, code, "Upstream Gemini HTTP " + code);
-                } else {
-                    writeHeaders(out, code, statusText(code), ct, respBytes.length, false);
-                    out.write(respBytes);
-                    out.flush();
-                }
-            }
-        }
-        if (code >= 400) {
-            conn.disconnect();
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // 2. OpenAI Chat Completions (/v1/chat/completions)
-    // -------------------------------------------------------------------------
-
+    // OpenAI Chat Completions
     private void handleOpenAiChat(JSONObject geminiReq, String baseUrl, String apiKey,
                                   String model, String thinkingLevel, boolean isStream, boolean wrapV1Internal, OutputStream out) throws IOException {
         boolean headersWritten = false;
@@ -2305,56 +2128,6 @@ public final class CustomApiProxyServer {
     // Models discovery
     // -------------------------------------------------------------------------
 
-    private void handleModelsList(String protocol, String baseUrl, String apiKey,
-                                  String modelOverride, String path, OutputStream out) throws IOException {
-        try {
-            String singleModel = extractModelFromGeminiPath(path);
-            if (!singleModel.isEmpty()) {
-                sendJson(out, 200, makeGeminiModelEntry(!modelOverride.isEmpty() ? modelOverride : singleModel).toString());
-                return;
-            }
-            JSONArray models = new JSONArray();
-            if (!modelOverride.isEmpty()) {
-                models.put(makeGeminiModelEntry(modelOverride));
-            } else {
-                try {
-                    JSONObject fetched = new JSONObject(fetchUpstreamModelsJson(protocol, baseUrl, apiKey));
-                    JSONArray fetchedModels = fetched.optJSONArray("models");
-                    if (fetchedModels != null) {
-                        for (int i = 0; i < fetchedModels.length(); i++) {
-                            String id = fetchedModels.optString(i, "").trim();
-                            if (!id.isEmpty()) {
-                                models.put(makeGeminiModelEntry(id));
-                            }
-                        }
-                    }
-                } catch (Throwable ignored) {
-                }
-            }
-            if (models.length() == 0) {
-                if (CustomApiPrefs.PROTOCOL_ANTHROPIC.equals(protocol)) {
-                    models.put(makeGeminiModelEntry("claude-sonnet-4-20250514"));
-                } else if (CustomApiPrefs.PROTOCOL_OPENAI.equals(protocol)
-                        || CustomApiPrefs.PROTOCOL_OPENAI_RESPONSES.equals(protocol)) {
-                    models.put(makeGeminiModelEntry("gpt-4o"));
-                } else {
-                    models.put(makeGeminiModelEntry("gemini-2.5-pro"));
-                    models.put(makeGeminiModelEntry("gemini-2.5-flash"));
-                }
-            }
-            JSONObject resp = new JSONObject();
-            resp.put("models", models);
-            sendJson(out, 200, resp.toString());
-        } catch (Exception e) {
-            sendJsonError(out, 500, "Failed to list models: " + e.getMessage());
-        }
-    }
-
-    /**
-     * Queries the configured relay/provider for available model IDs across
-     * OpenAI (/v1/models), Anthropic (/v1/models), and Gemini (/v1beta/models),
-     * with automatic cross-protocol fallback.
-     */
     public static String fetchUpstreamModelsJson(String protocol, String rawBaseUrl, String apiKey) {
         JSONObject out = new JSONObject();
         try {
@@ -2496,17 +2269,6 @@ public final class CustomApiProxyServer {
         } catch (Throwable t) {
             return "{\"fetching\":false,\"ok\":false,\"models\":[],\"error\":\"Fetch failed\"}";
         }
-    }
-
-    private static JSONObject makeGeminiModelEntry(String id) throws Exception {
-        JSONObject m = new JSONObject();
-        m.put("name", id.startsWith("models/") ? id : "models/" + id);
-        m.put("displayName", id);
-        JSONArray methods = new JSONArray();
-        methods.put("generateContent");
-        methods.put("streamGenerateContent");
-        m.put("supportedGenerationMethods", methods);
-        return m;
     }
 
     // -------------------------------------------------------------------------
@@ -2932,30 +2694,6 @@ public final class CustomApiProxyServer {
         return u;
     }
 
-    private String resolveApiKey(Map<String, String> headers, String query) {
-        String configured = CustomApiPrefs.getApiKey(appContext);
-        if (!configured.isEmpty()) return configured;
-        String goog = headers.get("x-goog-api-key");
-        if (goog != null && !goog.isEmpty()) return goog;
-        String auth = headers.get("authorization");
-        if (auth != null && !auth.isEmpty()) {
-            return auth.startsWith("Bearer ") ? auth.substring(7).trim() : auth.trim();
-        }
-        if (query != null && !query.isEmpty()) {
-            for (String pair : query.split("&")) {
-                int eq = pair.indexOf('=');
-                if (eq > 0 && "key".equals(pair.substring(0, eq))) {
-                    try {
-                        return URLDecoder.decode(pair.substring(eq + 1), "UTF-8");
-                    } catch (Exception ignored) {
-                        return pair.substring(eq + 1);
-                    }
-                }
-            }
-        }
-        return "";
-    }
-
     private static String stripBearer(String key) {
         if (key == null) return "";
         String k = key.trim();
@@ -3042,16 +2780,6 @@ public final class CustomApiProxyServer {
             p = p.substring("/v1".length());
         }
         return clean + p + (query == null || query.isEmpty() ? "" : "?" + query);
-    }
-
-    private static boolean isModelsEndpoint(String path) {
-        if (path.endsWith("/models") || path.endsWith("/models/")) return true;
-        int idx = path.indexOf("/models/");
-        if (idx >= 0 && !path.contains(":")) {
-            String rest = path.substring(idx + "/models/".length());
-            return !rest.isEmpty() && !rest.contains("/");
-        }
-        return false;
     }
 
     static String extractModelFromGeminiPath(String path) {

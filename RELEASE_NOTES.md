@@ -1,5 +1,17 @@
 # Release Notes
 
+## v2.41.2-fix7 (versionCode 79)
+
+Custom API models are now an independent option in both the chat model list and Orchestrator submenu. Official models are preserved and still route directly to Google when selected.
+
+### What's Changed
+
+- **Separate Custom API choices:** Added a Custom API section below the native model list and inside Orchestrator, backed by the saved relay model catalog rather than replacing an official model's name or quota display.
+- **Per-request routing:** Added opaque local route handles on each generated request, so separate conversations can use different relay models at the same time without a global model override.
+- **Orchestrator roles:** Custom planners can be selected from the Orchestrator submenu; an executor remains individually configurable and follows the selected planner when left blank.
+- **Credential and catalog isolation:** Native requests keep Google credentials and the original model catalog, while relay credentials are only sent for explicitly selected custom models.
+
+
 ## v2.41.2-fix6 (versionCode 78)
 
 Fixed tool schema 400 errors (`"1" is not of type "integer"`), tool call ID queue mismatches, mid-stream error swallowing, Gemini/Anthropic model list & header issues, duplicate retry billing on read timeouts, and HTTP request parsing edge cases.

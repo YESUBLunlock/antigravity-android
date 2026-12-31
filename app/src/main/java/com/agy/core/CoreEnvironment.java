@@ -71,10 +71,7 @@ public final class CoreEnvironment {
             env.put("CLOUD_CODE_URL", effectiveCloudCodeUrl);
             env.put("GOOGLE_GEMINI_BASE_URL", effectiveApiUrl);
             env.put("GOOGLE_VERTEX_BASE_URL", effectiveApiUrl);
-            String customKey = CustomApiPrefs.getApiKey(rm.appContext());
-            String envKey = !customKey.isEmpty() ? customKey : "agy-custom-api-key";
-            env.put("GEMINI_API_KEY", envKey);
-            env.put("GOOGLE_API_KEY", envKey);
+            // The proxy, not the core, owns the relay key. Keep native OAuth/BYOK intact.
             Log.i(TAG, "core env: custom API protocol="
                     + CustomApiPrefs.getProtocol(rm.appContext())
                     + " endpoint=" + effectiveApiUrl

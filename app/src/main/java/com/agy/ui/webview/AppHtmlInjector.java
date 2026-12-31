@@ -90,6 +90,7 @@ public final class AppHtmlInjector {
                     + "getCustomApiSettingsJson:function(){return _nb.getCustomApiSettingsJson();},"
                     + "setCustomApiSettings:function(e,p,u,k,ka,m){return _nb.setCustomApiSettingsAuth(_bt,!!e,String(p||'auto'),String(u||''),String(k||''),!!ka,String(m||''));},"
                     + "resetCustomApiSettings:function(){return _nb.resetCustomApiSettingsAuth(_bt);},"
+                    + "customApiRoute:function(m,e,id){return _nb.customApiRouteAuth(_bt,String(m||''),String(e||''),String(id||''));},"
                     + "getCustomApiModelsJson:function(){return _nb.getCustomApiModelsJson();},"
                     + "setCustomApiModelOverride:function(m){return _nb.setCustomApiModelOverrideAuth(_bt,String(m||''));},"
                     + "setCustomApiThinkingLevel:function(l){return _nb.setCustomApiThinkingLevelAuth(_bt,String(l||'auto'));},"

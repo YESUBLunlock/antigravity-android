@@ -10,8 +10,8 @@ import java.util.Locale;
  * - enabled: whether custom API routing is active.
  * - protocol: "auto", "gemini", "openai", "openai_responses", or "anthropic".
  * - baseUrl: relay or provider endpoint URL.
- * - apiKey: optional API key (also forwarded as GEMINI_API_KEY / GOOGLE_API_KEY).
- * - modelOverride: optional model ID override sent to upstream.
+ * - apiKey: relay-only API key.
+ * - modelOverride: manually pinned model in the Custom API picker.
  */
 public final class CustomApiPrefs {
 
@@ -36,6 +36,7 @@ public final class CustomApiPrefs {
     public static final String ORCHESTRATOR_MODE_SUBSCRIPTION = "subscription";
 
     private static final String PREFS_NAME = "agy_custom_api_prefs";
+    private static final String KEY_CATALOG = "model_catalog";
     private static final String KEY_ENABLED = "enabled";
     private static final String KEY_PROTOCOL = "protocol";
     private static final String KEY_BASE_URL = "base_url";
@@ -316,8 +317,16 @@ public final class CustomApiPrefs {
         if (needsProxy(context) && proxyUrl != null && !proxyUrl.isEmpty()) {
             return proxyUrl;
         }
-        String baseUrl = getBaseUrl(context);
-        return baseUrl.isEmpty() ? DEFAULT_API_SERVER_URL : baseUrl;
+        // Never send native requests directly to a relay if proxy startup failed.
+        return DEFAULT_API_SERVER_URL;
+    }
+
+    public static String getCatalog(Context context) {
+        return prefs(context).getString(KEY_CATALOG, "[]");
+    }
+
+    public static void setCatalog(Context context, String models) {
+        prefs(context).edit().putString(KEY_CATALOG, models).apply();
     }
 
     public static void save(Context context, boolean enabled, String protocol,
@@ -326,8 +335,14 @@ public final class CustomApiPrefs {
         try {
             String cleanUrl = normalizeBaseUrl(baseUrl);
             boolean effEnabled = enabled && !cleanUrl.isEmpty();
-            prefs(context).edit()
-                    .putBoolean(KEY_ENABLED, effEnabled)
+            SharedPreferences.Editor editor = prefs(context).edit();
+            if (!cleanUrl.equals(getBaseUrl(context)) || !normalizeProtocol(protocol).equals(getProtocol(context))
+                    || !getApiKey(context).equals(apiKey == null ? "" : apiKey.trim())) {
+                editor.remove(KEY_CATALOG);
+                CustomApiRoutes.clear();
+            }
+            if (!effEnabled) CustomApiRoutes.clear();
+            editor.putBoolean(KEY_ENABLED, effEnabled)
                     .putString(KEY_PROTOCOL, normalizeProtocol(protocol))
                     .putString(KEY_BASE_URL, cleanUrl)
                     .putString(KEY_API_KEY, apiKey == null ? "" : apiKey.trim())
@@ -350,6 +365,7 @@ public final class CustomApiPrefs {
     public static void reset(Context context) {
         if (context == null) return;
         try {
+            CustomApiRoutes.clear();
             prefs(context).edit().clear().apply();
         } catch (Throwable ignored) {
         }

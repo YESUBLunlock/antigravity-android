@@ -512,6 +512,7 @@ public final class AndroidBridge {
             o.put("hasApiKey", !apiKey.isEmpty());
             o.put("apiKeyPreview", preview);
             o.put("modelOverride", modelOverride);
+            o.put("catalog", new org.json.JSONArray(com.agy.core.CustomApiPrefs.getCatalog(appContext)));
             o.put("thinkingLevel", com.agy.core.CustomApiPrefs.getThinkingLevel(appContext));
             o.put("orchestratorMode", com.agy.core.CustomApiPrefs.getOrchestratorMode(appContext));
             o.put("orchestratorModel", com.agy.core.CustomApiPrefs.getOrchestratorModel(appContext));
@@ -526,7 +527,25 @@ public final class AndroidBridge {
     }
 
     @JavascriptInterface
-    public boolean setCustomApiSettingsAuth(String authToken, boolean enabled, String protocol,
+    public String customApiRouteAuth(String authToken, String model, String executor, String executorId) {
+        if (!isAuthorized(authToken) || !com.agy.core.CustomApiPrefs.isEnabled(appContext)
+                || com.agy.core.CoreRuntimeState.customApiProxyUrl == null) return "";
+        return com.agy.core.CustomApiRoutes.register(model, executor, executorId);
+    }
+
+    // Fetching can precede Save. Associate results with the exact saved relay, not just its URL.
+    private String fetchedUrl, fetchedProtocol, fetchedKey, fetchedModels;
+
+    private synchronized void persistMatchingCatalog() {
+        if (fetchedModels != null && fetchedUrl.equals(com.agy.core.CustomApiPrefs.getBaseUrl(appContext))
+                && fetchedProtocol.equals(com.agy.core.CustomApiPrefs.getProtocol(appContext))
+                && fetchedKey.equals(com.agy.core.CustomApiPrefs.getApiKey(appContext))) {
+            com.agy.core.CustomApiPrefs.setCatalog(appContext, fetchedModels);
+        }
+    }
+
+    @JavascriptInterface
+    public synchronized boolean setCustomApiSettingsAuth(String authToken, boolean enabled, String protocol,
                                             String baseUrl, String apiKey, boolean keepExistingApiKey,
                                             String modelOverride) {
         if (!isAuthorized(authToken)) return false;
@@ -534,6 +553,7 @@ public final class AndroidBridge {
                 ? com.agy.core.CustomApiPrefs.getApiKey(appContext)
                 : (apiKey == null ? "" : apiKey);
         com.agy.core.CustomApiPrefs.save(appContext, enabled, protocol, baseUrl, finalKey, modelOverride);
+        persistMatchingCatalog();
         return true;
     }
 
@@ -573,8 +593,9 @@ public final class AndroidBridge {
     }
 
     @JavascriptInterface
-    public boolean resetCustomApiSettingsAuth(String authToken) {
+    public synchronized boolean resetCustomApiSettingsAuth(String authToken) {
         if (!isAuthorized(authToken)) return false;
+        fetchedUrl = fetchedProtocol = fetchedKey = fetchedModels = null;
         com.agy.core.CustomApiPrefs.reset(appContext);
         com.agy.core.CoreRuntimeState.customApiModelsJson = null;
         return true;
@@ -601,8 +622,18 @@ public final class AndroidBridge {
         com.agy.core.CoreRuntimeState.customApiModelsFetching = true;
         Thread t = new Thread(() -> {
             try {
-                com.agy.core.CoreRuntimeState.customApiModelsJson =
-                        com.agy.core.CustomApiProxyServer.fetchUpstreamModelsJson(protocol, baseUrl, finalKey);
+                String result = com.agy.core.CustomApiProxyServer.fetchUpstreamModelsJson(protocol, baseUrl, finalKey);
+                org.json.JSONObject parsed = new org.json.JSONObject(result);
+                if (parsed.optBoolean("ok")) {
+                    synchronized (this) {
+                        fetchedUrl = parsed.getString("baseUrl");
+                        fetchedProtocol = com.agy.core.CustomApiPrefs.normalizeProtocol(protocol);
+                        fetchedKey = finalKey;
+                        fetchedModels = parsed.getJSONArray("models").toString();
+                        persistMatchingCatalog();
+                    }
+                }
+                com.agy.core.CoreRuntimeState.customApiModelsJson = result;
             } catch (Throwable ex) {
                 com.agy.core.CoreRuntimeState.customApiModelsJson =
                         "{\"fetching\":false,\"ok\":false,\"models\":[],\"error\":\"Fetch error\"}";

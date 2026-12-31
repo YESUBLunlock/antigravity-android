@@ -180,6 +180,72 @@ def apply_plugin_oauth_and_pdf_patch(content):
     return content
 
 
+def apply_custom_picker(content):
+    with open(os.path.join(os.path.dirname(__file__), 'src/core/custom-model-picker.js'), encoding='utf-8') as source:
+        picker = source.read()
+    if 'const agyPicker = ' in content:
+        start = content.index('// Loaded into the official React bundle by patch_main.py.')
+        end = content.index('function Ueb({visibleModelConfigs:', start)
+        return content[:start] + picker + '\n' + content[end:]
+    # Resolve a local customLabel before falling back to the matching native enum.
+    changes = [
+        ('function Ueb({visibleModelConfigs:a,customModels:b},c){',
+         picker + '\nfunction Ueb({visibleModelConfigs:a,customModels:b},c){'
+         'const agy=agyPicker.resolve(a,c);if(agy)return agy;'),
+        ('function Veb(a,b){var c=a.customModels,d=a.modelSorts;if(a.visibleModelConfigs.length!==0||c.length!==0)',
+         'function Veb(a,b){var c=a.customModels,d=a.modelSorts;if(a.visibleModelConfigs.length!==0||c.length!==0||b?.customLabel?.endsWith(" (Custom API)"))'),
+        ('if(l)return H.createElement(vZd,{refreshModels:c});var t=b.some',
+         'if(l)return H.createElement(H.Fragment,null,H.createElement(vZd,{refreshModels:c}),H.createElement(agyPicker.ChatRows,null));var t=b.some'),
+        ('function Yeb(a,b,c,d,f,g=!1){return Veb(b,Xeb(a,c,d,f,g)??RA(a,f))}',
+         'function Yeb(a,b,c,d,f,g=!1){let pick=Xeb(a,c,d,f,g)??RA(a,f);'
+         'return Veb(b,f!==void 0&&pick?.customLabel?.endsWith(" (Custom API)")?void 0:pick)}'),
+        ('var DV=(a,b)=>{var c=CV(a,b);return vl((0,H.useCallback)(d=>$eb(d,a,b,c,!0),[a,b,c]))}',
+         'var DV=(a,b)=>{var c=CV(a,b),catalog=agyPicker.useCatalog();'
+         'return vl((0,H.useCallback)(d=>$eb(d,a,b,c,!0),[a,b,c,catalog]))}'),
+        ('orchestratorPickable:k=!0}){var l=zJ()',
+         'orchestratorPickable:k=!0}){const agCatalog=agyPicker.useCatalog();var l=zJ()'),
+        ('disableModePresets:r!==void 0,footerExtra:h,orchestratorPick:E',
+         'agyLocal:r===void 0&&agCatalog.models.length>0,disableModePresets:r!==void 0||agCatalog.models.length>0,footerExtra:h,orchestratorPick:E'),
+        ('()=>({groups:D,modelOptions:a.modelOptions,selectedModel:a.selectedModel',
+         '()=>({agyLocal:a.agyLocal,groups:D,modelOptions:a.modelOptions,selectedModel:a.selectedModel'),
+        ('[D,a.modelOptions,a.selectedModel,b,u,k,y,z,C,A,a.orchestratorPick',
+         '[D,a.agyLocal,a.modelOptions,a.selectedModel,b,u,k,y,z,C,A,a.orchestratorPick'),
+        ('h&&H.createElement(yZd,{customModels:d,onAddCustomModel:f,onEditCustomModel:g})',
+         'H.createElement(agyPicker.ChatRows,null),h&&H.createElement(yZd,{customModels:d,onAddCustomModel:f,onEditCustomModel:g})'),
+        # Use the real native orchestrator row when switching back, not the last custom planner.
+        ('let ba=u.keptRow,ea=h.find', 'let ba=u.keptRow.agyPlanner?a:u.keptRow,ea=h.find'),
+        ('Y=A?"Default (Gemini Pro)":T?DGc(T,l,g):Y;',
+         'Y=c?.agyPlanner?c.agyModel:A?"Default (Gemini Pro)":T?DGc(T,l,g):Y;'),
+        ('{rows:E,index:l,selected:K?T:void 0,defaultOption:y?{selected:K&&A,onPick:X}',
+         '{rows:E,index:l,selected:K&&!c?.agyPlanner?T:void 0,defaultOption:y?{selected:K&&!c?.agyPlanner&&A,onPick:X}'),
+        ('hideThinkingEffort:g,veKey:"v211"})))',
+         'hideThinkingEffort:g,veKey:"v211"}),H.createElement(agyPicker.PlannerRows,{base:ba})))'),
+        ('Ca=E?"Default (Gemini Pro)":(Ca=n.find',
+         'Ca=h.agyPlanner?h.agyModel+" (Custom API)":E?"Default (Gemini Pro)":(Ca=n.find'),
+        ('function JJc(a,b=!0,c){var d=DV(a,c)?.modelId,',
+         'function JJc(a,b=!0,c){const agChoice=DV(a,c);var d=agChoice?.modelId,'),
+        ('if(n==="default")var x={planner:I.Model.UNSPECIFIED,executor:I.Model.UNSPECIFIED,defaultPlanner:B,defaultExecutor:A};',
+         'if(agChoice?.agyPlanner)var x={planner:B,executor:z.find(o=>o.value===q&&q!==B)?.value??(A!==B?A:z.find(o=>o.value!==B)?.value),defaultPlanner:B,defaultExecutor:A};'
+         'else if(n==="default")x={planner:I.Model.UNSPECIFIED,executor:I.Model.UNSPECIFIED,defaultPlanner:B,defaultExecutor:A};'),
+        ('[m,d,r,n,p,q,t]);var u=b?.planModel', '[m,d,r,n,p,q,t,agChoice]);var u=b?.planModel'),
+        # Apply the route only after the native core config has been resolved, and never mutate the memoized config.
+        ('(({modelConfigOverride:l})=>{var m=f?f():c;',
+         '(({modelConfigOverride:l,currentModelConfig:agCurrent})=>{var m=f?f():c;const agChoice=l??agCurrent;'),
+        ('l=wsd({config:m,modelConfigOverride:l,lookupCustomModelInfo:n=>yeb(n,{customModels:MA(g.getState())})});',
+         'l=wsd({config:m,modelConfigOverride:l?.agyPlanner?void 0:l,lookupCustomModelInfo:n=>yeb(n,{customModels:MA(g.getState())})});'
+         'l=agyPicker.attach(l,agChoice,agChoice?.agyPlanner?XA(g.getState()):[]);'),
+        ('a.plannerConfig.planExecuteConfig=c.planExecuteConfig;b?.checkpointConfig',
+         'a.plannerConfig.planExecuteConfig=c.planExecuteConfig;a.plannerConfig.promptSectionCustomizationConfig=c.promptSectionCustomizationConfig;b?.checkpointConfig'),
+        # Trajectory metadata reports the enum used for formatting, not the upstream relay ID.
+        ('if(b&&q&&(!r||f!==void 0||!n)){var C=r?',
+         'if(b&&q&&!p?.endsWith(" (Custom API)")&&(!r||f!==void 0||!n)){var C=r?'),
+        ('[b,n,\nd,a,f,A,x,y,z,q,r,t,u,k,l])};var g_d=', '[b,n,p,\nd,a,f,A,x,y,z,q,r,t,u,k,l])};var g_d='),
+    ]
+    for i, (before, after) in enumerate(changes):
+        content = must_replace(content, before, after, f'custom_picker_{i}')
+    return content
+
+
 def patch_main(file_path):
     if not os.path.isfile(file_path):
         print(f"[web-patch-2.41.1] file not found: {file_path}", file=sys.stderr)
@@ -187,6 +253,12 @@ def patch_main(file_path):
 
     with open(file_path, "r", encoding="utf-8") as f:
         content = f.read()
+
+    updated = apply_custom_picker(content)
+    if updated != content:
+        content = updated
+        with open(file_path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(content)
 
     # Android WebView can keep DOM focus after its activity has gone to the background.
     notification_gate = 'else if(typeof document==="undefined"||!document.hasFocus()){try{var g=new Notification(a.title'
