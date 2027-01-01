@@ -6,16 +6,20 @@ import org.json.JSONObject;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.IOException;
 import java.io.OutputStream;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.zip.GZIPOutputStream;
 
 /**
  * Offline regression tests for GPT / ChatGPT OAuth / OpenAI Responses / OpenAI Chat
@@ -38,7 +42,9 @@ public final class GptToolImageCompatTest {
         testDedicatedOpenAiImagesApiAndFallback();
         testOpenAiPromptCacheKeyStability();
         testChatGptIncrementalStreamingAndFastPassthroughHelpers();
-        System.out.println("PASS GptToolImageCompatTest: schemas, multimodal functionResponse, image_generation_call, SSE dedup/EOF, additional_tools, images API, prompt_cache_key, incremental TTFT");
+        testMaybeGunzipRequestBodyAndReasoningSummary();
+        testQualifiedSummaryRetryAndTerminalStreams();
+        System.out.println("PASS GptToolImageCompatTest: schemas, multimodal functionResponse, image_generation_call, SSE dedup/EOF, additional_tools, images API, prompt_cache_key, incremental TTFT, gzip/coding, reasoning.summary, terminal streams");
     }
 
     private static void testFunctionDeclarationAndParallelCallIdMatching() throws Exception {
@@ -529,6 +535,187 @@ public final class GptToolImageCompatTest {
         // 2. Verify zero-parse ASCII marker detection helper
         assert CustomApiProxyServer.containsAscii("{\"text\":\"[[agy-route:123]]\"}".getBytes(StandardCharsets.UTF_8), "agy-route:");
         assert !CustomApiProxyServer.containsAscii("{\"inlineData\":{\"mimeType\":\"video/mp4\",\"data\":\"AAAA\"}}".getBytes(StandardCharsets.UTF_8), "agy-route:");
+    }
+
+    private static void testMaybeGunzipRequestBodyAndReasoningSummary() throws Exception {
+        byte[] plain = "{\"systemInstruction\":{\"parts\":[{\"text\":\"[[agy-route:abc-123]]\"}]}}".getBytes(StandardCharsets.UTF_8);
+        Map<String, String> noEnc = new HashMap<>();
+        assert CustomApiProxyServer.maybeGunzipRequestBody(plain, noEnc) == plain
+                : "Uncompressed body should pass through with same reference";
+
+        Map<String, String> gzipHdr = new HashMap<>();
+        gzipHdr.put("content-encoding", "gzip");
+        // Plain JSON without gzip magic must NOT be passed to GZIPInputStream
+        assert CustomApiProxyServer.maybeGunzipRequestBody(plain, gzipHdr) == plain
+                : "Plain JSON without gzip magic should pass through unchanged";
+
+        // Valid gzip payload must decompress cleanly and reveal agy-route:
+        ByteArrayOutputStream gzBuf = new ByteArrayOutputStream();
+        try (GZIPOutputStream gzos = new GZIPOutputStream(gzBuf)) {
+            gzos.write(plain);
+        }
+        byte[] gzBytes = gzBuf.toByteArray();
+        assert !CustomApiProxyServer.containsAscii(gzBytes, "agy-route:")
+                : "Compressed fixture should hide plaintext marker";
+        byte[] inflated = CustomApiProxyServer.maybeGunzipRequestBody(gzBytes, gzipHdr);
+        assert CustomApiProxyServer.containsAscii(inflated, "agy-route:")
+                : "Decompressed body must reveal agy-route: marker";
+        assert new String(inflated, StandardCharsets.UTF_8).equals(new String(plain, StandardCharsets.UTF_8));
+
+        // Verify ChatGPT reasoning.summary toggle
+        JSONObject req = new JSONObject("{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"hi\"}]}]}");
+        JSONObject withSummary = CustomApiProxyServer.buildChatGptRequest(req, "gpt-6.3-astra", "medium");
+        assert withSummary.optJSONObject("reasoning") != null
+                && "auto".equals(withSummary.optJSONObject("reasoning").optString("summary"))
+                : "Expected reasoning.summary=auto on default buildChatGptRequest: " + withSummary;
+
+        JSONObject withoutSummary = CustomApiProxyServer.buildChatGptRequest(req, "gpt-6.3-astra", "medium", false);
+        assert withoutSummary.optJSONObject("reasoning") != null
+                && !withoutSummary.optJSONObject("reasoning").has("summary")
+                : "Expected reasoning.summary omitted when disabled: " + withoutSummary;
+    }
+
+    private static void testQualifiedSummaryRetryAndTerminalStreams() throws Exception {
+        // 1. reasoning.summary retry qualification (never blind retry unrelated 400s)
+        assert CustomApiProxyServer.isUnsupportedReasoningSummaryError(
+                "{\"error\":{\"message\":\"Unsupported parameter: 'reasoning.summary'\",\"code\":\"unsupported_parameter\"}}");
+        assert CustomApiProxyServer.isUnsupportedReasoningSummaryError(
+                "{\"error\":{\"message\":\"Invalid value for reasoning summary\",\"param\":\"reasoning.summary\"}}");
+        assert !CustomApiProxyServer.isUnsupportedReasoningSummaryError(
+                "{\"error\":{\"code\":\"marketplace_per_request_unsupported_endpoint\",\"message\":\"use images endpoint\"}}");
+        assert !CustomApiProxyServer.isUnsupportedReasoningSummaryError(
+                "{\"error\":{\"message\":\"Invalid prompt: message content required\"}}");
+        assert !CustomApiProxyServer.isUnsupportedReasoningSummaryError("");
+
+        // 2. Strict Content-Encoding / gzip fail-closed & stale header checks
+        byte[] plain = "{\"systemInstruction\":{\"parts\":[{\"text\":\"[[agy-route:abc]]\"}]}}".getBytes(StandardCharsets.UTF_8);
+        Map<String, String> gzHdr = new HashMap<>();
+        gzHdr.put("content-encoding", "gzip");
+        CustomApiProxyServer.DecodedBody staleJson = CustomApiProxyServer.decodeRequestBody(plain, gzHdr);
+        assert !staleJson.wasGzip && staleJson.staleEncodingHeader : "Plain JSON under gzip header must mark stale";
+        assert !CustomApiProxyServer.stripContentEncoding(gzHdr).containsKey("content-encoding");
+
+        // Valid gzip + small cap enforcement
+        ByteArrayOutputStream gzBuf = new ByteArrayOutputStream();
+        try (GZIPOutputStream gzos = new GZIPOutputStream(gzBuf)) {
+            gzos.write(plain);
+        }
+        byte[] gzBytes = gzBuf.toByteArray();
+        CustomApiProxyServer.DecodedBody okGz = CustomApiProxyServer.decodeRequestBody(gzBytes, gzHdr, 4096);
+        assert okGz.wasGzip && !okGz.staleEncodingHeader;
+        boolean hitCap = false;
+        try {
+            CustomApiProxyServer.decodeRequestBody(gzBytes, gzHdr, 16);
+        } catch (IOException expected) {
+            hitCap = true;
+        }
+        assert hitCap : "Gzip decompression must enforce maxDecompressedBytes cap";
+
+        // Corrupt/truncated gzip with 1F 8B magic must fail closed
+        byte[] corruptGz = new byte[]{(byte) 0x1F, (byte) 0x8B, 0x08, 0x00, 0x01, 0x02};
+        boolean failedCorrupt = false;
+        try {
+            CustomApiProxyServer.decodeRequestBody(corruptGz, gzHdr);
+        } catch (IOException expected) {
+            failedCorrupt = true;
+        }
+        assert failedCorrupt : "Corrupt gzip must fail closed with IOException";
+
+        // Non-JSON garbage with gzip header must fail closed
+        boolean failedGarbage = false;
+        try {
+            CustomApiProxyServer.decodeRequestBody("NOT_JSON_OR_GZIP".getBytes(StandardCharsets.UTF_8), gzHdr);
+        } catch (IOException expected) {
+            failedGarbage = true;
+        }
+        assert failedGarbage : "Non-JSON garbage under gzip header must fail closed";
+
+        // Unsupported coding chains must fail closed
+        for (String badEnc : new String[]{"br", "deflate", "gzip, br", "gzip, gzip"}) {
+            Map<String, String> badHdr = new HashMap<>();
+            badHdr.put("content-encoding", badEnc);
+            boolean rejected = false;
+            try {
+                CustomApiProxyServer.decodeRequestBody(plain, badHdr);
+            } catch (IOException expected) {
+                rejected = true;
+            }
+            assert rejected : "Must reject unsupported Content-Encoding: " + badEnc;
+        }
+
+        // 3. Open-pipe termination BEFORE EOF: streamOpenAiResponsesToGemini
+        PipedOutputStream rUp = new PipedOutputStream();
+        PipedInputStream rIn = new PipedInputStream(rUp, 8192);
+        ByteArrayOutputStream rOut = new ByteArrayOutputStream();
+        AtomicReference<Throwable> rErr = new AtomicReference<>();
+        Thread rThread = new Thread(() -> {
+            try {
+                CustomApiProxyServer.streamOpenAiResponsesToGemini(rIn, false, rOut);
+            } catch (Throwable t) {
+                rErr.set(t);
+            }
+        });
+        rThread.start();
+        try {
+            rUp.write(("data: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"HI\"}\n\n"
+                    + "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[],"
+                    + "\"usage\":{\"input_tokens\":5,\"output_tokens\":2,\"total_tokens\":7}}}\n\n")
+                    .getBytes(StandardCharsets.UTF_8));
+            rUp.flush();
+            // Do NOT close rUp yet — prove stream completes on response.completed before EOF
+            rThread.join(3000);
+            assert !rThread.isAlive() : "streamOpenAiResponsesToGemini hung waiting for EOF after response.completed";
+            assert rErr.get() == null : "Responses open-pipe error: " + rErr.get();
+            String rText = rOut.toString(StandardCharsets.UTF_8);
+            assert countOccurrences(rText, "\"HI\"") == 1 : rText;
+            assert rText.contains("\"totalTokenCount\":7") : rText;
+        } finally {
+            try { rUp.close(); } catch (Throwable ignored) {}
+            try { rIn.close(); } catch (Throwable ignored) {}
+            rThread.join(1000);
+        }
+
+        // 4. Open-pipe termination BEFORE EOF: streamAnthropicToGemini on message_stop
+        PipedOutputStream aUp = new PipedOutputStream();
+        PipedInputStream aIn = new PipedInputStream(aUp, 8192);
+        ByteArrayOutputStream aOut = new ByteArrayOutputStream();
+        AtomicReference<Throwable> aErr = new AtomicReference<>();
+        Thread aThread = new Thread(() -> {
+            try {
+                CustomApiProxyServer.streamAnthropicToGemini(aIn, false, aOut);
+            } catch (Throwable t) {
+                aErr.set(t);
+            }
+        });
+        aThread.start();
+        try {
+            aUp.write(("data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":9}}}\n\n"
+                    + "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"YO\"}}\n\n"
+                    + "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"ping\"}}\n\n"
+                    + "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"k\\\":\\\"v\\\"}\"}}\n\n")
+                    .getBytes(StandardCharsets.UTF_8));
+            aUp.flush();
+            // Partial tool_use must NOT have been flushed before content_block_stop
+            Thread.sleep(80);
+            assert !aOut.toString(StandardCharsets.UTF_8).contains("\"ping\"")
+                    : "Incomplete Anthropic tool_use flushed before content_block_stop!";
+            aUp.write(("data: {\"type\":\"content_block_stop\",\"index\":1}\n\n"
+                    + "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":4}}\n\n"
+                    + "data: {\"type\":\"message_stop\"}\n\n").getBytes(StandardCharsets.UTF_8));
+            aUp.flush();
+            // Do NOT close aUp yet — prove stream completes on message_stop before EOF
+            aThread.join(3000);
+            assert !aThread.isAlive() : "streamAnthropicToGemini hung waiting for EOF after message_stop";
+            assert aErr.get() == null : "Anthropic open-pipe error: " + aErr.get();
+            String aText = aOut.toString(StandardCharsets.UTF_8);
+            assert countOccurrences(aText, "\"YO\"") == 1 : aText;
+            assert countOccurrences(aText, "\"ping\"") == 1 : aText;
+            assert aText.contains("\"totalTokenCount\":13") : aText;
+        } finally {
+            try { aUp.close(); } catch (Throwable ignored) {}
+            try { aIn.close(); } catch (Throwable ignored) {}
+            aThread.join(1000);
+        }
     }
 
     private static String runResponsesStream(String sse) throws Exception {

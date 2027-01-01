@@ -41,6 +41,7 @@ import java.util.TreeSet;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.zip.GZIPInputStream;
 
 /**
  * Local loopback HTTP proxy that translates Gemini REST/SSE requests from
@@ -133,7 +134,7 @@ public final class CustomApiProxyServer {
         try (Socket s = socket) {
             s.setSoTimeout(READ_TIMEOUT_MS);
             s.setTcpNoDelay(true);
-            BufferedInputStream in = new BufferedInputStream(s.getInputStream());
+            BufferedInputStream in = new BufferedInputStream(s.getInputStream(), 65536);
             OutputStream out = s.getOutputStream();
 
             String requestLine = readLine(in);
@@ -220,7 +221,14 @@ public final class CustomApiProxyServer {
 
         // Token counting fallback (both /v1beta/...:countTokens and /v1internal:countTokens)
         if ("POST".equals(method) && path.endsWith(":countTokens")) {
-            int estTokens = estimateTokensFromRequestBody(bodyBytes);
+            DecodedBody decoded;
+            try {
+                decoded = decodeRequestBody(bodyBytes, headers);
+            } catch (IOException gzEx) {
+                sendJsonError(out, 400, "Invalid or unsupported Content-Encoding");
+                return;
+            }
+            int estTokens = estimateTokensFromRequestBody(decoded.bytes);
             JSONObject resp = new JSONObject();
             try {
                 resp.put("totalTokens", estTokens);
@@ -237,19 +245,29 @@ public final class CustomApiProxyServer {
             return;
         }
 
+        DecodedBody decoded;
+        try {
+            decoded = decodeRequestBody(bodyBytes, headers);
+        } catch (IOException gzEx) {
+            sendJsonError(out, 400, "Invalid or unsupported Content-Encoding");
+            return;
+        }
+        Map<String, String> officialHeaders = decoded.staleEncodingHeader ? stripContentEncoding(headers) : headers;
+
         // Fast zero-parse passthrough for official Google requests: avoids allocating
         // multi-megabyte Strings and JSONObject DOMs for large image/video payloads
-        // when no local Custom API route handle is present.
-        if (!containsAscii(bodyBytes, "agy-route:")) {
-            forwardOfficial(method, path, query, headers, bodyBytes, false, out);
+        // when no local Custom API route handle is present. Preserve valid compressed
+        // bodyBytes and Content-Encoding: gzip header; strip stale header on plain JSON.
+        if (!containsAscii(decoded.bytes, "agy-route:")) {
+            forwardOfficial(method, path, query, officialHeaders, bodyBytes, false, out);
             return;
         }
 
         // Parse request JSON (unwrap Cloud Code {"model":..., "request":{...}} envelope if v1internal)
         JSONObject outerReq;
         try {
-            String rawJson = bodyBytes.length > 0
-                    ? new String(bodyBytes, StandardCharsets.UTF_8)
+            String rawJson = decoded.bytes.length > 0
+                    ? new String(decoded.bytes, StandardCharsets.UTF_8)
                     : "{}";
             outerReq = new JSONObject(rawJson);
         } catch (Exception e) {
@@ -283,7 +301,7 @@ public final class CustomApiProxyServer {
             return;
         }
         if (route == null) {
-            forwardOfficial(method, path, query, headers, bodyBytes, false, out);
+            forwardOfficial(method, path, query, officialHeaders, bodyBytes, false, out);
             return;
         }
         JSONObject provider = CustomApiPrefs.snapshotProvider(appContext, route.providerId);
@@ -311,7 +329,7 @@ public final class CustomApiProxyServer {
                     Log.i(TAG, "Orchestrator child/auxiliary model=" + requestedModel
                             + " (planner=" + route.plannerId + ", executor=" + route.executorId
                             + "); forwarding to official native endpoint");
-                    forwardOfficial(method, path, query, headers, outerReq.toString().getBytes(StandardCharsets.UTF_8), false, out);
+                    forwardOfficial(method, path, query, stripContentEncoding(headers), outerReq.toString().getBytes(StandardCharsets.UTF_8), false, out);
                     return;
                 } else if (!route.nativeExecutor && "custom".equals(executorSource)
                         && !route.executor.isEmpty()
@@ -336,7 +354,7 @@ public final class CustomApiProxyServer {
             execute = phase == PHASE_EXECUTOR;
             if (route.nativeExecutor && execute) {
                 // take() removed the local marker from the original request (including wrapped requests).
-                forwardOfficial(method, path, query, headers, outerReq.toString().getBytes(StandardCharsets.UTF_8), false, out);
+                forwardOfficial(method, path, query, stripContentEncoding(headers), outerReq.toString().getBytes(StandardCharsets.UTF_8), false, out);
                 return;
             }
         }
@@ -462,6 +480,87 @@ public final class CustomApiProxyServer {
         out.flush();
     }
 
+    static final class DecodedBody {
+        final byte[] bytes;
+        final boolean wasGzip;
+        final boolean staleEncodingHeader;
+
+        DecodedBody(byte[] bytes, boolean wasGzip, boolean staleEncodingHeader) {
+            this.bytes = bytes;
+            this.wasGzip = wasGzip;
+            this.staleEncodingHeader = staleEncodingHeader;
+        }
+    }
+
+    static DecodedBody decodeRequestBody(byte[] raw, Map<String, String> headers) throws IOException {
+        return decodeRequestBody(raw, headers, MAX_REQUEST_BODY_BYTES);
+    }
+
+    static DecodedBody decodeRequestBody(byte[] raw, Map<String, String> headers, int maxDecompressedBytes) throws IOException {
+        String enc = headers != null ? headers.get("content-encoding") : null;
+        if (enc == null || enc.trim().isEmpty()) {
+            return new DecodedBody(raw != null ? raw : new byte[0], false, false);
+        }
+        String[] rawTokens = enc.split(",");
+        List<String> tokens = new ArrayList<>();
+        for (String tok : rawTokens) {
+            String t = tok.trim().toLowerCase(Locale.US);
+            if (!t.isEmpty()) tokens.add(t);
+        }
+        if (tokens.isEmpty() || (tokens.size() == 1 && "identity".equals(tokens.get(0)))) {
+            return new DecodedBody(raw != null ? raw : new byte[0], false, false);
+        }
+        if (tokens.size() != 1 || !"gzip".equals(tokens.get(0))) {
+            throw new IOException("Unsupported Content-Encoding");
+        }
+        if (raw == null || raw.length == 0) {
+            return new DecodedBody(new byte[0], false, true);
+        }
+        if (raw.length >= 2 && (raw[0] & 0xFF) == 0x1F && (raw[1] & 0xFF) == 0x8B) {
+            try (GZIPInputStream gzin = new GZIPInputStream(new java.io.ByteArrayInputStream(raw), 16384)) {
+                ByteArrayOutputStream out = new ByteArrayOutputStream(Math.min(raw.length * 3, 262144));
+                byte[] buf = new byte[16384];
+                int total = 0;
+                int n;
+                while ((n = gzin.read(buf)) != -1) {
+                    total += n;
+                    if (total > maxDecompressedBytes) {
+                        throw new IOException("Decompressed gzip request body exceeds limit");
+                    }
+                    out.write(buf, 0, n);
+                }
+                return new DecodedBody(out.toByteArray(), true, false);
+            }
+        }
+        if (looksLikePlainJson(raw)) {
+            return new DecodedBody(raw, false, true);
+        }
+        throw new IOException("Malformed gzip request body");
+    }
+
+    private static boolean looksLikePlainJson(byte[] raw) {
+        if (raw == null) return false;
+        for (int i = 0; i < raw.length; i++) {
+            int b = raw[i] & 0xFF;
+            if (b == ' ' || b == '\t' || b == '\r' || b == '\n') continue;
+            return b == '{' || b == '[';
+        }
+        return false;
+    }
+
+    static byte[] maybeGunzipRequestBody(byte[] raw, Map<String, String> headers) throws IOException {
+        return decodeRequestBody(raw, headers).bytes;
+    }
+
+    static Map<String, String> stripContentEncoding(Map<String, String> headers) {
+        if (headers == null || !headers.containsKey("content-encoding")) {
+            return headers;
+        }
+        Map<String, String> copy = new LinkedHashMap<>(headers);
+        copy.remove("content-encoding");
+        return copy;
+    }
+
     static boolean containsAscii(byte[] haystack, String needle) {
         if (haystack == null || needle == null) return false;
         int m = needle.length();
@@ -567,14 +666,19 @@ public final class CustomApiProxyServer {
             }
             conn.setRequestProperty(k, e.getValue());
         }
+        long t0Ns = System.nanoTime();
+        long uploadMs = 0L;
         if (bodyBytes.length > 0 && ("POST".equals(method) || "PUT".equals(method) || "PATCH".equals(method))) {
             conn.setDoOutput(true);
             conn.setFixedLengthStreamingMode(bodyBytes.length);
             try (OutputStream cos = conn.getOutputStream()) {
                 cos.write(bodyBytes);
             }
+            uploadMs = (System.nanoTime() - t0Ns) / 1_000_000L;
         }
         int code = conn.getResponseCode();
+        long headersMs = (System.nanoTime() - t0Ns) / 1_000_000L;
+        long firstDataMs = -1L;
         String ct = conn.getContentType();
         if (ct == null || ct.isEmpty()) ct = "application/json; charset=utf-8";
         boolean sse = ct.toLowerCase(Locale.US).contains("text/event-stream");
@@ -582,19 +686,32 @@ public final class CustomApiProxyServer {
             if (sse || (code < 400 && path.contains(":streamGenerate"))) {
                 writeHeaders(out, code, statusText(code), ct, -1, true);
                 if (respIn != null) {
-                    byte[] buf = new byte[2048];
+                    byte[] buf = new byte[8192];
                     int n;
                     while ((n = respIn.read(buf)) != -1) {
+                        if (firstDataMs < 0 && n > 0) {
+                            firstDataMs = (System.nanoTime() - t0Ns) / 1_000_000L;
+                        }
                         out.write(buf, 0, n);
                         out.flush();
                     }
                 }
             } else {
                 byte[] respBytes = respIn != null ? readAllBytes(respIn) : new byte[0];
+                if (respBytes.length > 0) {
+                    firstDataMs = (System.nanoTime() - t0Ns) / 1_000_000L;
+                }
                 writeHeaders(out, code, statusText(code), ct, respBytes.length, false);
                 out.write(respBytes);
                 out.flush();
             }
+        }
+        if (!controlPlane) {
+            long totalMs = (System.nanoTime() - t0Ns) / 1_000_000L;
+            Log.i(TAG, "Official " + path + " reqBytes=" + bodyBytes.length
+                    + " uploadMs=" + uploadMs + " headersMs=" + headersMs
+                    + " firstDataMs=" + firstDataMs
+                    + " code=" + code + " totalMs=" + totalMs);
         }
         if (code >= 400) {
             conn.disconnect();
@@ -1554,10 +1671,21 @@ public final class CustomApiProxyServer {
     }
 
     static JSONObject buildChatGptRequest(JSONObject geminiReq, String model, String thinkingLevel) throws Exception {
+        return buildChatGptRequest(geminiReq, model, thinkingLevel, true);
+    }
+
+    static JSONObject buildChatGptRequest(JSONObject geminiReq, String model, String thinkingLevel,
+                                          boolean includeReasoningSummary) throws Exception {
         JSONObject req = buildOpenAiResponsesRequest(geminiReq, model, thinkingLevel, true);
         req.put("store", false);
         req.remove("temperature");
         req.remove("max_output_tokens");
+        if (includeReasoningSummary) {
+            JSONObject reasoning = req.optJSONObject("reasoning");
+            if (reasoning != null && !reasoning.has("summary")) {
+                reasoning.put("summary", "auto");
+            }
+        }
         // SIWC supports client function/custom tools via additional_tools; hosted built-in tools
         // such as image_generation are unsupported on the ChatGPT OAuth route and must not be
         // placed in additional_tools or mutated with strict=false.
@@ -1588,38 +1716,92 @@ public final class CustomApiProxyServer {
         return req;
     }
 
+    static boolean isUnsupportedReasoningSummaryError(String errBody) {
+        if (errBody == null || errBody.isEmpty()) return false;
+        String lower = errBody.toLowerCase(Locale.US);
+        if (!lower.contains("summary")) return false;
+        return lower.contains("reasoning.summary")
+                || lower.contains("unsupported")
+                || lower.contains("unknown")
+                || lower.contains("unrecognized")
+                || lower.contains("invalid")
+                || lower.contains("not supported")
+                || lower.contains("additional properties")
+                || lower.contains("extra_forbidden")
+                || lower.contains("unexpected");
+    }
+
     private void handleChatGpt(JSONObject request, String model, String thinking, boolean stream,
                                boolean wrap, OutputStream out) throws IOException {
         HttpURLConnection conn = null;
         boolean started = false;
+        boolean shouldDisconnect = false;
         try {
-            byte[] body = buildChatGptRequest(request, model, thinking).toString().getBytes(StandardCharsets.UTF_8);
-            conn = openChatGpt(appContext, true);
-            conn.setDoOutput(true);
-            conn.setFixedLengthStreamingMode(body.length);
-            conn.setRequestProperty("Content-Type", "application/json");
-            try (OutputStream upstream = conn.getOutputStream()) {
-                upstream.write(body);
+            long t0Ns = System.nanoTime();
+            long uploadMs = 0L;
+            long headersMs = 0L;
+            int status = 0;
+            byte[] body = new byte[0];
+            for (int attempt = 0; attempt < 2; attempt++) {
+                boolean includeSummary = (attempt == 0);
+                JSONObject reqObj = buildChatGptRequest(request, model, thinking, includeSummary);
+                JSONObject reasoningObj = reqObj.optJSONObject("reasoning");
+                boolean hasSummary = reasoningObj != null && reasoningObj.has("summary");
+                body = reqObj.toString().getBytes(StandardCharsets.UTF_8);
+                t0Ns = System.nanoTime();
+                conn = openChatGpt(appContext, true);
+                conn.setDoOutput(true);
+                conn.setFixedLengthStreamingMode(body.length);
+                conn.setRequestProperty("Content-Type", "application/json");
+                try (OutputStream upstream = conn.getOutputStream()) {
+                    upstream.write(body);
+                }
+                uploadMs = (System.nanoTime() - t0Ns) / 1_000_000L;
+                status = conn.getResponseCode();
+                headersMs = (System.nanoTime() - t0Ns) / 1_000_000L;
+                if (status == 400 && attempt == 0 && hasSummary) {
+                    String errPreview = readStreamPreview(conn.getErrorStream(), 8192);
+                    if (isUnsupportedReasoningSummaryError(errPreview)) {
+                        Log.w(TAG, "ChatGPT HTTP 400 rejected reasoning.summary; retrying once without summary model=" + model);
+                        conn.disconnect();
+                        conn = null;
+                        continue;
+                    }
+                }
+                break;
             }
-            int status = conn.getResponseCode();
             if (status != 200) {
+                shouldDisconnect = true;
+                long totalMs = (System.nanoTime() - t0Ns) / 1_000_000L;
+                Log.i(TAG, "ChatGPT model=" + model + " reqBytes=" + body.length
+                        + " uploadMs=" + uploadMs + " headersMs=" + headersMs
+                        + " status=" + status + " totalMs=" + totalMs);
                 sendJsonError(out, status >= 400 && status <= 599 ? status : 502, "ChatGPT HTTP " + status);
                 return;
             }
+            long[] timingsNs = new long[]{t0Ns, -1L, -1L};
             try (InputStream in = conn.getInputStream()) {
                 if (stream) {
                     writeHeaders(out, 200, "OK", "text/event-stream; charset=utf-8", -1, true);
                     started = true;
                 }
-                readChatGptStream(in, stream, wrap, out);
+                readChatGptStream(in, stream, wrap, out, timingsNs);
             }
+            long firstDataMs = timingsNs[1] >= 0 ? (timingsNs[1] - t0Ns) / 1_000_000L : -1L;
+            long firstTextMs = timingsNs[2] >= 0 ? (timingsNs[2] - t0Ns) / 1_000_000L : -1L;
+            long totalMs = (System.nanoTime() - t0Ns) / 1_000_000L;
+            Log.i(TAG, "ChatGPT model=" + model + " reqBytes=" + body.length
+                    + " uploadMs=" + uploadMs + " headersMs=" + headersMs
+                    + " firstDataMs=" + firstDataMs + " firstTextMs=" + firstTextMs
+                    + " status=" + status + " totalMs=" + totalMs);
         } catch (Exception failure) {
+            shouldDisconnect = true;
             String message = "ChatGPT request failed before response.completed";
             if (started) tryWriteSseError(out, 502, message);
             else if ("ChatGPT sign-in required".equals(failure.getMessage())) sendJsonError(out, 401, failure.getMessage());
             else sendJsonError(out, 502, message);
         } finally {
-            if (conn != null) conn.disconnect();
+            if (conn != null && shouldDisconnect) conn.disconnect();
         }
     }
 
@@ -1627,12 +1809,20 @@ public final class CustomApiProxyServer {
     // event arrives (low TTFT), while holding tool calls and final items until
     // response.completed so a late quota error never triggers local execution of a failed turn.
     static void readChatGptStream(InputStream in, boolean stream, boolean wrap, OutputStream out) throws Exception {
+        readChatGptStream(in, stream, wrap, out, null);
+    }
+
+    static void readChatGptStream(InputStream in, boolean stream, boolean wrap, OutputStream out,
+                                  long[] timingsNs) throws Exception {
         ResponsesStreamState state = new ResponsesStreamState();
         BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8), 1024);
         StringBuilder data = new StringBuilder();
         while (true) {
             String line = reader.readLine();
             boolean eof = (line == null);
+            if (!eof && !line.isEmpty() && timingsNs != null && timingsNs.length >= 2 && timingsNs[1] < 0) {
+                timingsNs[1] = System.nanoTime();
+            }
             JSONObject event = null;
             if (!eof) {
                 if (line.startsWith("data:")) {
@@ -1642,7 +1832,7 @@ public final class CustomApiProxyServer {
                         if (data.length() > 0) {
                             event = parseJsonObjectOrNull(data.toString());
                             data.setLength(0);
-                            if (event != null && handleChatGptStreamEvent(event, state, stream, wrap, out)) {
+                            if (event != null && handleChatGptStreamEvent(event, state, stream, wrap, out, timingsNs)) {
                                 return;
                             }
                         }
@@ -1669,7 +1859,7 @@ public final class CustomApiProxyServer {
                 event = parseJsonObjectOrNull(data.toString());
                 data.setLength(0);
             }
-            if (event != null && handleChatGptStreamEvent(event, state, stream, wrap, out)) {
+            if (event != null && handleChatGptStreamEvent(event, state, stream, wrap, out, timingsNs)) {
                 return;
             }
             if (eof) break;
@@ -1678,7 +1868,8 @@ public final class CustomApiProxyServer {
     }
 
     private static boolean handleChatGptStreamEvent(JSONObject event, ResponsesStreamState state,
-                                                    boolean stream, boolean wrap, OutputStream out) throws Exception {
+                                                    boolean stream, boolean wrap, OutputStream out,
+                                                    long[] timingsNs) throws Exception {
         String type = event.optString("type", "");
         int outputIndex = event.has("output_index") ? event.optInt("output_index", -1) : -1;
         int textIndex = outputIndex >= 0 ? outputIndex : 0;
@@ -1702,6 +1893,9 @@ public final class CustomApiProxyServer {
         if ("response.output_text.delta".equals(type) || "response.reasoning_summary_text.delta".equals(type)) {
             boolean thought = type.startsWith("response.reasoning");
             String delta = event.optString("delta", "");
+            if (!delta.isEmpty() && timingsNs != null && timingsNs.length >= 3 && timingsNs[2] < 0) {
+                timingsNs[2] = System.nanoTime();
+            }
             if (!thought && !delta.isEmpty()) {
                 state.recordTextDelta(textIndex, event.optString("item_id", ""), delta, !stream);
             }
@@ -1753,8 +1947,17 @@ public final class CustomApiProxyServer {
         boolean headersWritten = false;
         try {
             JSONObject payload = buildOpenAiResponsesRequest(geminiReq, model, thinkingLevel, isStream);
-            if (isOfficialOpenAiBaseUrl(baseUrl)) {
+            boolean officialOpenAi = isOfficialOpenAiBaseUrl(baseUrl);
+            if (officialOpenAi) {
                 payload.put("prompt_cache_key", computeOpenAiPromptCacheKey(model, extractSystemInstruction(geminiReq), geminiReq));
+            }
+            boolean summaryAdded = false;
+            if (officialOpenAi) {
+                JSONObject reasoning = payload.optJSONObject("reasoning");
+                if (reasoning != null && !reasoning.has("summary")) {
+                    reasoning.put("summary", "auto");
+                    summaryAdded = true;
+                }
             }
             String endpoint = resolveOpenAiEndpoint(baseUrl, "/responses");
             Map<String, String> reqHeaders = new LinkedHashMap<>();
@@ -1766,8 +1969,22 @@ public final class CustomApiProxyServer {
             byte[] reqBytes = payload.toString().getBytes(StandardCharsets.UTF_8);
             HttpURLConnection conn = postWithRetry(endpoint, reqHeaders, reqBytes, "OpenAI Responses", model);
             int code = conn.getResponseCode();
+            String err = null;
+            if (code == 400 && summaryAdded) {
+                err = readStreamPreview(conn.getErrorStream(), 8192);
+                if (isUnsupportedReasoningSummaryError(err)) {
+                    conn.disconnect();
+                    JSONObject reasoning = payload.optJSONObject("reasoning");
+                    if (reasoning != null) reasoning.remove("summary");
+                    Log.w(TAG, "OpenAI Responses HTTP 400 rejected reasoning.summary; retrying once without summary model=" + model);
+                    reqBytes = payload.toString().getBytes(StandardCharsets.UTF_8);
+                    conn = postWithRetry(endpoint, reqHeaders, reqBytes, "OpenAI Responses", model);
+                    code = conn.getResponseCode();
+                    err = null;
+                }
+            }
             if (code >= 400) {
-                String err = readStreamAsString(conn.getErrorStream());
+                if (err == null) err = readStreamAsString(conn.getErrorStream());
                 conn.disconnect();
                 if (isImageEndpointRequiredError(code, err)) {
                     Log.i(TAG, "OpenAI Responses HTTP " + code + " indicated dedicated image endpoint for model="
@@ -2088,7 +2305,12 @@ public final class CustomApiProxyServer {
             if (ev != null) {
                 StreamStepResult r = handleOpenAiResponsesStreamEvent(ev, state, wrapV1Internal, out);
                 if (r.aborted) return;
-                if (r.terminalResponse != null) terminalResp = r.terminalResponse;
+                if (r.terminalResponse != null) {
+                    terminalResp = r.terminalResponse;
+                    if (r.finishReason != null) finishReason = r.finishReason;
+                    if (r.usageMeta != null) usageMeta = r.usageMeta;
+                    break;
+                }
                 if (r.finishReason != null) finishReason = r.finishReason;
                 if (r.usageMeta != null) usageMeta = r.usageMeta;
             }
@@ -3532,7 +3754,7 @@ public final class CustomApiProxyServer {
             for (Map.Entry<String, String> e : headers.entrySet()) {
                 conn.setRequestProperty(e.getKey(), e.getValue());
             }
-            long t0 = System.currentTimeMillis();
+            long t0Ns = System.nanoTime();
             boolean bodyWritten = false;
             try {
                 conn.setDoOutput(true);
@@ -3544,7 +3766,7 @@ public final class CustomApiProxyServer {
                 int code = conn.getResponseCode();
                 Log.i(TAG, label + " model=" + model + " attempt=" + (attempt + 1)
                         + " reqBytes=" + reqBytes.length + " code=" + code
-                        + " headersMs=" + (System.currentTimeMillis() - t0));
+                        + " headersMs=" + ((System.nanoTime() - t0Ns) / 1_000_000L));
                 if (attempt == 0 && (code == 502 || code == 503 || code == 504)) {
                     String errPreview = readStreamPreview(conn.getErrorStream(), 4096);
                     conn.disconnect();
@@ -3581,7 +3803,7 @@ public final class CustomApiProxyServer {
         return cc;
     }
 
-    private void streamAnthropicToGemini(InputStream in, boolean wrapV1Internal, OutputStream out) throws Exception {
+    static void streamAnthropicToGemini(InputStream in, boolean wrapV1Internal, OutputStream out) throws Exception {
         writeHeaders(out, 200, "OK", "text/event-stream; charset=utf-8", -1, true);
         BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8), 1024);
         Map<Integer, ToolCallAcc> toolAcc = new LinkedHashMap<>();
@@ -3688,6 +3910,8 @@ public final class CustomApiProxyServer {
                         cacheReadTokens = Math.max(cacheReadTokens, usage.optInt("cache_read_input_tokens", 0));
                     }
                 }
+            } else if ("message_stop".equals(type)) {
+                break;
             }
         }
         // Flush any tool_use blocks if upstream closed cleanly without content_block_stop
@@ -4730,7 +4954,7 @@ public final class CustomApiProxyServer {
         String te = headers.get("transfer-encoding");
         if (te != null && te.toLowerCase(Locale.US).contains("chunked")) {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] copyBuf = new byte[8192];
+            byte[] copyBuf = new byte[65536];
             while (true) {
                 String sizeLine = readLine(in);
                 if (sizeLine == null) {

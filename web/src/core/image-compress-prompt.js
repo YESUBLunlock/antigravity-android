@@ -229,43 +229,59 @@
     return defaultCompressOne(file);
   }
 
-  function prepareCompressedBatch(allFiles) {
-    var tasks = [];
-    for (var i = 0; i < allFiles.length; i++) {
-      (function (f) {
-        if (isCompressibleImage(f)) {
-          tasks.push(compressOne(f));
-        } else {
-          var sz = Number(f && f.size) || 0;
-          tasks.push(Promise.resolve({ file: f, origSize: sz, newSize: sz, compressed: false, nonImage: true }));
-        }
-      })(allFiles[i]);
-    }
-    return Promise.all(tasks).then(function (items) {
-      var outFiles = [];
-      var origImageBytes = 0;
-      var newImageBytes = 0;
-      var anyCompressed = false;
-      for (var j = 0; j < items.length; j++) {
-        var it = items[j];
-        outFiles.push(it.file);
-        if (!it.nonImage) {
-          origImageBytes += it.origSize;
-          newImageBytes += it.newSize;
-          if (it.compressed) anyCompressed = true;
-        }
+  var activePrompt = null;
+  var promptQueue = [];
+  var pendingPasteBatches = [];
+  var pasteFlushScheduled = false;
+
+  function prepareCompressedBatch(allFiles, isCancelled) {
+    var items = [];
+    var idx = 0;
+
+    function next() {
+      if (isCancelled()) {
+        return Promise.resolve(null);
       }
-      var pct = origImageBytes > 0 && newImageBytes < origImageBytes
-        ? Math.max(1, Math.round((1 - newImageBytes / origImageBytes) * 100))
-        : 0;
-      return {
-        files: outFiles,
-        origImageBytes: origImageBytes,
-        newImageBytes: newImageBytes,
-        savedPercent: pct,
-        anyCompressed: anyCompressed
-      };
-    });
+      if (idx >= allFiles.length) {
+        var outFiles = [];
+        var origImageBytes = 0;
+        var newImageBytes = 0;
+        var anyCompressed = false;
+        for (var j = 0; j < items.length; j++) {
+          var it = items[j];
+          outFiles.push(it.file);
+          if (!it.nonImage) {
+            origImageBytes += it.origSize;
+            newImageBytes += it.newSize;
+            if (it.compressed) anyCompressed = true;
+          }
+        }
+        var pct = origImageBytes > 0 && newImageBytes < origImageBytes
+          ? Math.max(1, Math.round((1 - newImageBytes / origImageBytes) * 100))
+          : 0;
+        return Promise.resolve({
+          files: outFiles,
+          origImageBytes: origImageBytes,
+          newImageBytes: newImageBytes,
+          savedPercent: pct,
+          anyCompressed: anyCompressed
+        });
+      }
+      var f = allFiles[idx++];
+      var step;
+      if (isCompressibleImage(f)) {
+        step = compressOne(f);
+      } else {
+        var sz = Number(f && f.size) || 0;
+        step = Promise.resolve({ file: f, origSize: sz, newSize: sz, compressed: false, nonImage: true });
+      }
+      return step.then(function (res) {
+        items.push(res);
+        return next();
+      });
+    }
+
+    return next();
   }
 
   function installStyles() {
@@ -293,14 +309,32 @@
     document.head.appendChild(st);
   }
 
-  function openPrompt(rawFiles, allFiles, imageFiles, deliver) {
-    if (typeof activeClose === 'function') {
-      try { activeClose(); } catch (_) {}
+  function invokeDeliver(deliver, payload) {
+    try {
+      return Promise.resolve(deliver(payload));
+    } catch (err) {
+      return Promise.reject(err);
     }
+  }
+
+  function pumpQueue() {
+    if (activePrompt || promptQueue.length === 0) return;
+    var entry = promptQueue.shift();
+    activePrompt = entry;
+    showPrompt(entry);
+  }
+
+  function showPrompt(entry) {
+    var allFiles = entry.allFiles;
+    var imageFiles = entry.imageFiles;
+    var deliver = entry.deliver;
+    var resolveOuter = entry.resolve;
+    var rejectOuter = entry.reject;
 
     installStyles();
     var S = getStrings();
     var settled = false;
+    var decodeCancelled = false;
     var previewUrls = [];
     var origImageBytes = 0;
     for (var i = 0; i < imageFiles.length; i++) {
@@ -384,7 +418,6 @@
     backdrop.appendChild(card);
 
     function cleanup() {
-      if (activeClose === cancel) activeClose = null;
       try { document.removeEventListener('keydown', onKeyDown, true); } catch (_) {}
       for (var p = 0; p < previewUrls.length; p++) {
         try { URL.revokeObjectURL(previewUrls[p]); } catch (_) {}
@@ -393,12 +426,23 @@
       try {
         if (backdrop.parentNode) backdrop.parentNode.removeChild(backdrop);
       } catch (_) {}
+      if (activePrompt === entry) {
+        activePrompt = null;
+        pumpQueue();
+      }
     }
 
     function cancel() {
       if (settled) return;
       settled = true;
+      decodeCancelled = true;
       cleanup();
+      resolveOuter(undefined);
+    }
+
+    function finishWithDelivery(payload) {
+      cleanup();
+      invokeDeliver(deliver, payload).then(resolveOuter, rejectOuter);
     }
 
     function onKeyDown(ev) {
@@ -408,10 +452,11 @@
       }
     }
 
-    activeClose = cancel;
-
     var batchReady = null;
-    var batchPromise = prepareCompressedBatch(allFiles).then(function (result) {
+    var batchPromise = prepareCompressedBatch(allFiles, function () {
+      return decodeCancelled;
+    }).then(function (result) {
+      if (!result) return null;
       batchReady = result;
       if (!settled && !compressBtn.disabled) {
         compressBtn.textContent = S.compressReady(formatBytes(result.newImageBytes), result.savedPercent);
@@ -423,8 +468,7 @@
       if (settled) return;
       if (batchReady) {
         settled = true;
-        cleanup();
-        deliver(toFileList(batchReady.files));
+        finishWithDelivery(toFileList(batchReady.files));
         return;
       }
       compressBtn.disabled = true;
@@ -433,21 +477,19 @@
       batchPromise.then(function (result) {
         if (settled) return;
         settled = true;
-        cleanup();
-        deliver(toFileList(result.files));
+        finishWithDelivery(result ? toFileList(result.files) : toFileList(allFiles));
       }, function () {
         if (settled) return;
         settled = true;
-        cleanup();
-        deliver(rawFiles);
+        finishWithDelivery(toFileList(allFiles));
       });
     });
 
     originalBtn.addEventListener('click', function () {
       if (settled) return;
       settled = true;
-      cleanup();
-      deliver(rawFiles);
+      decodeCancelled = true;
+      finishWithDelivery(toFileList(allFiles));
     });
 
     cancelBtn.addEventListener('click', cancel);
@@ -459,11 +501,23 @@
     document.body.appendChild(backdrop);
   }
 
+  function enqueuePrompt(allFiles, imageFiles, deliver) {
+    return new Promise(function (resolve, reject) {
+      promptQueue.push({
+        allFiles: allFiles,
+        imageFiles: imageFiles,
+        deliver: deliver,
+        resolve: resolve,
+        reject: reject
+      });
+      pumpQueue();
+    });
+  }
+
   function handleImageFiles(files, deliver) {
-    if (typeof deliver !== 'function') return;
+    if (typeof deliver !== 'function') return Promise.resolve();
     if (!files || !files.length) {
-      deliver(files);
-      return;
+      return invokeDeliver(deliver, files);
     }
     var allFiles = Array.prototype.slice.call(files);
     var imageFiles = [];
@@ -473,12 +527,54 @@
       }
     }
     if (imageFiles.length === 0 || typeof document === 'undefined' || !document.body) {
-      deliver(files);
-      return;
+      return invokeDeliver(deliver, allFiles);
     }
-    openPrompt(files, allFiles, imageFiles, deliver);
+    return enqueuePrompt(allFiles, imageFiles, deliver);
+  }
+
+  function flushPendingPastes() {
+    pasteFlushScheduled = false;
+    var batches = pendingPasteBatches.slice();
+    pendingPasteBatches.length = 0;
+    for (var i = 0; i < batches.length; i++) {
+      (function (batch) {
+        handleImageFiles(batch.files, batch.deliver).then(function (val) {
+          for (var j = 0; j < batch.waiters.length; j++) batch.waiters[j].resolve(val);
+        }, function (err) {
+          for (var j = 0; j < batch.waiters.length; j++) batch.waiters[j].reject(err);
+        });
+      })(batches[i]);
+    }
+  }
+
+  function handlePastedImage(file, deliver) {
+    if (typeof deliver !== 'function') return Promise.resolve();
+    if (!file || !isCompressibleImage(file) || typeof document === 'undefined' || !document.body) {
+      return invokeDeliver(deliver, [file]);
+    }
+    var batch = null;
+    for (var i = 0; i < pendingPasteBatches.length; i++) {
+      if (pendingPasteBatches[i].deliver === deliver) {
+        batch = pendingPasteBatches[i];
+        break;
+      }
+    }
+    if (!batch) {
+      batch = { deliver: deliver, files: [], waiters: [] };
+      pendingPasteBatches.push(batch);
+    }
+    batch.files.push(file);
+    var p = new Promise(function (resolve, reject) {
+      batch.waiters.push({ resolve: resolve, reject: reject });
+    });
+    if (!pasteFlushScheduled) {
+      pasteFlushScheduled = true;
+      Promise.resolve().then(flushPendingPastes);
+    }
+    return p;
   }
 
   window.__agHandleImageFiles = handleImageFiles;
+  window.__agHandlePastedImage = handlePastedImage;
   window.__agIsCompressibleImage = isCompressibleImage;
 })();

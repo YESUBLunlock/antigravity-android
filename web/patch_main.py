@@ -1156,22 +1156,78 @@ def apply_ui_style_patch(content):
 
 
 def apply_image_compress_prompt_patch(content):
-    original = (
-        'if(typeof DataTransfer!=="undefined"&&typeof FileList!=="undefined"&&d.files instanceof FileList)'
-        '{f=new DataTransfer;for(let g of Array.from(d.files))f.items.add(g);f=f.files}a(f);d.value=""'
-    )
-    patched = (
-        'if(typeof DataTransfer!=="undefined"&&typeof FileList!=="undefined"&&d.files instanceof FileList)'
-        '{f=new DataTransfer;for(let g of Array.from(d.files))f.items.add(g);f=f.files}'
-        '(typeof window!=="undefined"&&typeof window.__agHandleImageFiles==="function"'
-        '?window.__agHandleImageFiles(f,a):a(f));d.value=""'
-    )
-    marker = 'window.__agHandleImageFiles'
-    if marker in content:
-        if content.count(marker) != 2 or content.count(patched) != 1 or original in content.replace(patched, '', 1):
-            raise RuntimeError(f"Unexpected or duplicate image compress prompt patch: {marker}")
-        return content
-    return must_replace(content, original, patched, 'fSb_image_compress_prompt')
+    changes = [
+        (
+            'if(typeof DataTransfer!=="undefined"&&typeof FileList!=="undefined"&&d.files instanceof FileList)'
+            '{f=new DataTransfer;for(let g of Array.from(d.files))f.items.add(g);f=f.files}a(f);d.value=""',
+            'if(typeof DataTransfer!=="undefined"&&typeof FileList!=="undefined"&&d.files instanceof FileList)'
+            '{f=new DataTransfer;for(let g of Array.from(d.files))f.items.add(g);f=f.files}else f=Array.from(f);'
+            '(typeof window!=="undefined"&&typeof window.__agHandleImageFiles==="function"'
+            '?window.__agHandleImageFiles(f,a):a(f));d.value=""',
+            'window.__agHandleImageFiles(f,a)',
+            'fSb_image_compress_prompt',
+        ),
+        (
+            'q=(0,I.useCallback)(async r=>{var t=e,u=e;try{if(!r.webkitGetAsEntry?.()?.isDirectory){var v=r.getAsFile();v&&u(await t(p([v])))}}finally{t()}},',
+            'q=(0,I.useCallback)(async r=>{var t=e,u=e;try{if(!r.webkitGetAsEntry?.()?.isDirectory){var v=r.getAsFile();v&&u(await t(typeof window!=="undefined"&&typeof window.__agHandlePastedImage==="function"?window.__agHandlePastedImage(v,_agPf=>p(Array.from(_agPf))):p([v])))}}finally{t()}},',
+            'window.__agHandlePastedImage(v,',
+            'k5b_paste_image_compress_prompt',
+        ),
+    ]
+    for original, patched, marker, label in changes:
+        if marker in content:
+            if content.count(marker) != 1 or content.count(patched) != 1 or original in content.replace(patched, '', 1):
+                raise RuntimeError(f"Unexpected or duplicate image compress prompt patch: {label}")
+        else:
+            content = must_replace(content, original, patched, label)
+    return content
+
+
+def apply_media_perf_patch(content):
+    changes = [
+        (
+            'if(b.toLowerCase()==="image/png"&&/^data:image\\/png;base64,/i.test(a)&&\n'
+            'a.startsWith("iVBORw0KGgo",22)&&k<=d&&l<=d&&a.length<=c*c5b)f({dataUrl:a,mimeType:"image/png"});else{',
+            'var _agImgFp=b.toLowerCase();if((_agImgFp==="image/png"&&/^data:image\\/png;base64,iVBORw0KGgo/i.test(a)||'
+            '(_agImgFp==="image/jpeg"||_agImgFp==="image/jpg")&&/^data:image\\/jpe?g;base64,\\/9j\\//i.test(a)||'
+            '_agImgFp==="image/webp"&&/^data:image\\/webp;base64,UklGR/i.test(a))'
+            '&&k<=d&&l<=d&&a.length<=c*c5b)f({dataUrl:a,mimeType:_agImgFp==="image/jpg"?"image/jpeg":_agImgFp});else{',
+            '_agImgFp',
+            'e5b_fastpath',
+        ),
+        (
+            'var p=m.toDataURL(b);\nl=/^data:([^;,]+)/.exec(p)?.[1]??b;p.length>c*c5b&&(p=k(m,c),l="image/jpeg");f({dataUrl:p,mimeType:l})}}',
+            'var _agThumbFast=c<=20480&&b!=="image/svg+xml";if(_agThumbFast&&n&&(b==="image/png"||b==="image/webp"))'
+            '{n.save();n.globalCompositeOperation="destination-over";n.fillStyle="#ffffff";n.fillRect(0,0,m.width,m.height);n.restore()}'
+            'var p=_agThumbFast?m.toDataURL("image/jpeg",.65):m.toDataURL(b);\n'
+            'l=/^data:([^;,]+)/.exec(p)?.[1]??b;p.length>c*c5b&&(p=k(m,c),l="image/jpeg");f({dataUrl:p,mimeType:l})}}',
+            '_agThumbFast',
+            'e5b_thumb_fast',
+        ),
+        (
+            'let g=document.createElement("canvas");g.width=f.videoWidth;g.height=f.videoHeight;let h=g.getContext("2d");h?(h.drawImage(f,0,0,g.width,g.height),',
+            'let g=document.createElement("canvas"),_agVidSc=Math.min(1,320/Math.max(f.videoWidth||1,f.videoHeight||1,1));'
+            'g.width=Math.max(1,Math.round((f.videoWidth||320)*_agVidSc));'
+            'g.height=Math.max(1,Math.round((f.videoHeight||180)*_agVidSc));'
+            'let h=g.getContext("2d");h?(h.drawImage(f,0,0,g.width,g.height),',
+            '_agVidSc',
+            'o5a_canvas',
+        ),
+        (
+            'function zy(a){var b="",c=a.byteLength;for(let d=0;d<c;d++)b+=String.fromCharCode(a[d]);return window.btoa(b)}',
+            'function zy(a){var b=[],c=a.byteLength;for(let _agZyChunk=0;_agZyChunk<c;_agZyChunk+=8192)'
+            'b.push(String.fromCharCode.apply(null,a.subarray(_agZyChunk,Math.min(_agZyChunk+8192,c))));return window.btoa(b.join(""))}',
+            '_agZyChunk',
+            'zy_btoa',
+        ),
+    ]
+    for original, patched, marker, label in changes:
+        if marker in content:
+            if content.count(patched) != 1 or original in content.replace(patched, '', 1):
+                raise RuntimeError(f"Unexpected or duplicate media perf patch: {label}")
+        else:
+            content = must_replace(content, original, patched, label)
+    return content
 
 
 def patch_main(file_path):
@@ -1180,7 +1236,7 @@ def patch_main(file_path):
         return False
     with open(file_path, encoding='utf-8') as source:
         content = source.read()
-    updated = apply_image_compress_prompt_patch(apply_ui_style_patch(apply_custom_picker(content)))
+    updated = apply_media_perf_patch(apply_image_compress_prompt_patch(apply_ui_style_patch(apply_custom_picker(content))))
     if updated != content:
         with open(file_path, 'w', encoding='utf-8', newline='\n') as target:
             target.write(updated)

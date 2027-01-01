@@ -1,5 +1,16 @@
 # Release Notes
 
+## v2.43.10-fix12 (versionCode 93)
+
+Hardened the frontend media/attachment pipeline and local proxy streaming, `Content-Encoding` handling, and latency telemetry across both standard and region-bypass editions.
+
+### What's Changed
+
+- **Frontend media encoding & thumbnail performance:** Extended `e5b` in `web/patch_main.py` with signature-verified JPEG (`/9j/`) and WebP (`UklGR`) fast-paths so compressed images skip canvas re-encoding and quality bloat while mislabeled images still normalize safely. Fast-pathed small thumbnails (`<= 20 KB`) to JPEG `0.65` with white-matte compositing (`destination-over` `#ffffff`) for transparent PNG/WebP, capped `o5a` video thumbnail frame capture to 320px longest edge, and replaced byte-by-byte string concatenation in `zy` with chunked 8192-byte Base64 conversion.
+- **Queued compression prompt, sequential decoding & clipboard paste batching:** Updated `web/src/core/image-compress-prompt.js` to queue overlapping prompts instead of cancelling prior selections, run precompression sequentially so Cancel/Original immediately stops decoding remaining images, snapshot file lists when `DataTransfer` is unavailable in `fSb`, and expose `window.__agHandlePastedImage` so `k5b_paste` groups same-tick multi-image pastes into one modal while awaiting delivery and propagating errors.
+- **Proxy latency, SSE termination & strict `Content-Encoding` validation:** Updated `CustomApiProxyServer.java` to replace blind HTTP 400 `reasoning.summary` retries on ChatGPT OAuth and official OpenAI Responses with explicit `isUnsupportedReasoningSummaryError` matching (avoiding duplicate POST latency on unrelated 400s), preserve HTTP 200 connection pooling on ChatGPT OAuth, record monotonic `System.nanoTime()` `uploadMs`/`headersMs`/`firstDataMs`/`firstTextMs`/`totalMs` telemetry with larger 64 KB/8 KB buffers, finish SSE immediately on `response.completed`/`response.incomplete` (Responses) and `message_stop` (Anthropic) without waiting for EOF, and validate `Content-Encoding` strictly in `decodeRequestBody` (failing closed with HTTP 400 on unsupported coding chains, corrupt/truncated gzip, or non-JSON garbage while preserving valid gzip official passthrough and stripping stale headers on rewritten/plain-JSON requests).
+- **Behavioral offline regression tests:** Expanded `tools/tests/GptToolImageCompatTest.java` (qualified `summary` retry, strict gzip/coding & size cap, and open-pipe Responses/Anthropic terminal stream completion before EOF) and `tools/tests/image-compress-prompt-test.cjs` (VM execution of extracted patched `e5b`, `o5a`, and `zy`, sequential cancel, queued prompts, and same-tick multi-image paste batching).
+
 ## v2.43.10-fix11 (versionCode 92)
 
 Added a user-controlled image compression choice dialog at chat attachment selection time and fixed media/streaming first-token latency (TTFT) across official subscription, ChatGPT OAuth, and Custom API relay sessions for both standard and region-bypass editions.
