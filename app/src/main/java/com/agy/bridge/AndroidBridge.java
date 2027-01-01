@@ -663,6 +663,7 @@ public final class AndroidBridge {
 
     private final Object fetchLock = new Object();
     private final java.util.Map<String, String> fetchResults = new java.util.LinkedHashMap<>();
+    private final java.util.concurrent.Semaphore usageFetchSlots = new java.util.concurrent.Semaphore(3);
 
     private void rememberFetch(String requestId, String value) {
         synchronized (fetchLock) {
@@ -671,6 +672,38 @@ public final class AndroidBridge {
                 fetchResults.remove(fetchResults.keySet().iterator().next());
             }
         }
+    }
+
+    @JavascriptInterface
+    public String fetchCustomApiUsageAuth(String authToken, String providerId) {
+        if (!isAuthorized(authToken)) return "";
+        final String cleanId = providerId == null ? "" : providerId.trim();
+        if (cleanId.isEmpty()) return "";
+        final String requestId = java.util.UUID.randomUUID().toString();
+        if (!usageFetchSlots.tryAcquire()) {
+            rememberFetch(requestId, com.agy.core.CustomApiUsage.errorJson("rate_limited"));
+            return requestId;
+        }
+        rememberFetch(requestId, "");
+        try {
+            Thread t = new Thread(() -> {
+                String value;
+                try {
+                    value = com.agy.core.CustomApiUsage.fetch(appContext, cleanId);
+                } catch (Throwable ex) {
+                    value = com.agy.core.CustomApiUsage.errorJson("upstream_error");
+                } finally {
+                    usageFetchSlots.release();
+                }
+                rememberFetch(requestId, value);
+            }, "AgyFetchCustomUsage");
+            t.setDaemon(true);
+            t.start();
+        } catch (Throwable ex) {
+            usageFetchSlots.release();
+            rememberFetch(requestId, com.agy.core.CustomApiUsage.errorJson("upstream_error"));
+        }
+        return requestId;
     }
 
     private volatile long chatGptGeneration;

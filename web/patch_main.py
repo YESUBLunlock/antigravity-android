@@ -1058,6 +1058,12 @@ def apply_custom_picker(content):
     stable_seed = 'customLabel:Ia.isCustom?(Ia.agyProviderId?agyPicker.stableLabel(Ia.agyProviderId,Ia.agyModel,Ia.agyPlanner,Ia.agyThinking):Ia.label):void 0'
     if stable_seed not in content:
         content = must_replace(content, seed, stable_seed, 'custom_picker_optimistic_seed')
+    usage_before = 'I.createElement(RM,{side:"right",align:"start",className:"w-80 max-h-80"},I.createElement(fPc,{upgrade:c}))'
+    usage_after = 'I.createElement(RM,{side:"right",align:"start",className:"w-80 max-h-80 overflow-y-auto"},I.createElement(fPc,{upgrade:c}),I.createElement(agyPicker.UsageRows,null))'
+    if usage_after not in content:
+        content = must_replace(content, usage_before, usage_after, 'custom_picker_usage_rows')
+    elif content.count(usage_after) != 1 or content.count('agyPicker.UsageRows') != 1:
+        raise RuntimeError('Unexpected or duplicate Custom API usage patch')
     if 'const agyPicker = ' in content:
         marker = '// Loaded into the official React bundle by patch_main.py.'
         if content.count(marker) != 1 or content.count('const agyPicker = ') != 1 or content.count(anchor) != 1:

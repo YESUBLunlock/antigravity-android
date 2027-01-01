@@ -109,6 +109,8 @@ public final class AppHtmlInjector {
                     + "customApiRoute:function(m,pid,e,id,t,pair){return _nb.customApiRouteAuth(_bt,String(m||''),String(pid||''),String(e||''),String(id||''),String(t||''),String(pair||''));},"
                     + "fetchCustomApiModels:function(p){return _nb.fetchCustomApiModelsAuth(_bt,String(p||'{}'));},"
                     + "getCustomApiModelsJson:function(rid){return _nb.getCustomApiModelsJson(_bt,String(rid||''));},"
+                    + "fetchCustomApiUsage:function(id){return _nb.fetchCustomApiUsageAuth(_bt,String(id||''));},"
+                    + "getCustomApiUsageJson:function(rid){return _nb.getCustomApiModelsJson(_bt,String(rid||''));},"
                     + "getHostModeSettingsJson:function(){return _nb.getHostModeSettingsJson();},"
                     + "setHostDeviceName:function(n){return _nb.setHostDeviceNameAuth(_bt,String(n||''));},"
                     + "enterHostMode:function(n){return _nb.enterHostModeAuth(_bt,String(n||''));}"

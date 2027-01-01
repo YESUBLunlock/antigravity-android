@@ -307,5 +307,237 @@ const agyPicker = (() => {
     sections.appendPromptSections.push(Bc(N.PromptSectionSchema, { content: handle }));
     return copy;
   }
-  return { NativeExecutors, planPair, keepFreshModels, useCatalog, resolve, ChatRows, PlannerRows, attach, stableLabel, plannerTriggerLabel };
+  function readUsageProviders() {
+    if (!window.Android?.getCustomApiSettingsJson) return [];
+    try {
+      const s = JSON.parse(window.Android.getCustomApiSettingsJson());
+      const source = Array.isArray(s?.providers) ? s.providers : [s];
+      const out = [];
+      for (const raw of source) {
+        if (!raw || !raw.enabled || !raw.baseUrl) continue;
+        const id = String(raw.id || '').trim();
+        if (!id) continue;
+        const chatGpt = raw.protocol === 'chatgpt';
+        let host = '', httpsUrl = false;
+        try {
+          const parsed = new URL(String(raw.baseUrl));
+          host = parsed.hostname.toLowerCase();
+          httpsUrl = parsed.protocol === 'https:';
+        } catch (_) {}
+        out.push({
+          id,
+          name: displayName(raw),
+          chatGpt,
+          hasApiKey: !!raw.hasApiKey,
+          httpsUrl,
+          officialOpenAi: host === 'api.openai.com'
+        });
+      }
+      return out;
+    } catch (_) { return []; }
+  }
+  function formatQuotaNumber(value) {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return '';
+    try { return value.toLocaleString(); } catch (_) { return String(value); }
+  }
+  function usageErrorText(code) {
+    switch (code) {
+      case 'unsupported':
+        return localText('Site does not support New API token usage.', '该站点不支持 New API 令牌额度查询。', '該站點不支援 New API 權杖額度查詢。');
+      case 'auth_failed':
+        return localText('Authentication failed. Check the API key.', '鉴权失败，请检查 API Key。', '驗證失敗，請檢查 API Key。');
+      case 'rate_limited':
+        return localText('Rate limited. Try again shortly.', '请求过于频繁，请稍后重试。', '請求過於頻繁，請稍後重試。');
+      case 'missing_api_key':
+        return localText('API key required.', '未配置 API Key。', '未設定 API Key。');
+      case 'provider_unavailable':
+        return localText('Provider is disabled or unavailable.', '该服务商未启用或不可用。', '該服務商未啟用或不可用。');
+      case 'network_error':
+        return localText('Network request failed.', '网络请求失败。', '網路請求失敗。');
+      case 'timeout':
+        return localText('Request timed out.', '查询超时，请重试。', '查詢逾時，請重試。');
+      default:
+        return localText('Failed to read quota.', '额度查询失败或返回格式不支持。', '額度查詢失敗或回傳格式不支援。');
+    }
+  }
+  function UsageRows() {
+    useCatalog();
+    const [providers, setProviders] = I.useState(readUsageProviders);
+    const [chatGptState, setChatGptState] = I.useState(null);
+    const [usageByProvider, setUsageByProvider] = I.useState(() => Object.create(null));
+    const mountedRef = I.useRef(true);
+    const timersRef = I.useRef(new Set());
+    const seqRef = I.useRef(Object.create(null));
+
+    const schedule = (fn, ms) => {
+      const id = setTimeout(() => {
+        timersRef.current.delete(id);
+        if (mountedRef.current) fn();
+      }, ms);
+      timersRef.current.add(id);
+      return id;
+    };
+
+    I.useEffect(() => {
+      mountedRef.current = true;
+      const sync = () => { if (mountedRef.current) setProviders(readUsageProviders()); };
+      sync();
+      window.addEventListener('agy-custom-models', sync);
+      return () => {
+        mountedRef.current = false;
+        window.removeEventListener('agy-custom-models', sync);
+        for (const id of timersRef.current) clearTimeout(id);
+        timersRef.current.clear();
+      };
+    }, []);
+
+    const hasChatGpt = providers.some((p) => p.chatGpt);
+    const thirdParty = providers.filter((p) => !p.chatGpt);
+
+    I.useEffect(() => {
+      if (!hasChatGpt || !window.Android?.chatGptAuth) {
+        setChatGptState(null);
+        return;
+      }
+      let cancelled = false;
+      const pollStatus = (retriesLeft) => {
+        if (cancelled || !mountedRef.current) return;
+        let res = null;
+        try { res = JSON.parse(window.Android.chatGptAuth('status')); } catch (_) {}
+        setChatGptState(res);
+        if (retriesLeft > 0 && res?.state === 'pending' && res?.operation === 'loading') {
+          schedule(() => pollStatus(retriesLeft - 1), 400);
+        }
+      };
+      pollStatus(3);
+      return () => { cancelled = true; };
+    }, [hasChatGpt]);
+
+    if (!hasChatGpt && !thirdParty.length) return null;
+
+    const queryProvider = (providerId) => {
+      const fetcher = window.Android?.fetchCustomApiUsage;
+      const reader = window.Android?.getCustomApiUsageJson || window.Android?.getCustomApiModelsJson;
+      if (typeof fetcher !== 'function' || typeof reader !== 'function') return;
+      const seq = (seqRef.current[providerId] || 0) + 1;
+      seqRef.current[providerId] = seq;
+      setUsageByProvider((prev) => ({ ...prev, [providerId]: { loading: true } }));
+      let reqId = '';
+      try { reqId = String(fetcher(providerId) || ''); } catch (_) {}
+      if (!reqId) {
+        setUsageByProvider((prev) => ({ ...prev, [providerId]: { loading: false, ok: false, errorCode: 'provider_unavailable' } }));
+        return;
+      }
+      const deadline = Date.now() + 12000;
+      const poll = () => {
+        if (!mountedRef.current || seqRef.current[providerId] !== seq) return;
+        let parsed = null;
+        try { parsed = JSON.parse(reader(reqId)); } catch (_) {}
+        if (!parsed || parsed.fetching) {
+          if (Date.now() >= deadline) {
+            setUsageByProvider((prev) => ({ ...prev, [providerId]: { loading: false, ok: false, errorCode: 'timeout' } }));
+            return;
+          }
+          schedule(poll, 250);
+          return;
+        }
+        setUsageByProvider((prev) => ({ ...prev, [providerId]: { loading: false, ...parsed } }));
+      };
+      schedule(poll, 120);
+    };
+
+    const stop = (e) => e.stopPropagation();
+    const signedIn = chatGptState?.state === 'signed_in';
+    const chatLoading = chatGptState?.state === 'pending';
+
+    return I.createElement('div', {
+      'data-testid': 'agy-custom-usage-section',
+      className: 'border-t border-border/60 mt-1 pt-2 px-3 pb-2 flex flex-col gap-2 text-xs',
+      onClick: stop,
+      onPointerDown: stop
+    },
+      I.createElement('div', {className: 'text-[11px] font-medium text-muted-foreground'},
+        localText('Custom API & ChatGPT', '自定义 API 与 ChatGPT', '自訂 API 與 ChatGPT')),
+      hasChatGpt ? I.createElement('div', {
+        'data-testid': 'agy-usage-chatgpt-row',
+        className: 'rounded-md border border-border/50 bg-secondary/40 px-2.5 py-2 flex flex-col gap-1'
+      },
+        I.createElement('div', {className: 'flex items-center justify-between gap-2'},
+          I.createElement('span', {className: 'font-medium text-foreground truncate'},
+            'ChatGPT' + (signedIn && chatGptState?.email ? ' · ' + chatGptState.email : '')),
+          signedIn ? I.createElement('a', {
+            'data-testid': 'agy-usage-chatgpt-link',
+            href: 'https://chatgpt.com/settings/usage',
+            target: '_blank',
+            rel: 'noopener noreferrer',
+            onClick: stop,
+            className: 'shrink-0 text-xs font-medium underline underline-offset-2 text-foreground hover:opacity-80 py-0.5'
+          }, localText('View official usage ↗', '查看官方额度 ↗', '查看官方額度 ↗')) : null),
+        I.createElement('div', {className: 'text-[11px] text-muted-foreground'},
+          signedIn
+            ? localText('Shared ChatGPT plan limits are shown on the official usage page.',
+                'ChatGPT 共享套餐额度请在官方用量页查看。', 'ChatGPT 共享方案額度請於官方用量頁查看。')
+            : chatLoading
+              ? localText('Checking ChatGPT sign-in status…', '正在检查 ChatGPT 登录状态…', '正在檢查 ChatGPT 登入狀態…')
+              : localText('Sign in to ChatGPT in Settings to view official plan usage.',
+                  '请先在设置中登录 ChatGPT 后查看官方额度。', '請先在設定中登入 ChatGPT 後查看官方額度。'))) : null,
+      thirdParty.map((provider) => {
+        const entry = usageByProvider[provider.id];
+        const eligible = !provider.officialOpenAi && provider.httpsUrl && provider.hasApiKey;
+        const canQuery = eligible && typeof window.Android?.fetchCustomApiUsage === 'function';
+        const btnLabel = entry?.loading
+          ? localText('Checking…', '查询中…', '查詢中…')
+          : entry ? localText('Refresh', '刷新', '重新整理')
+            : localText('Check New API usage', '查 New API 额度', '查 New API 額度');
+        const hasTokenLine = entry?.ok && (entry.unlimitedToken || typeof entry.tokenAvailable === 'number' || typeof entry.tokenUsed === 'number');
+        const hasAccountLine = entry?.ok && (typeof entry.accountAvailable === 'number' || typeof entry.accountUsed === 'number');
+        return I.createElement('div', {
+          key: provider.id,
+          'data-testid': 'agy-usage-provider-row',
+          'data-provider-id': provider.id,
+          className: 'rounded-md border border-border/50 bg-secondary/40 px-2.5 py-2 flex flex-col gap-1'
+        },
+          I.createElement('div', {className: 'flex items-center justify-between gap-2'},
+            I.createElement('span', {className: 'font-medium text-foreground truncate', title: provider.name}, provider.name),
+            canQuery ? I.createElement('button', {
+              type: 'button',
+              'data-testid': 'agy-usage-query-btn',
+              disabled: !!entry?.loading,
+              onClick: (e) => { e.stopPropagation(); queryProvider(provider.id); },
+              className: 'shrink-0 rounded border border-border bg-background/80 px-2 py-1 min-h-7 text-[11px] font-medium text-foreground hover:bg-accent disabled:opacity-50'
+            }, btnLabel) : null),
+          !eligible ? I.createElement('div', {className: 'text-[11px] text-muted-foreground'},
+            provider.officialOpenAi
+              ? localText('Official OpenAI API does not expose a balance endpoint.', '官方 OpenAI API 不提供余额查询接口。', '官方 OpenAI API 不提供餘額查詢介面。')
+              : !provider.hasApiKey
+                ? localText('API key required to query New API usage.', '配置 API Key 后可查 New API 额度。', '設定 API Key 後可查 New API 額度。')
+                : localText('HTTPS URL required for New API usage query.', '仅支持 HTTPS 站点的 New API 额度查询。', '僅支援 HTTPS 站點的 New API 額度查詢。')) : null,
+          entry && !entry.loading && entry.ok ? I.createElement('div', {className: 'flex flex-col gap-0.5 text-[11px]'},
+            I.createElement('div', {className: 'text-muted-foreground'},
+              localText('Source: New API (raw site quota units)', '来源：New API（原始站点额度单位）', '來源：New API（原始站點額度單位）')),
+            hasTokenLine ? I.createElement('div', {'data-testid': 'agy-usage-token-line', className: 'text-foreground'},
+              entry.unlimitedToken
+                ? localText('Token quota: Unlimited', '令牌额度：无限', '權杖額度：無限')
+                  + (typeof entry.tokenUsed === 'number'
+                    ? ' · ' + localText('Used: ', '已用：', '已用：') + formatQuotaNumber(entry.tokenUsed) : '')
+                : [
+                    typeof entry.tokenAvailable === 'number'
+                      ? localText('Token remaining: ', '令牌剩余：', '權杖剩餘：') + formatQuotaNumber(entry.tokenAvailable) : '',
+                    typeof entry.tokenUsed === 'number'
+                      ? localText('Used: ', '已用：', '已用：') + formatQuotaNumber(entry.tokenUsed) : ''
+                  ].filter(Boolean).join(' · ')) : null,
+            hasAccountLine ? I.createElement('div', {'data-testid': 'agy-usage-account-line', className: 'text-muted-foreground'},
+              [
+                typeof entry.accountAvailable === 'number'
+                  ? localText('Account remaining: ', '账户剩余：', '帳戶剩餘：') + formatQuotaNumber(entry.accountAvailable) : '',
+                typeof entry.accountUsed === 'number'
+                  ? localText('Used: ', '已用：', '已用：') + formatQuotaNumber(entry.accountUsed) : ''
+              ].filter(Boolean).join(' · ')) : null) : null,
+          entry && !entry.loading && entry.ok === false ? I.createElement('div', {
+            'data-testid': 'agy-usage-error-line',
+            className: 'text-[11px] text-destructive'
+          }, usageErrorText(entry.errorCode)) : null);
+      }));
+  }
+  return { NativeExecutors, planPair, keepFreshModels, useCatalog, resolve, ChatRows, PlannerRows, UsageRows, attach, stableLabel, plannerTriggerLabel };
 })();

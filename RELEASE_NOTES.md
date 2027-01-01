@@ -1,5 +1,16 @@
 # Release Notes
 
+## v2.43.10-fix8 (versionCode 89)
+
+Integrated ChatGPT official usage links and on-demand New API token quota queries into the Model Selector -> View Usage popover for both standard and region-bypass editions.
+
+### What's Changed
+
+- **Model Selector -> View Usage integration:** Added `agyPicker.UsageRows` inside the existing `model-selector-view-usage` popover below native Google usage (preserving native Google usage and `hidePlanAndUsage` visibility gates) with scrollable touch-friendly layout and click-propagation guards.
+- **Shared ChatGPT OAuth usage entry:** Deduplicated enabled ChatGPT OAuth providers into a single shared row displaying sign-in status/email and an official `View official usage` link (`https://chatgpt.com/settings/usage`) when signed in, without calling private `backend-api` endpoints or fabricating plan percentages.
+- **On-demand New API token balance query (`GET /api/usage/token/`):** Added `CustomApiUsage` and authenticated bridge `fetchCustomApiUsageAuth(authToken, providerId)` (accepting only saved provider IDs, bounded concurrency, strict HTTPS same-origin URL normalization preserving reverse-proxy subpaths, no arbitrary redirects, 64 KB response cap, and whitelisted DTO output without leaking raw error bodies, API keys, or token names). Users trigger queries manually per third-party provider; results keep token quota, `unlimited_quota`, and optional `user_quota` account balance clearly separated in raw site quota units (preserving zero and negative values).
+- **Offline Java & Node regression coverage:** Added `tools/tests/CustomApiUsageTest.java` and `tools/tests/usage-panel-test.cjs` verifying URL/redirect guards, DTO whitelisting, provider isolation, unique patch idempotence, and UI behavior.
+
 ## v2.43.10-fix7 (versionCode 88)
 
 Added OpenAI Images API (`/v1/images/generations` and `/v1/images/edits`) routing and automatic HTTP 4xx endpoint fallback for dedicated image-generation models, plus `prompt_cache_key` routing for official OpenAI endpoints across both standard and region-bypass editions.
