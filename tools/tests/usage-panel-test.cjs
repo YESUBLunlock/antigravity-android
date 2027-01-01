@@ -151,17 +151,18 @@ async function wait(ms) {
   assert.equal(queryBtns.length, 1);
   assert(collectText(queryBtns[0]).includes('New API'));
 
-  // Click triggers query with ONLY providerId, stops propagation, renders separate token + account lines
+  // Click triggers query with ONLY providerId, stops propagation, renders USD via quotaPerUnit
   let stopped = false;
   fetchResponses.set('req-1', {
     fetching: false,
     ok: true,
     source: 'newapi',
     unit: 'quota',
+    quotaPerUnit: 500000,
     unlimitedToken: true,
-    tokenUsed: 500,
-    accountAvailable: 12000,
-    accountUsed: 3000
+    tokenUsed: 250000,
+    accountAvailable: 1250000,
+    accountUsed: 500000
   });
   queryBtns[0].props.onClick({ stopPropagation: () => { stopped = true; } });
   assert.equal(stopped, true);
@@ -172,14 +173,32 @@ async function wait(ms) {
   const relayAfter = findNodes(tree, (n) => n.props?.['data-provider-id'] === 'relay1')[0];
   const tokenLine = collectText(findNodes(relayAfter, (n) => n.props?.['data-testid'] === 'agy-usage-token-line')[0]);
   const accountLine = collectText(findNodes(relayAfter, (n) => n.props?.['data-testid'] === 'agy-usage-account-line')[0]);
-  assert(tokenLine.includes('无限') && tokenLine.includes('500'), tokenLine);
-  assert(accountLine.includes('12,000') && accountLine.includes('3,000'), accountLine);
+  assert(accountLine.includes('$2.50') && accountLine.includes('$1.00'), accountLine);
+  assert(tokenLine.includes('无限') && tokenLine.includes('$0.50'), tokenLine);
   assert(!accountLine.includes('无限'), 'Must not claim account is unlimited');
-  assert(collectText(relayAfter).includes('原始站点额度单位'), collectText(relayAfter));
+  assert(collectText(relayAfter).includes('换算 USD'), collectText(relayAfter));
+
+  // Limited token without quotaPerUnit falls back cleanly to raw quota units
+  fetchResponses.set('req-2', {
+    fetching: false,
+    ok: true,
+    source: 'newapi',
+    unit: 'quota',
+    unlimitedToken: false,
+    tokenAvailable: 12000,
+    tokenUsed: 3000
+  });
+  findNodes(relayAfter, (n) => n.props?.['data-testid'] === 'agy-usage-query-btn')[0].props.onClick({ stopPropagation: () => {} });
+  await wait(160);
+  tree = renderUsage();
+  const relayRaw = findNodes(tree, (n) => n.props?.['data-provider-id'] === 'relay1')[0];
+  const rawTokenLine = collectText(findNodes(relayRaw, (n) => n.props?.['data-testid'] === 'agy-usage-token-line')[0]);
+  assert(rawTokenLine.includes('12,000') && rawTokenLine.includes('3,000'), rawTokenLine);
+  assert(collectText(relayRaw).includes('原始站点额度单位'), collectText(relayRaw));
 
   // Error response shows explicit error and NEVER shows 0 as balance
-  fetchResponses.set('req-2', { fetching: false, ok: false, source: 'newapi', errorCode: 'unsupported' });
-  findNodes(relayAfter, (n) => n.props?.['data-testid'] === 'agy-usage-query-btn')[0].props.onClick({ stopPropagation: () => {} });
+  fetchResponses.set('req-3', { fetching: false, ok: false, source: 'newapi', errorCode: 'unsupported' });
+  findNodes(relayRaw, (n) => n.props?.['data-testid'] === 'agy-usage-query-btn')[0].props.onClick({ stopPropagation: () => {} });
   await wait(160);
   tree = renderUsage();
   const relayErr = findNodes(tree, (n) => n.props?.['data-provider-id'] === 'relay1')[0];

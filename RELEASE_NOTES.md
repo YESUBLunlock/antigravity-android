@@ -1,5 +1,15 @@
 # Release Notes
 
+## v2.43.10-fix9 (versionCode 90)
+
+Added unauthenticated `/api/status` `quota_per_unit` lookup and automatic USD balance conversion for New API quota display in Model Selector -> View Usage across both standard and region-bypass editions.
+
+### What's Changed
+
+- **Automatic New API USD conversion via `GET /api/status`:** After `GET /api/usage/token/` succeeds, `CustomApiUsage` now sends an unauthenticated same-origin HTTPS `GET <prefix>/api/status` request (no `Authorization` header, no redirects, bounded size/timeouts) to read `data.quota_per_unit` and passes it in the whitelisted usage DTO. When `/api/status` is unavailable or omits a valid positive `quota_per_unit`, the panel falls back cleanly to raw site quota units without failing the balance query.
+- **USD formatting & account/token display priority:** Updated `agyPicker.UsageRows` to convert quotas with `USD = quota / quota_per_unit` (preserving negative values and 4-decimal precision for small non-zero amounts under `$0.01`). When `unlimited_quota: true`, `data.user_quota` (account remaining/used) is highlighted first above the unlimited token row; when `unlimited_quota: false`, outer token remaining/used is shown first with optional account balance on a separate line.
+- **Updated offline regression tests:** Extended `tools/tests/CustomApiUsageTest.java` and `tools/tests/usage-panel-test.cjs` to cover unauthenticated `/api/status`, `quota_per_unit` USD conversion, and raw-unit fallback.
+
 ## v2.43.10-fix8 (versionCode 89)
 
 Integrated ChatGPT official usage links and on-demand New API token quota queries into the Model Selector -> View Usage popover for both standard and region-bypass editions.

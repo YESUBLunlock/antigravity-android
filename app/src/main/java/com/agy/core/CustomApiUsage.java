@@ -21,8 +21,11 @@ import java.util.Locale;
 public final class CustomApiUsage {
     private static final int CONNECT_TIMEOUT_MS = 6_000;
     private static final int READ_TIMEOUT_MS = 8_000;
+    private static final int STATUS_CONNECT_TIMEOUT_MS = 4_000;
+    private static final int STATUS_READ_TIMEOUT_MS = 5_000;
     private static final int MAX_RESPONSE_BYTES = 64 * 1024;
     private static final String USAGE_PATH = "/api/usage/token/";
+    private static final String STATUS_PATH = "/api/status";
 
     private CustomApiUsage() { }
 
@@ -42,11 +45,25 @@ public final class CustomApiUsage {
         if (key.isEmpty()) {
             return errorJson("missing_api_key");
         }
-        String target = endpoint(provider.optString("baseUrl", ""));
+        String baseUrl = provider.optString("baseUrl", "");
+        String target = endpoint(baseUrl);
         if (target == null) {
             return errorJson("unsupported");
         }
-        return fetchUrl(target, key, true);
+        String usageJson = fetchUrl(target, key, true);
+        try {
+            JSONObject parsed = new JSONObject(usageJson);
+            if (parsed.optBoolean("ok", false)) {
+                String statusUrl = statusEndpoint(baseUrl);
+                Number qpu = statusUrl != null ? fetchQuotaPerUnit(statusUrl) : null;
+                if (qpu != null && qpu.doubleValue() > 0) {
+                    parsed.put("quotaPerUnit", qpu);
+                    return parsed.toString();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return usageJson;
     }
 
     static String fetchUrl(String url, String cleanKey, boolean allowNoSlashRetry) {
@@ -113,6 +130,16 @@ public final class CustomApiUsage {
      * reverse-proxy subpaths while stripping known API leaf/version suffixes.
      */
     static String endpoint(String rawBaseUrl) {
+        String prefix = originAndPrefix(rawBaseUrl);
+        return prefix == null ? null : prefix + USAGE_PATH;
+    }
+
+    static String statusEndpoint(String rawBaseUrl) {
+        String prefix = originAndPrefix(rawBaseUrl);
+        return prefix == null ? null : prefix + STATUS_PATH;
+    }
+
+    private static String originAndPrefix(String rawBaseUrl) {
         if (rawBaseUrl == null) return null;
         String trimmed = rawBaseUrl.trim();
         if (trimmed.isEmpty()) return null;
@@ -141,7 +168,43 @@ public final class CustomApiUsage {
         String prefix = stripKnownApiSuffixes(rawPath);
         int port = uri.getPort();
         String authority = port > 0 ? (host + ":" + port) : host;
-        return "https://" + authority + prefix + USAGE_PATH;
+        return "https://" + authority + prefix;
+    }
+
+    static Number fetchQuotaPerUnit(String statusUrl) {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(statusUrl).openConnection();
+            conn.setRequestMethod("GET");
+            conn.setInstanceFollowRedirects(false);
+            conn.setUseCaches(false);
+            conn.setConnectTimeout(STATUS_CONNECT_TIMEOUT_MS);
+            conn.setReadTimeout(STATUS_READ_TIMEOUT_MS);
+            conn.setRequestProperty("Accept", "application/json");
+            conn.setRequestProperty("Cache-Control", "no-cache");
+            if (conn.getResponseCode() != 200) return null;
+            String body;
+            try (InputStream in = conn.getInputStream()) {
+                body = readBoundedUtf8(in, MAX_RESPONSE_BYTES);
+            }
+            if (body == null) return null;
+            return parseQuotaPerUnit(new JSONObject(body));
+        } catch (Throwable ignored) {
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    static Number parseQuotaPerUnit(JSONObject raw) {
+        if (raw == null) return null;
+        JSONObject data = raw.optJSONObject("data");
+        Number n = data != null ? readStrictNumber(data, "quota_per_unit") : null;
+        if (n == null && data == null) {
+            n = readStrictNumber(raw, "quota_per_unit");
+        }
+        if (n == null || n.doubleValue() <= 0) return null;
+        return n;
     }
 
     private static boolean hasAmbiguousPath(String rawPath) {
@@ -174,7 +237,8 @@ public final class CustomApiUsage {
                 "/images/generations",
                 "/images/edits",
                 "/models",
-                "/api/usage/token"
+                "/api/usage/token",
+                "/api/status"
         };
         String lower = p.toLowerCase(Locale.US);
         for (String suf : leafSuffixes) {

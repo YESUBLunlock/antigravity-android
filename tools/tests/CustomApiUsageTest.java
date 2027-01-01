@@ -121,7 +121,7 @@ public final class CustomApiUsageTest {
         System.out.println("PASS CustomApiUsageTest: endpoint, redirect guard, parse whitelist, zero/negative/unlimited/account, fetch isolation");
     }
 
-    private static void testEndpointNormalizationAndValidation() {
+    private static void testEndpointNormalizationAndValidation() throws Exception {
         assert "https://relay.example/api/usage/token/".equals(CustomApiUsage.endpoint("https://relay.example"));
         assert "https://relay.example/api/usage/token/".equals(CustomApiUsage.endpoint("https://relay.example/v1"));
         assert "https://relay.example/api/usage/token/".equals(CustomApiUsage.endpoint("https://relay.example/v1/"));
@@ -132,6 +132,14 @@ public final class CustomApiUsageTest {
         assert "https://relay.example/sub/api/usage/token/".equals(CustomApiUsage.endpoint("https://relay.example/sub/v1/images/edits"));
         assert "https://relay.example/sub/api/usage/token/".equals(CustomApiUsage.endpoint("https://relay.example/sub/v1/messages"));
         assert "https://relay.example:8443/gw/api/usage/token/".equals(CustomApiUsage.endpoint("https://relay.example:8443/gw/v1"));
+        assert "https://relay.example/sub/api/status".equals(CustomApiUsage.statusEndpoint("https://relay.example/sub/v1/chat/completions"));
+        assert "https://relay.example/api/status".equals(CustomApiUsage.statusEndpoint("https://relay.example/api/status"));
+        assert CustomApiUsage.statusEndpoint("https://api.openai.com/v1") == null;
+
+        assert CustomApiUsage.parseQuotaPerUnit(new JSONObject("{\"success\":true,\"data\":{\"quota_per_unit\":500000}}")).longValue() == 500000L;
+        assert CustomApiUsage.parseQuotaPerUnit(new JSONObject("{\"success\":true,\"data\":{\"quota_per_unit\":0}}")) == null;
+        assert CustomApiUsage.parseQuotaPerUnit(new JSONObject("{\"success\":true,\"data\":{\"quota_per_unit\":-10}}")) == null;
+        assert CustomApiUsage.parseQuotaPerUnit(new JSONObject("{\"success\":true,\"data\":{\"quota_per_unit\":\"500000\"}}")) == null;
 
         String[] rejected = new String[]{
                 null, "", "   ",
@@ -256,29 +264,42 @@ public final class CustomApiUsageTest {
         assert "missing_api_key".equals(new JSONObject(CustomApiUsage.fetch(ctx, noKeyId)).getString("errorCode"));
         assert RECORDED.isEmpty();
 
-        // Valid provider with Bearer prefix -> strips duplicate Bearer, handles 404 -> no-slash retry
+        // Valid provider with Bearer prefix -> strips duplicate Bearer, handles 404 -> no-slash retry,
+        // and fetches unauthenticated /api/status quota_per_unit without sending Authorization header!
         String relayId = CustomApiPrefs.saveProvider(ctx, new JSONObject(
                 "{name:'Relay',enabled:true,protocol:'openai',baseUrl:'https://relay.example/proxy/v1/chat/completions',apiKey:'Bearer sk-mock-secret'}").toString()).getString("id");
         RECORDED.clear();
-        RESPONDER = u -> u.getPath().endsWith("/")
-                ? new MockResp(404, "not found", null)
-                : new MockResp(200, "{\"code\":true,\"data\":{\"object\":\"token_usage\",\"total_available\":777,\"total_used\":23,\"unlimited_quota\":false}}", null);
+        RESPONDER = u -> {
+            if (u.getPath().endsWith("/api/status")) {
+                return new MockResp(200, "{\"success\":true,\"data\":{\"quota_per_unit\":500000}}", null);
+            }
+            return u.getPath().endsWith("/")
+                    ? new MockResp(404, "not found", null)
+                    : new MockResp(200, "{\"code\":true,\"data\":{\"object\":\"token_usage\",\"total_available\":777,\"total_used\":23,\"unlimited_quota\":false}}", null);
+        };
         JSONObject retryRes = new JSONObject(CustomApiUsage.fetch(ctx, relayId));
         assert retryRes.getBoolean("ok") && retryRes.getLong("tokenAvailable") == 777L : retryRes;
-        assert RECORDED.size() == 2 : RECORDED.size();
+        assert retryRes.getLong("quotaPerUnit") == 500000L : retryRes;
+        assert RECORDED.size() == 3 : RECORDED.size();
         assert "https://relay.example/proxy/api/usage/token/".equals(RECORDED.get(0).getURL().toString());
         assert "https://relay.example/proxy/api/usage/token".equals(RECORDED.get(1).getURL().toString());
+        assert "https://relay.example/proxy/api/status".equals(RECORDED.get(2).getURL().toString());
         assert "Bearer sk-mock-secret".equals(RECORDED.get(0).getRequestProperty("Authorization"));
+        assert RECORDED.get(2).getRequestProperty("Authorization") == null : "/api/status must be unauthenticated";
         assert !RECORDED.get(0).getInstanceFollowRedirects() && !RECORDED.get(0).getUseCaches();
-        assert RECORDED.get(0).disconnected && RECORDED.get(1).disconnected;
+        assert RECORDED.get(0).disconnected && RECORDED.get(1).disconnected && RECORDED.get(2).disconnected;
 
-        // Same-origin no-slash 301 redirect retries once and succeeds
+        // Same-origin no-slash 301 redirect retries once and succeeds; /api/status failure is non-fatal
         RECORDED.clear();
-        RESPONDER = u -> u.getPath().endsWith("/")
-                ? new MockResp(301, "", "/proxy/api/usage/token")
-                : new MockResp(200, "{\"code\":true,\"data\":{\"total_available\":100,\"unlimited_quota\":false}}", null);
-        assert new JSONObject(CustomApiUsage.fetch(ctx, relayId)).getLong("tokenAvailable") == 100L;
-        assert RECORDED.size() == 2;
+        RESPONDER = u -> {
+            if (u.getPath().endsWith("/api/status")) return new MockResp(404, "no status", null);
+            return u.getPath().endsWith("/")
+                    ? new MockResp(301, "", "/proxy/api/usage/token")
+                    : new MockResp(200, "{\"code\":true,\"data\":{\"total_available\":100,\"unlimited_quota\":false}}", null);
+        };
+        JSONObject noStatusRes = new JSONObject(CustomApiUsage.fetch(ctx, relayId));
+        assert noStatusRes.getLong("tokenAvailable") == 100L && !noStatusRes.has("quotaPerUnit") : noStatusRes;
+        assert RECORDED.size() == 3;
 
         // Cross-origin 302 redirect is NEVER followed
         RECORDED.clear();

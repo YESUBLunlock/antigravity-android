@@ -340,6 +340,16 @@ const agyPicker = (() => {
     if (typeof value !== 'number' || !Number.isFinite(value)) return '';
     try { return value.toLocaleString(); } catch (_) { return String(value); }
   }
+  function formatQuotaValue(value, quotaPerUnit) {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return '';
+    if (typeof quotaPerUnit === 'number' && Number.isFinite(quotaPerUnit) && quotaPerUnit > 0) {
+      const usd = value / quotaPerUnit;
+      const sign = usd < 0 ? '-' : '';
+      const abs = Math.abs(usd);
+      return sign + '$' + (abs > 0 && abs < 0.01 ? abs.toFixed(4) : abs.toFixed(2));
+    }
+    return formatQuotaNumber(value);
+  }
   function usageErrorText(code) {
     switch (code) {
       case 'unsupported':
@@ -512,27 +522,40 @@ const agyPicker = (() => {
               : !provider.hasApiKey
                 ? localText('API key required to query New API usage.', '配置 API Key 后可查 New API 额度。', '設定 API Key 後可查 New API 額度。')
                 : localText('HTTPS URL required for New API usage query.', '仅支持 HTTPS 站点的 New API 额度查询。', '僅支援 HTTPS 站點的 New API 額度查詢。')) : null,
-          entry && !entry.loading && entry.ok ? I.createElement('div', {className: 'flex flex-col gap-0.5 text-[11px]'},
-            I.createElement('div', {className: 'text-muted-foreground'},
-              localText('Source: New API (raw site quota units)', '来源：New API（原始站点额度单位）', '來源：New API（原始站點額度單位）')),
-            hasTokenLine ? I.createElement('div', {'data-testid': 'agy-usage-token-line', className: 'text-foreground'},
-              entry.unlimitedToken
-                ? localText('Token quota: Unlimited', '令牌额度：无限', '權杖額度：無限')
-                  + (typeof entry.tokenUsed === 'number'
-                    ? ' · ' + localText('Used: ', '已用：', '已用：') + formatQuotaNumber(entry.tokenUsed) : '')
-                : [
-                    typeof entry.tokenAvailable === 'number'
-                      ? localText('Token remaining: ', '令牌剩余：', '權杖剩餘：') + formatQuotaNumber(entry.tokenAvailable) : '',
-                    typeof entry.tokenUsed === 'number'
-                      ? localText('Used: ', '已用：', '已用：') + formatQuotaNumber(entry.tokenUsed) : ''
-                  ].filter(Boolean).join(' · ')) : null,
-            hasAccountLine ? I.createElement('div', {'data-testid': 'agy-usage-account-line', className: 'text-muted-foreground'},
-              [
-                typeof entry.accountAvailable === 'number'
-                  ? localText('Account remaining: ', '账户剩余：', '帳戶剩餘：') + formatQuotaNumber(entry.accountAvailable) : '',
-                typeof entry.accountUsed === 'number'
-                  ? localText('Used: ', '已用：', '已用：') + formatQuotaNumber(entry.accountUsed) : ''
-              ].filter(Boolean).join(' · ')) : null) : null,
+          entry && !entry.loading && entry.ok ? (() => {
+            const qpu = typeof entry.quotaPerUnit === 'number' && Number.isFinite(entry.quotaPerUnit) && entry.quotaPerUnit > 0
+              ? entry.quotaPerUnit : null;
+            const fmt = (v) => formatQuotaValue(v, qpu);
+            const accountEl = hasAccountLine ? I.createElement('div', {
+              'data-testid': 'agy-usage-account-line',
+              className: entry.unlimitedToken ? 'text-foreground' : 'text-muted-foreground'
+            }, [
+              typeof entry.accountAvailable === 'number'
+                ? localText('Account remaining: ', '账户剩余：', '帳戶剩餘：') + fmt(entry.accountAvailable) : '',
+              typeof entry.accountUsed === 'number'
+                ? localText('Used: ', '已用：', '已用：') + fmt(entry.accountUsed) : ''
+            ].filter(Boolean).join(' · ')) : null;
+            const tokenEl = hasTokenLine ? I.createElement('div', {
+              'data-testid': 'agy-usage-token-line',
+              className: entry.unlimitedToken && hasAccountLine ? 'text-muted-foreground' : 'text-foreground'
+            }, entry.unlimitedToken
+              ? localText('Token quota: Unlimited', '令牌额度：无限', '權杖額度：無限')
+                + (typeof entry.tokenUsed === 'number'
+                  ? ' · ' + localText('Used: ', '已用：', '已用：') + fmt(entry.tokenUsed) : '')
+              : [
+                  typeof entry.tokenAvailable === 'number'
+                    ? localText('Token remaining: ', '令牌剩余：', '權杖剩餘：') + fmt(entry.tokenAvailable) : '',
+                  typeof entry.tokenUsed === 'number'
+                    ? localText('Used: ', '已用：', '已用：') + fmt(entry.tokenUsed) : ''
+                ].filter(Boolean).join(' · ')) : null;
+            return I.createElement('div', {className: 'flex flex-col gap-0.5 text-[11px]'},
+              I.createElement('div', {className: 'text-muted-foreground'},
+                qpu
+                  ? localText('Source: New API (USD via /api/status)', '来源：New API（按 /api/status 换算 USD）', '來源：New API（依 /api/status 換算 USD）')
+                  : localText('Source: New API (raw site quota units)', '来源：New API（原始站点额度单位）', '來源：New API（原始站點額度單位）')),
+              entry.unlimitedToken ? accountEl : tokenEl,
+              entry.unlimitedToken ? tokenEl : accountEl);
+          })() : null,
           entry && !entry.loading && entry.ok === false ? I.createElement('div', {
             'data-testid': 'agy-usage-error-line',
             className: 'text-[11px] text-destructive'
