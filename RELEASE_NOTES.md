@@ -1,5 +1,16 @@
 # Release Notes
 
+## v2.43.10-fix11 (versionCode 92)
+
+Added a user-controlled image compression choice dialog at chat attachment selection time and fixed media/streaming first-token latency (TTFT) across official subscription, ChatGPT OAuth, and Custom API relay sessions for both standard and region-bypass editions.
+
+### What's Changed
+
+- **User-controlled image compression prompt on upload:** Added `web/src/core/image-compress-prompt.js` (bundled into `bridge.core.js` via `web/src.manifest`) and an idempotent `fSb` file-selection hook in `web/patch_main.py`. Selecting compressible raster images (PNG/JPEG/WebP/BMP/HEIC/HEIF/AVIF) opens a touch-friendly, theme- and locale-aware modal (zh-CN / zh-TW / en) showing thumbnails, original size, and asynchronously computed compressed size/savings (max 1280px longest edge, JPEG quality 0.82, white matte for transparent PNGs, keeping original when already optimal) with three actions: **Compress & Upload**, **Upload Original**, and **Cancel**. Non-image files and GIFs bypass the prompt immediately, and mixed batches compress only eligible images while preserving other files untouched.
+- **ChatGPT OAuth incremental SSE streaming TTFT fix:** Updated `CustomApiProxyServer.readChatGptStream` to process and flush Responses SSE events incrementally as each line arrives instead of buffering the entire stream until EOF, eliminating multi-minute first-token waits while preserving item/call deduplication and error handling.
+- **Zero-parse official media passthrough & lower memory pressure:** Added byte-level `containsAscii(bodyBytes, "agy-route:")` fast passthrough for official Google requests (avoiding multi-megabyte `String` and `JSONObject` allocations on large image/video payloads), enabled `setFixedLengthStreamingMode(bodyBytes.length)` on `forwardOfficial`, exact-size reads in `readRequestBody`, and zero-String raw byte scanning in `estimateTokensFromRequestBody`.
+- **Offline regression tests:** Added `tools/tests/image-compress-prompt-test.cjs` and extended `tools/tests/GptToolImageCompatTest.java` (including `PipedInputStream` incremental TTFT verification for `readChatGptStream` and `containsAscii`).
+
 ## v2.43.10-fix10 (versionCode 91)
 
 Fixed HTTP 409 routing errors when subagents or auxiliary worker requests run under mixed (`executorSource="native"`) or dual-model Custom API Orchestrator configurations across both standard and region-bypass editions.

@@ -1155,13 +1155,32 @@ def apply_ui_style_patch(content):
     return content
 
 
+def apply_image_compress_prompt_patch(content):
+    original = (
+        'if(typeof DataTransfer!=="undefined"&&typeof FileList!=="undefined"&&d.files instanceof FileList)'
+        '{f=new DataTransfer;for(let g of Array.from(d.files))f.items.add(g);f=f.files}a(f);d.value=""'
+    )
+    patched = (
+        'if(typeof DataTransfer!=="undefined"&&typeof FileList!=="undefined"&&d.files instanceof FileList)'
+        '{f=new DataTransfer;for(let g of Array.from(d.files))f.items.add(g);f=f.files}'
+        '(typeof window!=="undefined"&&typeof window.__agHandleImageFiles==="function"'
+        '?window.__agHandleImageFiles(f,a):a(f));d.value=""'
+    )
+    marker = 'window.__agHandleImageFiles'
+    if marker in content:
+        if content.count(marker) != 2 or content.count(patched) != 1 or original in content.replace(patched, '', 1):
+            raise RuntimeError(f"Unexpected or duplicate image compress prompt patch: {marker}")
+        return content
+    return must_replace(content, original, patched, 'fSb_image_compress_prompt')
+
+
 def patch_main(file_path):
     # Android releases may already carry every upstream patch. Run local steps even then.
     if not patch_upstream_main(file_path):
         return False
     with open(file_path, encoding='utf-8') as source:
         content = source.read()
-    updated = apply_ui_style_patch(apply_custom_picker(content))
+    updated = apply_image_compress_prompt_patch(apply_ui_style_patch(apply_custom_picker(content)))
     if updated != content:
         with open(file_path, 'w', encoding='utf-8', newline='\n') as target:
             target.write(updated)

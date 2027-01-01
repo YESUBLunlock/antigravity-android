@@ -237,6 +237,14 @@ public final class CustomApiProxyServer {
             return;
         }
 
+        // Fast zero-parse passthrough for official Google requests: avoids allocating
+        // multi-megabyte Strings and JSONObject DOMs for large image/video payloads
+        // when no local Custom API route handle is present.
+        if (!containsAscii(bodyBytes, "agy-route:")) {
+            forwardOfficial(method, path, query, headers, bodyBytes, false, out);
+            return;
+        }
+
         // Parse request JSON (unwrap Cloud Code {"model":..., "request":{...}} envelope if v1internal)
         JSONObject outerReq;
         try {
@@ -454,39 +462,60 @@ public final class CustomApiProxyServer {
         out.flush();
     }
 
+    static boolean containsAscii(byte[] haystack, String needle) {
+        if (haystack == null || needle == null) return false;
+        int m = needle.length();
+        if (m == 0) return true;
+        int n = haystack.length;
+        if (m > n) return false;
+        byte first = (byte) needle.charAt(0);
+        int limit = n - m;
+        for (int i = 0; i <= limit; i++) {
+            if (haystack[i] != first) continue;
+            int j = 1;
+            while (j < m && haystack[i + j] == (byte) needle.charAt(j)) {
+                j++;
+            }
+            if (j == m) return true;
+        }
+        return false;
+    }
+
     private static int estimateTokensFromRequestBody(byte[] bodyBytes) {
         if (bodyBytes == null || bodyBytes.length == 0) return 1;
-        String text = new String(bodyBytes, StandardCharsets.UTF_8);
+        int n = bodyBytes.length;
         int asciiChars = 0;
         int cjkChars = 0;
         int otherChars = 0;
         int mediaBlobTokens = 0;
-        int n = text.length();
-        boolean mayHaveInlineData = n > 1024 && text.contains("\"data\"");
+        boolean mayHaveInlineData = n > 1024 && containsAscii(bodyBytes, "\"data\"");
         for (int i = 0; i < n; i++) {
-            if (mayHaveInlineData && text.charAt(i) == '"' && text.startsWith("\"data\"", i)) {
+            if (mayHaveInlineData && bodyBytes[i] == '"' && i + 6 < n
+                    && bodyBytes[i + 1] == 'd' && bodyBytes[i + 2] == 'a'
+                    && bodyBytes[i + 3] == 't' && bodyBytes[i + 4] == 'a'
+                    && bodyBytes[i + 5] == '"') {
                 int j = i + 6;
-                while (j < n && (text.charAt(j) == ' ' || text.charAt(j) == '\t' || text.charAt(j) == '\n' || text.charAt(j) == '\r')) {
+                while (j < n && (bodyBytes[j] == ' ' || bodyBytes[j] == '\t' || bodyBytes[j] == '\n' || bodyBytes[j] == '\r')) {
                     j++;
                 }
-                if (j < n && text.charAt(j) == ':') {
+                if (j < n && bodyBytes[j] == ':') {
                     j++;
-                    while (j < n && (text.charAt(j) == ' ' || text.charAt(j) == '\t' || text.charAt(j) == '\n' || text.charAt(j) == '\r')) {
+                    while (j < n && (bodyBytes[j] == ' ' || bodyBytes[j] == '\t' || bodyBytes[j] == '\n' || bodyBytes[j] == '\r')) {
                         j++;
                     }
-                    if (j < n && text.charAt(j) == '"') {
+                    if (j < n && bodyBytes[j] == '"') {
                         int valStart = j + 1;
                         int valEnd = valStart;
                         boolean allBase64 = true;
-                        while (valEnd < n && text.charAt(valEnd) != '"') {
-                            char ch = text.charAt(valEnd);
-                            if (ch == '\\') {
+                        while (valEnd < n && bodyBytes[valEnd] != '"') {
+                            int b = bodyBytes[valEnd] & 0xFF;
+                            if (b == '\\') {
                                 allBase64 = false;
                                 break;
                             }
-                            if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')
-                                    || (ch >= '0' && ch <= '9') || ch == '+' || ch == '/'
-                                    || ch == '=' || ch == '-' || ch == '_' || ch == '\r' || ch == '\n')) {
+                            if (!((b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+                                    || (b >= '0' && b <= '9') || b == '+' || b == '/'
+                                    || b == '=' || b == '-' || b == '_' || b == '\r' || b == '\n')) {
                                 allBase64 = false;
                                 break;
                             }
@@ -500,14 +529,19 @@ public final class CustomApiProxyServer {
                     }
                 }
             }
-            char c = text.charAt(i);
-            if (c < 128) {
+            int b = bodyBytes[i] & 0xFF;
+            if (b < 0x80) {
                 asciiChars++;
-            } else if ((c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF)
-                    || (c >= 0x3000 && c <= 0x303F) || (c >= 0xFF00 && c <= 0xFFEF)) {
-                cjkChars++;
-            } else {
+            } else if ((b & 0xE0) == 0xC0) {
                 otherChars++;
+                i += 1;
+            } else if ((b & 0xF0) == 0xE0) {
+                if (b >= 0xE3 && b <= 0xEF) cjkChars++;
+                else otherChars++;
+                i += 2;
+            } else if ((b & 0xF8) == 0xF0) {
+                otherChars++;
+                i += 3;
             }
         }
         // JSON envelope punctuation/keys inflate raw ASCII by ~15%
@@ -535,6 +569,7 @@ public final class CustomApiProxyServer {
         }
         if (bodyBytes.length > 0 && ("POST".equals(method) || "PUT".equals(method) || "PATCH".equals(method))) {
             conn.setDoOutput(true);
+            conn.setFixedLengthStreamingMode(bodyBytes.length);
             try (OutputStream cos = conn.getOutputStream()) {
                 cos.write(bodyBytes);
             }
@@ -1588,80 +1623,129 @@ public final class CustomApiProxyServer {
         }
     }
 
-    // SIWC always streams upstream. Hold tool calls and final items until response.completed,
-    // even for SSE clients: a late quota error must not cause local execution of a failed turn.
+    // SIWC always streams upstream. Flush text/thinking deltas immediately as each SSE
+    // event arrives (low TTFT), while holding tool calls and final items until
+    // response.completed so a late quota error never triggers local execution of a failed turn.
     static void readChatGptStream(InputStream in, boolean stream, boolean wrap, OutputStream out) throws Exception {
         ResponsesStreamState state = new ResponsesStreamState();
-        List<JSONObject> events = readResponsesSseEvents(in);
-        for (JSONObject event : events) {
-            String type = event.optString("type", "");
-            int outputIndex = event.has("output_index") ? event.optInt("output_index", -1) : -1;
-            int textIndex = outputIndex >= 0 ? outputIndex : 0;
-            JSONObject response = event.optJSONObject("response");
-            if ("response.failed".equals(type) || "response.incomplete".equals(type) || "error".equals(type)) {
-                JSONObject error = response != null ? response.optJSONObject("error") : event.optJSONObject("error");
-                String code = (error != null ? error : event).optString("code");
-                int status = 502;
-                String message = "ChatGPT " + type;
-                if ("subscription_sharing_usage_limit_exceeded".equals(code)) {
-                    status = 429;
-                    message = code + ": https://chatgpt.com/settings/usage";
-                } else if ("subscription_sharing_usage_unavailable".equals(code)) {
-                    status = 503;
-                    message = code + ": try again later";
-                }
-                if (stream) tryWriteSseError(out, status, message);
-                else sendJsonError(out, status, message);
-                return;
-            }
-            if ("response.output_text.delta".equals(type) || "response.reasoning_summary_text.delta".equals(type)) {
-                boolean thought = type.startsWith("response.reasoning");
-                String delta = event.optString("delta", "");
-                if (!thought && !delta.isEmpty()) {
-                    state.recordTextDelta(textIndex, event.optString("item_id", ""), delta, !stream);
-                }
-                if (stream && !delta.isEmpty()) {
-                    JSONObject part = new JSONObject().put("text", delta);
-                    if (thought) part.put("thought", true);
-                    writeSseEvent(out, wrapResponseIfNeeded(buildGeminiChunk(new JSONArray().put(part), null, null), wrap));
-                }
-            } else if ("response.refusal.delta".equals(type)) {
-                String delta = event.optString("delta", "");
-                if (!delta.isEmpty()) {
-                    state.recordRefusalDelta(textIndex, event.optString("item_id", ""), delta, !stream);
-                    if (stream) {
-                        JSONObject part = new JSONObject().put("text", delta);
-                        writeSseEvent(out, wrapResponseIfNeeded(buildGeminiChunk(new JSONArray().put(part), null, null), wrap));
+        BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8), 1024);
+        StringBuilder data = new StringBuilder();
+        while (true) {
+            String line = reader.readLine();
+            boolean eof = (line == null);
+            JSONObject event = null;
+            if (!eof) {
+                if (line.startsWith("data:")) {
+                    String chunk = line.substring(5).trim();
+                    if (chunk.isEmpty()) continue;
+                    if ("[DONE]".equals(chunk)) {
+                        if (data.length() > 0) {
+                            event = parseJsonObjectOrNull(data.toString());
+                            data.setLength(0);
+                            if (event != null && handleChatGptStreamEvent(event, state, stream, wrap, out)) {
+                                return;
+                            }
+                        }
+                        break;
                     }
+                    if (data.length() > 0 && looksCompleteJsonObject(data) && chunk.startsWith("{")) {
+                        event = parseJsonObjectOrNull(data.toString());
+                        data.setLength(0);
+                        data.append(chunk);
+                    } else {
+                        if (data.length() > 0) data.append('\n');
+                        data.append(chunk);
+                        continue;
+                    }
+                } else if (line.isEmpty()) {
+                    if (data.length() == 0) continue;
+                    event = parseJsonObjectOrNull(data.toString());
+                    data.setLength(0);
+                } else {
+                    continue;
                 }
-            } else if ("response.image_generation_call.partial_image".equals(type)
-                    || "response.image_generation_call.in_progress".equals(type)
-                    || "response.image_generation_call.generating".equals(type)) {
-                // Ignore non-final image generation progress/partial frames.
-            } else if ("response.output_item.added".equals(type)) {
-                state.recordItemAdded(outputIndex, event.optJSONObject("item"));
-            } else if ("response.function_call_arguments.delta".equals(type)) {
-                state.recordFunctionArgDelta(outputIndex, event.optString("item_id", ""), event.optString("delta", ""));
-            } else if ("response.function_call_arguments.done".equals(type)) {
-                state.recordFunctionArgDone(outputIndex, event.optString("item_id", ""), event.optString("arguments", ""));
-            } else if ("response.output_item.done".equals(type)) {
-                JSONObject item = state.hydrateItem(outputIndex, event.optJSONObject("item"));
-                if (item != null) {
-                    state.recordDoneItem(outputIndex, item);
-                }
-            } else if ("response.completed".equals(type)) {
-                if (response == null) response = new JSONObject();
-                JSONArray finalParts = state.collectFinalParts(response, stream);
-                JSONObject result = wrapResponseIfNeeded(
-                        buildGeminiChunk(finalParts, mapResponsesFinishReason(response),
-                                mapOpenAiUsage(response.optJSONObject("usage"))),
-                        wrap);
-                if (stream) writeSseEvent(out, result);
-                else sendJson(out, 200, result.toString());
+            } else {
+                if (data.length() == 0) break;
+                event = parseJsonObjectOrNull(data.toString());
+                data.setLength(0);
+            }
+            if (event != null && handleChatGptStreamEvent(event, state, stream, wrap, out)) {
                 return;
             }
+            if (eof) break;
         }
         throw new IOException("Missing response.completed");
+    }
+
+    private static boolean handleChatGptStreamEvent(JSONObject event, ResponsesStreamState state,
+                                                    boolean stream, boolean wrap, OutputStream out) throws Exception {
+        String type = event.optString("type", "");
+        int outputIndex = event.has("output_index") ? event.optInt("output_index", -1) : -1;
+        int textIndex = outputIndex >= 0 ? outputIndex : 0;
+        JSONObject response = event.optJSONObject("response");
+        if ("response.failed".equals(type) || "response.incomplete".equals(type) || "error".equals(type)) {
+            JSONObject error = response != null ? response.optJSONObject("error") : event.optJSONObject("error");
+            String code = (error != null ? error : event).optString("code");
+            int status = 502;
+            String message = "ChatGPT " + type;
+            if ("subscription_sharing_usage_limit_exceeded".equals(code)) {
+                status = 429;
+                message = code + ": https://chatgpt.com/settings/usage";
+            } else if ("subscription_sharing_usage_unavailable".equals(code)) {
+                status = 503;
+                message = code + ": try again later";
+            }
+            if (stream) tryWriteSseError(out, status, message);
+            else sendJsonError(out, status, message);
+            return true;
+        }
+        if ("response.output_text.delta".equals(type) || "response.reasoning_summary_text.delta".equals(type)) {
+            boolean thought = type.startsWith("response.reasoning");
+            String delta = event.optString("delta", "");
+            if (!thought && !delta.isEmpty()) {
+                state.recordTextDelta(textIndex, event.optString("item_id", ""), delta, !stream);
+            }
+            if (stream && !delta.isEmpty()) {
+                JSONObject part = new JSONObject().put("text", delta);
+                if (thought) part.put("thought", true);
+                writeSseEvent(out, wrapResponseIfNeeded(buildGeminiChunk(new JSONArray().put(part), null, null), wrap));
+            }
+        } else if ("response.refusal.delta".equals(type)) {
+            String delta = event.optString("delta", "");
+            if (!delta.isEmpty()) {
+                state.recordRefusalDelta(textIndex, event.optString("item_id", ""), delta, !stream);
+                if (stream) {
+                    JSONObject part = new JSONObject().put("text", delta);
+                    writeSseEvent(out, wrapResponseIfNeeded(buildGeminiChunk(new JSONArray().put(part), null, null), wrap));
+                }
+            }
+        } else if ("response.image_generation_call.partial_image".equals(type)
+                || "response.image_generation_call.in_progress".equals(type)
+                || "response.image_generation_call.generating".equals(type)) {
+            // Ignore non-final image generation progress/partial frames.
+        } else if ("response.output_item.added".equals(type)) {
+            state.recordItemAdded(outputIndex, event.optJSONObject("item"));
+        } else if ("response.function_call_arguments.delta".equals(type)) {
+            state.recordFunctionArgDelta(outputIndex, event.optString("item_id", ""), event.optString("delta", ""));
+        } else if ("response.function_call_arguments.done".equals(type)) {
+            state.recordFunctionArgDone(outputIndex, event.optString("item_id", ""), event.optString("arguments", ""));
+        } else if ("response.output_item.done".equals(type)) {
+            JSONObject item = state.hydrateItem(outputIndex, event.optJSONObject("item"));
+            if (item != null) {
+                state.recordDoneItem(outputIndex, item);
+            }
+        } else if ("response.completed".equals(type)) {
+            if (response == null) response = new JSONObject();
+            JSONArray finalParts = state.collectFinalParts(response, stream);
+            JSONObject result = wrapResponseIfNeeded(
+                    buildGeminiChunk(finalParts, mapResponsesFinishReason(response),
+                            mapOpenAiUsage(response.optJSONObject("usage"))),
+                    wrap);
+            if (stream) writeSseEvent(out, result);
+            else sendJson(out, 200, result.toString());
+            return true;
+        }
+        return false;
     }
 
     private void handleOpenAiResponses(JSONObject geminiReq, String baseUrl, String apiKey,
@@ -2225,44 +2309,6 @@ public final class CustomApiProxyServer {
         JSONObject part = new JSONObject();
         part.put("inlineData", inline);
         return part;
-    }
-
-    private static List<JSONObject> readResponsesSseEvents(InputStream in) throws IOException {
-        BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8), 1024);
-        List<JSONObject> events = new ArrayList<>();
-        StringBuilder data = new StringBuilder();
-        String line;
-        while ((line = reader.readLine()) != null) {
-            if (line.startsWith("data:")) {
-                String chunk = line.substring(5).trim();
-                if (chunk.isEmpty()) continue;
-                if ("[DONE]".equals(chunk)) {
-                    if (data.length() > 0) {
-                        JSONObject ev = parseJsonObjectOrNull(data.toString());
-                        if (ev != null) events.add(ev);
-                        data.setLength(0);
-                    }
-                    break;
-                }
-                if (data.length() > 0 && looksCompleteJsonObject(data) && chunk.startsWith("{")) {
-                    JSONObject ev = parseJsonObjectOrNull(data.toString());
-                    if (ev != null) events.add(ev);
-                    data.setLength(0);
-                } else if (data.length() > 0) {
-                    data.append('\n');
-                }
-                data.append(chunk);
-            } else if (line.isEmpty() && data.length() > 0) {
-                JSONObject ev = parseJsonObjectOrNull(data.toString());
-                if (ev != null) events.add(ev);
-                data.setLength(0);
-            }
-        }
-        if (data.length() > 0) {
-            JSONObject ev = parseJsonObjectOrNull(data.toString());
-            if (ev != null) events.add(ev);
-        }
-        return events;
     }
 
     private static boolean looksCompleteJsonObject(CharSequence buf) {
@@ -4741,18 +4787,16 @@ public final class CustomApiProxyServer {
         if (len > MAX_REQUEST_BODY_BYTES) {
             throw new IOException("Content-Length exceeds limit: " + len);
         }
-        ByteArrayOutputStream out = new ByteArrayOutputStream(Math.min(len, 65536));
-        byte[] copyBuf = new byte[8192];
-        int remaining = len;
-        while (remaining > 0) {
-            int n = in.read(copyBuf, 0, Math.min(copyBuf.length, remaining));
+        byte[] exact = new byte[len];
+        int offset = 0;
+        while (offset < len) {
+            int n = in.read(exact, offset, Math.min(65536, len - offset));
             if (n == -1) {
-                throw new IOException("Unexpected EOF in request body (read " + (len - remaining) + "/" + len + ")");
+                throw new IOException("Unexpected EOF in request body (read " + offset + "/" + len + ")");
             }
-            out.write(copyBuf, 0, n);
-            remaining -= n;
+            offset += n;
         }
-        return out.toByteArray();
+        return exact;
     }
 
     private static String readStreamPreview(InputStream in, int maxBytes) throws IOException {

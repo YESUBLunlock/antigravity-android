@@ -33,6 +33,7 @@ src/core/permissions-bridge.js
 src/core/host-mode-bridge.js
 src/core/notification-bridge.js
 src/core/ui-style-bridge.js
+src/core/image-compress-prompt.js
 src/core/public-api.js
 
 bundle iife patches/web_optimizations.js

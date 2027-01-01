@@ -6,10 +6,16 @@ import org.json.JSONObject;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.OutputStream;
+import java.io.PipedInputStream;
+import java.io.PipedOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Offline regression tests for GPT / ChatGPT OAuth / OpenAI Responses / OpenAI Chat
@@ -31,7 +37,8 @@ public final class GptToolImageCompatTest {
         testBuiltInImageGenerationToolAndChatGptAdditionalTools();
         testDedicatedOpenAiImagesApiAndFallback();
         testOpenAiPromptCacheKeyStability();
-        System.out.println("PASS GptToolImageCompatTest: schemas, multimodal functionResponse, image_generation_call, SSE dedup/EOF, additional_tools, images API, prompt_cache_key");
+        testChatGptIncrementalStreamingAndFastPassthroughHelpers();
+        System.out.println("PASS GptToolImageCompatTest: schemas, multimodal functionResponse, image_generation_call, SSE dedup/EOF, additional_tools, images API, prompt_cache_key, incremental TTFT");
     }
 
     private static void testFunctionDeclarationAndParallelCallIdMatching() throws Exception {
@@ -470,6 +477,58 @@ public final class GptToolImageCompatTest {
         assert k1.startsWith("agy-") && k1.length() == 36 : k1;
         assert k1.equals(k2) : "Cache key changed between turns: " + k1 + " vs " + k2;
         assert !k1.equals(k3) : "Different conversations collided: " + k1;
+    }
+
+    private static void testChatGptIncrementalStreamingAndFastPassthroughHelpers() throws Exception {
+        // 1. Prove readChatGptStream flushes the first delta BEFORE response.completed or EOF!
+        PipedOutputStream upstream = new PipedOutputStream();
+        PipedInputStream upstreamIn = new PipedInputStream(upstream, 8192);
+        CountDownLatch firstChunkFlushed = new CountDownLatch(1);
+        ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        OutputStream spyOut = new OutputStream() {
+            @Override
+            public void write(int b) {
+                captured.write(b);
+            }
+            @Override
+            public void write(byte[] b, int off, int len) {
+                captured.write(b, off, len);
+                if (captured.toString(StandardCharsets.UTF_8).contains("FIRST_TOKEN")) {
+                    firstChunkFlushed.countDown();
+                }
+            }
+        };
+        AtomicReference<Throwable> err = new AtomicReference<>();
+        Thread readerThread = new Thread(() -> {
+            try {
+                CustomApiProxyServer.readChatGptStream(upstreamIn, true, false, spyOut);
+            } catch (Throwable t) {
+                err.set(t);
+            }
+        });
+        readerThread.start();
+
+        // Send only the first delta and keep the pipe OPEN (no response.completed, no EOF!)
+        upstream.write("data: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"FIRST_TOKEN\"}\n\n"
+                .getBytes(StandardCharsets.UTF_8));
+        upstream.flush();
+        assert firstChunkFlushed.await(3, TimeUnit.SECONDS)
+                : "readChatGptStream buffered until EOF instead of streaming first token immediately!";
+
+        // Now complete the turn cleanly
+        upstream.write("data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}\n\n"
+                .getBytes(StandardCharsets.UTF_8));
+        upstream.flush();
+        upstream.close();
+        readerThread.join(3000);
+        assert !readerThread.isAlive() : "reader thread hung";
+        assert err.get() == null : "unexpected stream error: " + err.get();
+        String all = captured.toString(StandardCharsets.UTF_8);
+        assert countOccurrences(all, "FIRST_TOKEN") == 1 : all;
+
+        // 2. Verify zero-parse ASCII marker detection helper
+        assert CustomApiProxyServer.containsAscii("{\"text\":\"[[agy-route:123]]\"}".getBytes(StandardCharsets.UTF_8), "agy-route:");
+        assert !CustomApiProxyServer.containsAscii("{\"inlineData\":{\"mimeType\":\"video/mp4\",\"data\":\"AAAA\"}}".getBytes(StandardCharsets.UTF_8), "agy-route:");
     }
 
     private static String runResponsesStream(String sse) throws Exception {
