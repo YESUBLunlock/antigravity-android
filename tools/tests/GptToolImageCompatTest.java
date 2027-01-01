@@ -5,7 +5,9 @@ import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -27,7 +29,9 @@ public final class GptToolImageCompatTest {
         testResponsesImageAndToolOutputConversion();
         testResponsesAndChatGptSseStreaming();
         testBuiltInImageGenerationToolAndChatGptAdditionalTools();
-        System.out.println("PASS GptToolImageCompatTest: schemas, multimodal functionResponse, image_generation_call, SSE dedup/EOF, additional_tools");
+        testDedicatedOpenAiImagesApiAndFallback();
+        testOpenAiPromptCacheKeyStability();
+        System.out.println("PASS GptToolImageCompatTest: schemas, multimodal functionResponse, image_generation_call, SSE dedup/EOF, additional_tools, images API, prompt_cache_key");
     }
 
     private static void testFunctionDeclarationAndParallelCallIdMatching() throws Exception {
@@ -376,6 +380,96 @@ public final class GptToolImageCompatTest {
         JSONObject cgImgOnly = CustomApiProxyServer.buildChatGptRequest(imgOnlyReq, "gpt-test", "auto");
         assert !cgImgOnly.has("tools") && !cgImgOnly.has("tool_choice") : cgImgOnly;
         assert !"additional_tools".equals(cgImgOnly.getJSONArray("input").getJSONObject(0).optString("type")) : cgImgOnly;
+    }
+
+    private static void testDedicatedOpenAiImagesApiAndFallback() throws Exception {
+        // 1. Model detection (positive and negative)
+        for (String m : new String[]{"gpt-image-1", "openai/gpt-image-1.5", "dall-e-3", "flux-pro", "seedream-3.0", "qwen-image", "imagen-3.0"}) {
+            assert CustomApiProxyServer.isDedicatedOpenAiImageModel(m) : "Expected image model: " + m;
+        }
+        for (String m : new String[]{"gpt-6.3-astra", "gpt-4o", "o3-mini", "claude-sonnet-4-5", "gemini-2.5-pro", "qwen-vl-max"}) {
+            assert !CustomApiProxyServer.isDedicatedOpenAiImageModel(m) : "Misclassified chat model: " + m;
+        }
+
+        // 2. Fallback error detection (exact relay marketplace error + generic variants)
+        String relayErr = "{\"error\":{\"message\":\"该模型不支持当前接口。解决方案：生图模型请改用 /v1/images/generations（生成图片）或 /v1/images/edits（编辑图片）调用\",\"code\":\"marketplace_per_request_unsupported_endpoint\"}}";
+        assert CustomApiProxyServer.isImageEndpointRequiredError(400, relayErr);
+        assert CustomApiProxyServer.isImageEndpointRequiredError(404, "This model is only supported in v1/images/generations");
+        assert !CustomApiProxyServer.isImageEndpointRequiredError(429, relayErr);
+        assert !CustomApiProxyServer.isImageEndpointRequiredError(400, "{\"error\":{\"message\":\"Invalid schema for function\"}}");
+
+        // 3. Endpoint resolution
+        assert "https://relay.example.com/v1/images/generations".equals(
+                CustomApiProxyServer.resolveOpenAiEndpoint("https://relay.example.com/v1/chat/completions", "/images/generations"));
+        assert "https://relay.example.com/v1/images/edits".equals(
+                CustomApiProxyServer.resolveOpenAiEndpoint("https://relay.example.com/v1/images/generations", "/images/edits"));
+
+        // 4. Clean prompt extraction (unwraps <USER_REQUEST> and strips <ADDITIONAL_METADATA>)
+        JSONObject genReq = new JSONObject("{"
+                + "\"contents\":[{"
+                + "  \"role\":\"user\","
+                + "  \"parts\":[{\"text\":\"<USER_REQUEST>\\nDraw a snowy mountain cabin\\n</USER_REQUEST>\\n<ADDITIONAL_METADATA>\\nThe current local time is: 2027-01-01\\n</ADDITIONAL_METADATA>\"}]"
+                + "}]}");
+        JSONObject imgPayload = CustomApiProxyServer.buildOpenAiImageGenerationRequest(genReq, "gpt-image-1");
+        assert "gpt-image-1".equals(imgPayload.getString("model")) : imgPayload;
+        assert "Draw a snowy mountain cabin".equals(imgPayload.getString("prompt")) : imgPayload;
+        assert imgPayload.getInt("n") == 1 : imgPayload;
+        assert !imgPayload.has("response_format") : imgPayload;
+
+        // 5. Response conversion: b64_json saves file + emits inlineData & Markdown path
+        File tmpDir = Files.createTempDirectory("agy-img-test-").toFile();
+        try {
+            JSONObject b64Resp = new JSONObject("{"
+                    + "\"output_format\":\"png\","
+                    + "\"data\":[{\"b64_json\":\"" + PNG_B64 + "\",\"revised_prompt\":\"A crisp snowy cabin\"}],"
+                    + "\"usage\":{\"input_tokens\":12,\"output_tokens\":100,\"total_tokens\":112}"
+                    + "}");
+            JSONObject gemB64 = CustomApiProxyServer.openAiImagesResponseToGemini(b64Resp, tmpDir);
+            JSONArray parts = gemB64.getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts");
+            assert parts.length() == 2 : parts;
+            assert "image/png".equals(parts.getJSONObject(0).getJSONObject("inlineData").getString("mimeType")) : parts;
+            assert PNG_B64.equals(parts.getJSONObject(0).getJSONObject("inlineData").getString("data")) : parts;
+            String md = parts.getJSONObject(1).getString("text");
+            assert md.contains("![Generated Image](" + tmpDir.getAbsolutePath()) : md;
+            assert md.contains("Revised prompt: A crisp snowy cabin") : md;
+            File[] savedFiles = tmpDir.listFiles();
+            assert savedFiles != null && savedFiles.length == 1 && savedFiles[0].length() > 0;
+            assert gemB64.getJSONObject("usageMetadata").getInt("totalTokenCount") == 112 : gemB64;
+
+            // 6. Response conversion: url emits Markdown image link
+            JSONObject urlResp = new JSONObject("{\"data\":[{\"url\":\"https://cdn.example.com/out.png\",\"revised_prompt\":\"Mountain view\"}]}");
+            JSONObject gemUrl = CustomApiProxyServer.openAiImagesResponseToGemini(urlResp, tmpDir);
+            JSONArray urlParts = gemUrl.getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts");
+            assert urlParts.length() == 1 : urlParts;
+            String urlMd = urlParts.getJSONObject(0).getString("text");
+            assert urlMd.contains("![Generated Image](https://cdn.example.com/out.png)") : urlMd;
+            assert urlMd.contains("Mountain view") : urlMd;
+        } finally {
+            File[] files = tmpDir.listFiles();
+            if (files != null) for (File f : files) f.delete();
+            tmpDir.delete();
+        }
+    }
+
+    private static void testOpenAiPromptCacheKeyStability() throws Exception {
+        assert CustomApiProxyServer.isOfficialOpenAiBaseUrl("https://api.openai.com/v1");
+        assert CustomApiProxyServer.isOfficialOpenAiBaseUrl("https://api.openai.com/v1/responses");
+        assert !CustomApiProxyServer.isOfficialOpenAiBaseUrl("https://relay.example.com/v1");
+
+        JSONObject turn1 = new JSONObject("{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"<USER_REQUEST>Build an app</USER_REQUEST><ADDITIONAL_METADATA>t=1</ADDITIONAL_METADATA>\"}]}]}");
+        JSONObject turn2 = new JSONObject("{\"contents\":["
+                + "{\"role\":\"user\",\"parts\":[{\"text\":\"<USER_REQUEST>Build an app</USER_REQUEST><ADDITIONAL_METADATA>t=1</ADDITIONAL_METADATA>\"}]},"
+                + "{\"role\":\"model\",\"parts\":[{\"text\":\"Sure!\"}]},"
+                + "{\"role\":\"user\",\"parts\":[{\"text\":\"<USER_REQUEST>Add tests</USER_REQUEST><ADDITIONAL_METADATA>t=2</ADDITIONAL_METADATA>\"}]}"
+                + "]}");
+        JSONObject otherConv = new JSONObject("{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"<USER_REQUEST>Different chat</USER_REQUEST>\"}]}]}");
+
+        String k1 = CustomApiProxyServer.computeOpenAiPromptCacheKey("gpt-5", "sys prompt", turn1);
+        String k2 = CustomApiProxyServer.computeOpenAiPromptCacheKey("gpt-5", "sys prompt", turn2);
+        String k3 = CustomApiProxyServer.computeOpenAiPromptCacheKey("gpt-5", "sys prompt", otherConv);
+        assert k1.startsWith("agy-") && k1.length() == 36 : k1;
+        assert k1.equals(k2) : "Cache key changed between turns: " + k1 + " vs " + k2;
+        assert !k1.equals(k3) : "Different conversations collided: " + k1;
     }
 
     private static String runResponsesStream(String sse) throws Exception {

@@ -1,5 +1,16 @@
 # Release Notes
 
+## v2.43.10-fix7 (versionCode 88)
+
+Added OpenAI Images API (`/v1/images/generations` and `/v1/images/edits`) routing and automatic HTTP 4xx endpoint fallback for dedicated image-generation models, plus `prompt_cache_key` routing for official OpenAI endpoints across both standard and region-bypass editions.
+
+### What's Changed
+
+- **Dedicated image model routing & automatic fallback:** Routed known dedicated OpenAI-compatible image-generation models (`gpt-image-*`, `dall-e-*`, `flux*`, `seedream*`, `qwen-image*`, `imagen-*`, `ideogram*`, `recraft*`, `sdxl*`, etc.) directly to `/v1/images/generations` (JSON) or `/v1/images/edits` (`multipart/form-data` when the latest user turn attaches images). Added automatic fallback from `/v1/chat/completions` and `/v1/responses` whenever an upstream returns HTTP 400/404/405 indicating a dedicated image endpoint (such as `marketplace_per_request_unsupported_endpoint`), covering custom relay model slugs.
+- **Clean image prompt extraction & inline chat rendering:** Unwrapped Antigravity's `<USER_REQUEST>` wrapper and stripped `<ADDITIONAL_METADATA>` timestamps before calling image endpoints, preserved `revised_prompt` and `usage` metadata, rendered returned `url` links directly as Markdown images, and persisted `b64_json` outputs into app-private `.gemini/antigravity-app/generated-images/` (bounded to the latest 100 images) alongside both Gemini `inlineData` and Markdown image links so generated images display directly in chat.
+- **Official OpenAI `prompt_cache_key`:** Attached a deterministic opaque `prompt_cache_key` (`agy-<32-hex>`) derived from the conversation prefix on official `api.openai.com` Chat Completions and Responses requests to improve multi-turn Prompt Cache hit rates while omitting it on third-party relays and ChatGPT OAuth to avoid unknown-parameter errors.
+- **Expanded offline regression tests:** Extended `tools/tests/GptToolImageCompatTest.java` to verify image model detection, `marketplace_per_request_unsupported_endpoint` fallback matching, `/images/generations` & `/images/edits` endpoint resolution, prompt cleanup, `b64_json`/`url` conversion, and `prompt_cache_key` stability across turns.
+
 ## v2.43.10-fix6 (versionCode 87)
 
 Added GPT image generation and multimodal tool-calling compatibility across OpenAI Responses, ChatGPT OAuth, and OpenAI Chat Completions proxies for both standard and region-bypass editions.

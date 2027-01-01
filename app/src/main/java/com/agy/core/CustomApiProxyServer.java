@@ -10,6 +10,8 @@ import org.json.JSONObject;
 import java.io.BufferedInputStream;
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -24,6 +26,8 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -329,6 +333,8 @@ public final class CustomApiProxyServer {
             handleGeminiFromV1Internal(geminiReq, baseUrl, apiKey, effectiveModel, thinkingLevel, isStream, isV1InternalGen, out);
         } else if (CustomApiPrefs.PROTOCOL_ANTHROPIC.equals(protocol)) {
             handleAnthropic(geminiReq, baseUrl, apiKey, effectiveModel, thinkingLevel, isStream, isV1InternalGen, out);
+        } else if (isDedicatedOpenAiImageModel(effectiveModel)) {
+            handleOpenAiImages(geminiReq, baseUrl, apiKey, effectiveModel, isStream, isV1InternalGen, out);
         } else if (CustomApiPrefs.PROTOCOL_OPENAI_RESPONSES.equals(protocol)) {
             handleOpenAiResponses(geminiReq, baseUrl, apiKey, effectiveModel, thinkingLevel, isStream, isV1InternalGen, out);
         } else {
@@ -911,6 +917,9 @@ public final class CustomApiProxyServer {
         boolean headersWritten = false;
         try {
             JSONObject payload = buildOpenAiChatRequest(geminiReq, model, thinkingLevel, isStream);
+            if (isOfficialOpenAiBaseUrl(baseUrl)) {
+                payload.put("prompt_cache_key", computeOpenAiPromptCacheKey(model, extractSystemInstruction(geminiReq), geminiReq));
+            }
             String endpoint = resolveOpenAiEndpoint(baseUrl, "/chat/completions");
             Map<String, String> reqHeaders = new LinkedHashMap<>();
             reqHeaders.put("Content-Type", "application/json; charset=utf-8");
@@ -924,6 +933,12 @@ public final class CustomApiProxyServer {
             if (code >= 400) {
                 String err = readStreamAsString(conn.getErrorStream());
                 conn.disconnect();
+                if (isImageEndpointRequiredError(code, err)) {
+                    Log.i(TAG, "OpenAI Chat HTTP " + code + " indicated dedicated image endpoint for model="
+                            + model + "; falling back to OpenAI Images API");
+                    handleOpenAiImages(geminiReq, baseUrl, apiKey, model, isStream, wrapV1Internal, out);
+                    return;
+                }
                 JSONArray msgsArr = payload.optJSONArray("messages");
                 JSONArray toolsArr = payload.optJSONArray("tools");
                 Log.w(TAG, "OpenAI Chat HTTP " + code + " model=" + model
@@ -1618,6 +1633,9 @@ public final class CustomApiProxyServer {
         boolean headersWritten = false;
         try {
             JSONObject payload = buildOpenAiResponsesRequest(geminiReq, model, thinkingLevel, isStream);
+            if (isOfficialOpenAiBaseUrl(baseUrl)) {
+                payload.put("prompt_cache_key", computeOpenAiPromptCacheKey(model, extractSystemInstruction(geminiReq), geminiReq));
+            }
             String endpoint = resolveOpenAiEndpoint(baseUrl, "/responses");
             Map<String, String> reqHeaders = new LinkedHashMap<>();
             reqHeaders.put("Content-Type", "application/json; charset=utf-8");
@@ -1631,6 +1649,12 @@ public final class CustomApiProxyServer {
             if (code >= 400) {
                 String err = readStreamAsString(conn.getErrorStream());
                 conn.disconnect();
+                if (isImageEndpointRequiredError(code, err)) {
+                    Log.i(TAG, "OpenAI Responses HTTP " + code + " indicated dedicated image endpoint for model="
+                            + model + "; falling back to OpenAI Images API");
+                    handleOpenAiImages(geminiReq, baseUrl, apiKey, model, isStream, wrapV1Internal, out);
+                    return;
+                }
                 sendJsonError(out, code, "Upstream Responses API error (" + code + "): " + err);
                 return;
             }
@@ -2458,6 +2482,371 @@ public final class CustomApiProxyServer {
                 }
             }
             return parts;
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 3b. OpenAI Images API (/v1/images/generations & /v1/images/edits)
+    // -------------------------------------------------------------------------
+
+    static boolean isDedicatedOpenAiImageModel(String model) {
+        if (model == null) return false;
+        String m = model.trim().toLowerCase(Locale.US);
+        if (m.isEmpty()) return false;
+        int slash = m.lastIndexOf('/');
+        if (slash >= 0 && slash + 1 < m.length()) {
+            m = m.substring(slash + 1);
+        }
+        if (m.startsWith("gpt-image") || m.startsWith("chatgpt-image")
+                || m.startsWith("dall-e") || m.startsWith("dalle")
+                || m.equals("flux") || m.startsWith("flux-") || m.startsWith("flux.") || m.startsWith("flux_")
+                || m.startsWith("imagen-") || m.startsWith("imagen_")
+                || m.startsWith("seedream") || m.startsWith("cogview") || m.startsWith("kolors")
+                || m.startsWith("recraft") || m.startsWith("ideogram") || m.startsWith("qwen-image")
+                || m.startsWith("wanx") || m.startsWith("sdxl") || m.startsWith("stable-diffusion")
+                || m.startsWith("midjourney") || m.startsWith("mj-") || m.startsWith("mj_")
+                || m.startsWith("grok-2-image") || m.startsWith("grok-imagine")) {
+            return true;
+        }
+        return false;
+    }
+
+    static boolean isImageEndpointRequiredError(int httpCode, String errBody) {
+        if (httpCode != 400 && httpCode != 404 && httpCode != 405) return false;
+        if (errBody == null || errBody.isEmpty()) return false;
+        String lower = errBody.toLowerCase(Locale.US);
+        return lower.contains("marketplace_per_request_unsupported_endpoint")
+                || lower.contains("/images/generations")
+                || lower.contains("/images/edits")
+                || lower.contains("only supported in v1/images")
+                || lower.contains("use the images api")
+                || errBody.contains("生图模型只能通过图片接口");
+    }
+
+    static boolean isOfficialOpenAiBaseUrl(String baseUrl) {
+        if (baseUrl == null || baseUrl.trim().isEmpty()) return false;
+        try {
+            URL url = new URL(CustomApiPrefs.normalizeBaseUrl(baseUrl));
+            return "api.openai.com".equalsIgnoreCase(url.getHost());
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    static String computeOpenAiPromptCacheKey(String model, String systemText, JSONObject geminiReq) {
+        StringBuilder seed = new StringBuilder();
+        seed.append(model != null ? model : "").append('\0');
+        seed.append(systemText != null ? systemText : "").append('\0');
+        JSONArray contents = geminiReq != null ? geminiReq.optJSONArray("contents") : null;
+        if (contents != null) {
+            for (int i = 0; i < contents.length(); i++) {
+                JSONObject item = contents.optJSONObject(i);
+                if (item == null) continue;
+                String role = item.optString("role", "user");
+                if ("model".equals(role) || "assistant".equals(role)) continue;
+                JSONArray parts = item.optJSONArray("parts");
+                if (parts == null) continue;
+                StringBuilder firstUser = new StringBuilder();
+                for (int p = 0; p < parts.length(); p++) {
+                    JSONObject part = parts.optJSONObject(p);
+                    if (part == null || part.optBoolean("thought", false)) continue;
+                    String t = part.optString("text", "");
+                    if (!t.isEmpty()) firstUser.append(t);
+                }
+                if (firstUser.length() > 0) {
+                    String clean = extractCleanImagePrompt(firstUser.toString());
+                    seed.append(clean.length() > 512 ? clean.substring(0, 512) : clean);
+                    break;
+                }
+            }
+        }
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest(seed.toString().getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder("agy-");
+            for (int i = 0; i < 16 && i < digest.length; i++) {
+                hex.append(String.format(Locale.US, "%02x", digest[i] & 0xff));
+            }
+            return hex.toString();
+        } catch (Exception e) {
+            return "agy-" + Integer.toHexString(seed.toString().hashCode());
+        }
+    }
+
+    private static final class OpenAiImageRequestInput {
+        final String prompt;
+        final List<InlineImage> images;
+        OpenAiImageRequestInput(String prompt, List<InlineImage> images) {
+            this.prompt = prompt;
+            this.images = images;
+        }
+    }
+
+    static String extractCleanImagePrompt(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        int reqStart = s.lastIndexOf("<USER_REQUEST>");
+        int reqEnd = reqStart >= 0 ? s.indexOf("</USER_REQUEST>", reqStart + "<USER_REQUEST>".length()) : -1;
+        if (reqStart >= 0 && reqEnd > reqStart) {
+            s = s.substring(reqStart + "<USER_REQUEST>".length(), reqEnd).trim();
+        }
+        int metaStart = s.indexOf("<ADDITIONAL_METADATA>");
+        if (metaStart >= 0) {
+            int metaEnd = s.indexOf("</ADDITIONAL_METADATA>", metaStart);
+            if (metaEnd >= 0) {
+                s = (s.substring(0, metaStart) + s.substring(metaEnd + "</ADDITIONAL_METADATA>".length())).trim();
+            } else {
+                s = s.substring(0, metaStart).trim();
+            }
+        }
+        return s.trim();
+    }
+
+    private static OpenAiImageRequestInput extractOpenAiImageRequestInput(JSONObject geminiReq) {
+        String prompt = "";
+        List<InlineImage> images = new ArrayList<>();
+        JSONArray contents = geminiReq != null ? geminiReq.optJSONArray("contents") : null;
+        if (contents != null) {
+            for (int i = contents.length() - 1; i >= 0; i--) {
+                JSONObject item = contents.optJSONObject(i);
+                if (item == null) continue;
+                String role = item.optString("role", "user");
+                if ("model".equals(role) || "assistant".equals(role)) continue;
+                JSONArray parts = item.optJSONArray("parts");
+                if (parts == null) continue;
+                StringBuilder turnText = new StringBuilder();
+                List<InlineImage> turnImages = new ArrayList<>();
+                for (int p = 0; p < parts.length(); p++) {
+                    JSONObject part = parts.optJSONObject(p);
+                    if (part == null || part.optBoolean("thought", false)) continue;
+                    if (part.has("functionResponse") || part.has("function_response")) continue;
+                    String t = part.optString("text", "");
+                    if (!t.isEmpty()) {
+                        appendTextLine(turnText, t);
+                    }
+                    JSONObject inline = part.optJSONObject("inlineData");
+                    if (inline == null) inline = part.optJSONObject("inline_data");
+                    if (inline != null) {
+                        StringBuilder unused = new StringBuilder();
+                        collectInlineMediaPart(inline, unused, turnImages);
+                    }
+                    JSONObject fileData = part.optJSONObject("fileData");
+                    if (fileData == null) fileData = part.optJSONObject("file_data");
+                    if (fileData != null) {
+                        StringBuilder unused = new StringBuilder();
+                        collectFileDataMediaPart(fileData, unused, turnImages);
+                    }
+                }
+                String clean = extractCleanImagePrompt(turnText.toString());
+                if (!clean.isEmpty() || !turnImages.isEmpty()) {
+                    prompt = clean;
+                    images = turnImages;
+                    break;
+                }
+            }
+        }
+        if (prompt.isEmpty() && !images.isEmpty()) {
+            prompt = "Edit this image";
+        }
+        return new OpenAiImageRequestInput(prompt, images);
+    }
+
+    static JSONObject buildOpenAiImageGenerationRequest(JSONObject geminiReq, String model) throws Exception {
+        OpenAiImageRequestInput input = extractOpenAiImageRequestInput(geminiReq);
+        JSONObject req = new JSONObject();
+        req.put("model", model);
+        req.put("prompt", input.prompt);
+        req.put("n", 1);
+        return req;
+    }
+
+    private static String imageExtensionForMime(String mime) {
+        if (mime == null) return "png";
+        String m = mime.trim().toLowerCase(Locale.US);
+        if (m.contains("jpeg") || m.contains("jpg")) return "jpg";
+        if (m.contains("webp")) return "webp";
+        if (m.contains("gif")) return "gif";
+        return "png";
+    }
+
+    static byte[] buildOpenAiImageEditMultipartBody(String boundary, String model, String prompt,
+                                                    List<InlineImage> images) throws IOException {
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        writeMultipartField(body, boundary, "model", model);
+        writeMultipartField(body, boundary, "prompt", prompt);
+        writeMultipartField(body, boundary, "n", "1");
+        String fieldName = images.size() > 1 ? "image[]" : "image";
+        for (int i = 0; i < images.size(); i++) {
+            InlineImage img = images.get(i);
+            byte[] rawBytes = Base64.decode(img.base64Data, Base64.DEFAULT);
+            String ext = imageExtensionForMime(img.mimeType);
+            StringBuilder partHeader = new StringBuilder();
+            partHeader.append("--").append(boundary).append("\r\n");
+            partHeader.append("Content-Disposition: form-data; name=\"").append(fieldName)
+                    .append("\"; filename=\"image_").append(i).append('.').append(ext).append("\"\r\n");
+            partHeader.append("Content-Type: ").append(img.mimeType).append("\r\n\r\n");
+            body.write(partHeader.toString().getBytes(StandardCharsets.UTF_8));
+            body.write(rawBytes);
+            body.write("\r\n".getBytes(StandardCharsets.UTF_8));
+        }
+        body.write(("--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
+        return body.toByteArray();
+    }
+
+    private static void writeMultipartField(ByteArrayOutputStream body, String boundary,
+                                            String name, String value) throws IOException {
+        StringBuilder sb = new StringBuilder();
+        sb.append("--").append(boundary).append("\r\n");
+        sb.append("Content-Disposition: form-data; name=\"").append(name).append("\"\r\n\r\n");
+        sb.append(value != null ? value : "").append("\r\n");
+        body.write(sb.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static File saveGeneratedImageFile(File outputDir, String mimeType, String base64Data, int index) {
+        if (outputDir == null || base64Data == null || base64Data.isEmpty()) return null;
+        try {
+            if (!outputDir.exists() && !outputDir.mkdirs()) return null;
+            byte[] bytes = Base64.decode(base64Data, Base64.DEFAULT);
+            if (bytes == null || bytes.length == 0) return null;
+            String ext = imageExtensionForMime(mimeType);
+            File outFile = new File(outputDir, "img_" + System.currentTimeMillis() + "_" + index + "." + ext);
+            try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                fos.write(bytes);
+            }
+            pruneOldGeneratedImages(outputDir, 100);
+            return outFile;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static void pruneOldGeneratedImages(File outputDir, int maxFiles) {
+        File[] files = outputDir.listFiles();
+        if (files == null || files.length <= maxFiles) return;
+        Arrays.sort(files, Comparator.comparingLong(File::lastModified));
+        int toDelete = files.length - maxFiles;
+        for (int i = 0; i < toDelete; i++) {
+            // Best-effort cleanup of oldest cached generated images.
+            files[i].delete();
+        }
+    }
+
+    static JSONObject openAiImagesResponseToGemini(JSONObject resp, File outputDir) throws Exception {
+        JSONArray parts = new JSONArray();
+        StringBuilder md = new StringBuilder();
+        String defaultFormat = resp != null ? resp.optString("output_format", "png") : "png";
+        JSONArray data = resp != null ? resp.optJSONArray("data") : null;
+        if (data != null) {
+            for (int i = 0; i < data.length(); i++) {
+                JSONObject item = data.optJSONObject(i);
+                if (item == null) continue;
+                String b64 = item.optString("b64_json",
+                        item.optString("base64", item.optString("image_base64", ""))).trim();
+                if (!b64.isEmpty()) {
+                    InlineImage img;
+                    if (b64.regionMatches(true, 0, "data:", 0, 5)) {
+                        img = parseSupportedImageDataUri(b64);
+                    } else {
+                        String cleaned = cleanBase64(b64);
+                        String fmt = item.optString("mime_type",
+                                item.optString("mimeType", item.optString("output_format", defaultFormat)));
+                        img = cleaned != null ? new InlineImage(mapImageOutputFormatToMime(fmt), cleaned) : null;
+                    }
+                    if (img != null) {
+                        parts.put(makeGeminiInlineDataPart(img.mimeType, img.base64Data));
+                        File saved = saveGeneratedImageFile(outputDir, img.mimeType, img.base64Data, i);
+                        if (md.length() > 0) md.append("\n\n");
+                        if (saved != null) {
+                            md.append("![Generated Image](").append(saved.getAbsolutePath()).append(")");
+                        } else {
+                            md.append("[Generated image (").append(img.mimeType).append(")]");
+                        }
+                    }
+                } else {
+                    String url = item.optString("url", "").trim();
+                    if (url.startsWith("https://") || url.startsWith("http://")) {
+                        if (md.length() > 0) md.append("\n\n");
+                        md.append("![Generated Image](").append(url).append(")");
+                    }
+                }
+                String revised = item.optString("revised_prompt", "").trim();
+                if (!revised.isEmpty()) {
+                    if (md.length() > 0) md.append("\n\n");
+                    md.append("> Revised prompt: ").append(revised);
+                }
+            }
+        }
+        if (md.length() > 0) {
+            parts.put(new JSONObject().put("text", md.toString()));
+        }
+        if (parts.length() == 0) {
+            throw new IOException("Upstream OpenAI Images API returned no image data");
+        }
+        return buildGeminiChunk(parts, "STOP", resp != null ? mapOpenAiUsage(resp.optJSONObject("usage")) : null);
+    }
+
+    private void handleOpenAiImages(JSONObject geminiReq, String baseUrl, String apiKey,
+                                    String model, boolean isStream, boolean wrapV1Internal, OutputStream out) throws IOException {
+        boolean headersWritten = false;
+        try {
+            OpenAiImageRequestInput input = extractOpenAiImageRequestInput(geminiReq);
+            if (input.prompt.isEmpty() && input.images.isEmpty()) {
+                sendJsonError(out, 400, "Image generation requires a non-empty prompt");
+                return;
+            }
+            boolean isEdit = !input.images.isEmpty();
+            String endpoint = resolveOpenAiEndpoint(baseUrl, isEdit ? "/images/edits" : "/images/generations");
+            Map<String, String> reqHeaders = new LinkedHashMap<>();
+            byte[] reqBytes;
+            if (isEdit) {
+                String boundary = "----AgyImgBoundary" + System.nanoTime();
+                reqHeaders.put("Content-Type", "multipart/form-data; boundary=" + boundary);
+                reqBytes = buildOpenAiImageEditMultipartBody(boundary, model, input.prompt, input.images);
+            } else {
+                reqHeaders.put("Content-Type", "application/json; charset=utf-8");
+                JSONObject payload = new JSONObject();
+                payload.put("model", model);
+                payload.put("prompt", input.prompt);
+                payload.put("n", 1);
+                reqBytes = payload.toString().getBytes(StandardCharsets.UTF_8);
+            }
+            if (!apiKey.isEmpty()) {
+                reqHeaders.put("Authorization", formatBearer(apiKey));
+                reqHeaders.put("api-key", stripBearer(apiKey));
+            }
+            HttpURLConnection conn = postWithRetry(endpoint, reqHeaders, reqBytes,
+                    isEdit ? "OpenAI Images Edit" : "OpenAI Images Generation", model);
+            int code = conn.getResponseCode();
+            if (code >= 400) {
+                String err = readStreamAsString(conn.getErrorStream());
+                conn.disconnect();
+                sendJsonError(out, code, "Upstream OpenAI Images error (" + code + "): " + err);
+                return;
+            }
+            String respStr;
+            try (InputStream respIn = conn.getInputStream()) {
+                respStr = readStreamAsString(respIn);
+            }
+            JSONObject resp = new JSONObject(respStr);
+            File outputDir = (appContext != null && appContext.getFilesDir() != null)
+                    ? new File(appContext.getFilesDir(), ".gemini/antigravity-app/generated-images")
+                    : null;
+            JSONObject geminiResp = wrapResponseIfNeeded(openAiImagesResponseToGemini(resp, outputDir), wrapV1Internal);
+            if (isStream) {
+                writeHeaders(out, 200, "OK", "text/event-stream; charset=utf-8", -1, true);
+                headersWritten = true;
+                writeSseEvent(out, geminiResp);
+                out.flush();
+            } else {
+                sendJson(out, 200, geminiResp.toString());
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "OpenAI images proxy failed: " + formatError(e), e);
+            if (!headersWritten) {
+                sendJsonError(out, 502, "Proxy error (OpenAI Images): " + formatError(e));
+            } else {
+                tryWriteSseError(out, 502, "Proxy stream error (OpenAI Images): " + formatError(e));
+            }
         }
     }
 
@@ -4085,7 +4474,7 @@ public final class CustomApiProxyServer {
     private static String stripKnownEndpointSuffix(String cleanUrl) {
         String u = cleanUrl;
         String lower = u.toLowerCase(Locale.US);
-        String[] known = new String[]{"/chat/completions", "/responses", "/messages"};
+        String[] known = new String[]{"/chat/completions", "/responses", "/messages", "/images/generations", "/images/edits"};
         for (String suf : known) {
             if (lower.endsWith(suf)) {
                 u = u.substring(0, u.length() - suf.length());
