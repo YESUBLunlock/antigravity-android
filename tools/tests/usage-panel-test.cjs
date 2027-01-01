@@ -92,7 +92,29 @@ const I = {
 };
 
 const J = { Model: { GOOGLE_GEMINI_2_5_PRO: 246, UNSPECIFIED: 0 } };
+const N = { CascadeConfigSchema: 'cfg' };
+const id = (schema, c) => structuredClone(c);
 const agyPicker = eval(ex('const agyPicker = ', 'function Chb(') + ';agyPicker');
+
+// Verify attach() strips stale [[agy-route:...]] markers when switching back to a native model,
+// and returns the original config reference untouched when no stale marker is present.
+const cleanNativeCfg = { plannerConfig: { planModel: 246 } };
+assert.equal(agyPicker.attach(cleanNativeCfg, { value: 246, label: 'Gemini' }), cleanNativeCfg);
+const staleRouteCfg = {
+  plannerConfig: {
+    planModel: 246,
+    promptSectionCustomizationConfig: {
+      appendPromptSections: [
+        { content: 'keep-me' },
+        { content: '[[agy-route:12345678-1234-1234-1234-123456789abc]]' }
+      ]
+    }
+  }
+};
+const cleaned = agyPicker.attach(staleRouteCfg, { value: 246, label: 'Gemini' });
+assert.notEqual(cleaned, staleRouteCfg);
+assert.deepEqual(cleaned.plannerConfig.promptSectionCustomizationConfig.appendPromptSections, [{ content: 'keep-me' }]);
+assert.equal(staleRouteCfg.plannerConfig.promptSectionCustomizationConfig.appendPromptSections.length, 2, 'must not mutate original');
 
 function renderUsage() {
   hookIdx = 0;

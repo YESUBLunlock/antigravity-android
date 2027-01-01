@@ -271,7 +271,15 @@ const agyPicker = (() => {
     return I.createElement(Rows, { planner: true, base, selected: selectedModel, pick: setSelectedModel, hideThinkingEffort, setIsOpen });
   }
   function attach(config, choice, models = []) {
-    if (!choice?.agyModel) return config;
+    if (!choice?.agyModel) {
+      const existing = config?.plannerConfig?.promptSectionCustomizationConfig?.appendPromptSections;
+      if (!existing?.some(section => /^\[\[agy-route:[0-9a-f-]{36}\]\]$/.test(section.content))) return config;
+      const copy = id(N.CascadeConfigSchema, config);
+      copy.plannerConfig.promptSectionCustomizationConfig.appendPromptSections =
+        copy.plannerConfig.promptSectionCustomizationConfig.appendPromptSections.filter(
+          section => !/^\[\[agy-route:[0-9a-f-]{36}\]\]$/.test(section.content));
+      return copy;
+    }
     const data = snapshot();
     const provider = data.providers.find((item) => item.id === choice.agyProviderId);
     if (!provider || !provider.models.includes(choice.agyModel)) throw Error('Select a current Custom API model');

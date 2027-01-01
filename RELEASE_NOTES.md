@@ -1,5 +1,15 @@
 # Release Notes
 
+## v2.43.10-fix10 (versionCode 91)
+
+Fixed HTTP 409 routing errors when subagents or auxiliary worker requests run under mixed (`executorSource="native"`) or dual-model Custom API Orchestrator configurations across both standard and region-bypass editions.
+
+### What's Changed
+
+- **Subagent & child-model Orchestrator routing fix:** Split `CustomApiProxyServer.requestPhase` so unmatched non-empty child/subagent models (such as `flash`, `flash_lite`, `pro`, or other explicit subagent models inheriting the parent's `[[agy-route:...]]` section) are distinguished from genuine planner/executor conflicts. For mixed routes (`nativeExecutor=true`, e.g. ChatGPT planner + native executor), unmatched child requests strip the route marker and forward cleanly to the official native endpoint without Custom API credentials; for pure custom dual-model routes (`executorSource="custom"`), unmatched child requests route to the provider's authorized `executor` model without leaking traffic to Google. True planner/executor conflicts, empty models, and disabled/deleted providers remain strictly fail-closed with sanitized diagnostic logs.
+- **Native model switch marker cleanup:** Updated `agyPicker.attach` in `web/src/core/custom-model-picker.js` to strip any stale `[[agy-route:...]]` prompt section when switching back to a native model without mutating the original config object.
+- **Offline regression tests:** Added `tools/tests/OrchestratorSubagent409Test.java` and extended `tools/tests/usage-panel-test.cjs` covering mixed/dual/same-target subagent routing, conflict/empty-model 409 rejection, deleted-provider isolation, and stale marker cleanup.
+
 ## v2.43.10-fix9 (versionCode 90)
 
 Added unauthenticated `/api/status` `quota_per_unit` lookup and automatic USD balance conversion for New API quota display in Model Selector -> View Usage across both standard and region-bypass editions.

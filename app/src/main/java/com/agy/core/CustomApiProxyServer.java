@@ -270,6 +270,7 @@ public final class CustomApiProxyServer {
         try {
             route = CustomApiRoutes.take(geminiReq);
         } catch (Exception invalid) {
+            Log.w(TAG, "409 Custom API route rejected path=" + path + " reason=" + formatError(invalid));
             sendJsonError(out, 409, "Custom API selection expired. Please select the model again.");
             return;
         }
@@ -286,19 +287,45 @@ public final class CustomApiProxyServer {
         boolean execute = false;
         if (isOrchestrator) {
             // A child agent may inherit the route but use a different carrier enum.
-            // Only skip phase selection when both authorized destinations are identical.
+            // Skip phase selection when both authorized destinations are identical.
+            String executorSource = provider.optString("executorSource", "custom");
             String configured = provider.optString("executorModel", "").trim();
             boolean sameTarget = !route.nativeExecutor && !route.plannerId.isEmpty()
                     && !route.model.isEmpty() && route.model.equals(route.executor)
-                    && "custom".equals(provider.optString("executorSource", "custom"))
+                    && "custom".equals(executorSource)
                     && (configured.isEmpty() || configured.equals(route.model))
                     && CustomApiPrefs.providerAllowsModel(appContext, route.providerId, route.model);
-            int phase = sameTarget ? 0 : requestPhase(route, requestedModel, outerReq, geminiReq);
+            int phase = sameTarget ? PHASE_PLANNER : requestPhase(route, requestedModel, outerReq, geminiReq);
+            if (phase == PHASE_UNMATCHED) {
+                if (route.nativeExecutor && "native".equals(executorSource)) {
+                    // Child subagent or auxiliary worker explicitly requesting another native model
+                    // while native execution is authorized: strip marker and forward officially.
+                    Log.i(TAG, "Orchestrator child/auxiliary model=" + requestedModel
+                            + " (planner=" + route.plannerId + ", executor=" + route.executorId
+                            + "); forwarding to official native endpoint");
+                    forwardOfficial(method, path, query, headers, outerReq.toString().getBytes(StandardCharsets.UTF_8), false, out);
+                    return;
+                } else if (!route.nativeExecutor && "custom".equals(executorSource)
+                        && !route.executor.isEmpty()
+                        && CustomApiPrefs.providerAllowsModel(appContext, route.providerId, route.executor)) {
+                    // Pure custom dual-model Orchestrator: route child subagents to the authorized
+                    // custom executor model without leaking traffic to Google.
+                    Log.i(TAG, "Orchestrator child/auxiliary model=" + requestedModel
+                            + " (planner=" + route.plannerId + ", executor=" + route.executorId
+                            + "); routing to custom executor=" + route.executor);
+                    phase = PHASE_EXECUTOR;
+                } else {
+                    phase = PHASE_CONFLICT;
+                }
+            }
             if (phase < 0) {
+                Log.w(TAG, "409 Orchestrator phase conflict path=" + path + " requested=" + requestedModel
+                        + " planner=" + route.plannerId + " executor=" + route.executorId
+                        + " nativeExec=" + route.nativeExecutor);
                 sendJsonError(out, 409, "Cannot distinguish planner and executor for this request. Check the model pair or use the same Custom API model for both.");
                 return;
             }
-            execute = phase == 1;
+            execute = phase == PHASE_EXECUTOR;
             if (route.nativeExecutor && execute) {
                 // take() removed the local marker from the original request (including wrapped requests).
                 forwardOfficial(method, path, query, headers, outerReq.toString().getBytes(StandardCharsets.UTF_8), false, out);
@@ -554,13 +581,21 @@ public final class CustomApiProxyServer {
                 || (!key.isEmpty() && (model.equals(key) || model.equals("MODEL_" + key)));
     }
 
-    // 0 planner, 1 executor, -1 conflicting or unknown. Never infer a role from prompt text.
+    private static final int PHASE_CONFLICT = -1;
+    private static final int PHASE_PLANNER = 0;
+    private static final int PHASE_EXECUTOR = 1;
+    private static final int PHASE_UNMATCHED = 2;
+
+    // 0 planner, 1 executor, 2 unmatched non-empty child/auxiliary model, -1 conflicting or missing model.
+    // Never infer a role from prompt text.
     private static int requestPhase(CustomApiRoutes route, String requested, JSONObject outer, JSONObject inner) {
-        String model = requested.startsWith("models/") ? requested.substring(7) : requested;
+        String model = requested == null ? "" : requested.trim();
+        if (model.startsWith("models/")) model = model.substring(7);
         boolean plan = matchesSlot(model, route.plannerId, route.plannerKey, route.plannerValue);
         boolean exec = matchesSlot(model, route.executorId, route.executorKey, route.executorValue);
+        String nested = "";
         if (inner != outer && !inner.isNull("model")) {
-            String nested = inner.optString("model", "");
+            nested = inner.optString("model", "").trim();
             if (nested.startsWith("models/")) nested = nested.substring(7);
             plan |= matchesSlot(nested, route.plannerId, route.plannerKey, route.plannerValue);
             exec |= matchesSlot(nested, route.executorId, route.executorKey, route.executorValue);
@@ -570,10 +605,11 @@ public final class CustomApiProxyServer {
             plan |= type.equals("planner") || type.equals("orchestrator_planner");
             exec |= type.equals("executor") || type.equals("orchestrator_executor");
         }
-        if (plan && exec) return -1;
-        if (exec) return 1;
-        if (plan || route.plannerId.isEmpty()) return 0;
-        return -1;
+        if (plan && exec) return PHASE_CONFLICT;
+        if (exec) return PHASE_EXECUTOR;
+        if (plan || route.plannerId.isEmpty()) return PHASE_PLANNER;
+        if (!model.isEmpty() || !nested.isEmpty()) return PHASE_UNMATCHED;
+        return PHASE_CONFLICT;
     }
 
     private static String resolveEffectiveThinkingLevel(String configuredLevel, JSONObject geminiReq, String requestedModel) {
