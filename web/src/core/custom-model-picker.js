@@ -116,6 +116,10 @@ const agyPicker = (() => {
   const cache = new WeakMap();
   const offlineBase = { value: J.Model.GOOGLE_GEMINI_2_5_PRO };
   function clean(modelId) { return String(modelId || '').trim().replace(/^models\//, ''); }
+  function displayModelName(modelId) {
+    const s = String(modelId || '');
+    return s ? s.replace(/^[a-z]/, (c) => c.toUpperCase()) : '';
+  }
   function list(values) { return [...new Set((values || []).map(clean).filter(Boolean))]; }
   function displayName(provider) {
     const name = String(provider.name || '').trim();
@@ -170,7 +174,7 @@ const agyPicker = (() => {
   function executorLabel(provider, modelId) {
     const name = provider.native
       ? provider.nativeExecutorId || localText('Orchestrator settings', '跟随编排器设置', '跟隨編排器設定')
-      : provider.executor && provider.executor !== modelId ? provider.executor : localText('Same model', '同一模型', '同一模型');
+      : provider.executor && provider.executor !== modelId ? displayModelName(provider.executor) : localText('Same model', '同一模型', '同一模型');
     return localText('Executor: ', '执行：', '執行：') + name;
   }
   function snapshot() { return catalog || (catalog = read()); }
@@ -192,7 +196,7 @@ const agyPicker = (() => {
   function friendlyLabel(provider, modelId, planner, thinking) {
     const t = cleanThinking(thinking);
     const effort = t === 'auto' ? '' : ' · ' + effortLabel(t);
-    return (planner ? 'Orchestrator · ' : '') + modelId + effort + ' (' + provider.name + ')';
+    return (planner ? 'Orchestrator · ' : '') + displayModelName(modelId) + effort + ' (' + provider.name + ')';
   }
   function plannerTriggerLabel(choice) {
     return choice?.agyPlanner ? friendlyLabel({name: choice.agyProviderName || 'Custom API'}, choice.agyModel, false, choice.agyThinking) : '';
@@ -291,11 +295,12 @@ const agyPicker = (() => {
       const choose = (effort) => pickEffort(provider, modelId, effort);
       const props = {selected: active, 'data-provider-id': provider.id, 'data-effort': current,
         'data-model-label': friendlyLabel(provider, modelId, planner, current)};
+      const shownModel = displayModelName(modelId);
       const icon = I.createElement(zX, {iconDetails: iconFor(modelId, modelOptions, provider), reserveSlot: true});
       const trim = 'supports-[text-box:trim-both_cap_alphabetic]:[text-box:trim-both_cap_alphabetic] supports-[text-box:trim-both_cap_alphabetic]:my-[max(0px,calc((1lh-1cap)/2))]';
       const text = I.createElement('span', {title: modelId,
         className: 'min-w-0 overflow-x-clip text-ellipsis whitespace-nowrap text-sm text-left ' + trim,
-        ...(hasSubmenu && !planner ? {'data-testid': 'model-selector-effort-group', 'data-model-base': modelId} : {})}, modelId);
+        ...(hasSubmenu && !planner ? {'data-testid': 'model-selector-effort-group', 'data-model-base': modelId} : {})}, shownModel);
       const label = planner && active ? I.createElement('span', {className: 'flex flex-col items-start min-w-0 text-left'}, text,
         I.createElement('span', {className: 'text-xs text-muted-foreground truncate text-left'}, executorLabel(provider, modelId))) : text;
       if (!hasSubmenu) return I.createElement('div', {key: modelId, className: 'group relative'},
@@ -309,7 +314,7 @@ const agyPicker = (() => {
             I.createElement(SM, {...props, 'data-testid': 'orchestrator-picker-row',
               className: 'gap-1.5! justify-start text-left', onClick: () => choose(current)}, icon,
               I.createElement('span', {'data-testid': 'model-selector-row-label', className: 'flex items-center gap-1.5 min-w-0 text-left'}, label))),
-          I.createElement(ZM, {title: modelId},
+          I.createElement(ZM, {title: shownModel},
             I.createElement($M, {'data-testid': 'orchestrator-effort-trigger', className: '!w-auto shrink-0 opacity-80'},
               I.createElement('span', {className: 'shrink-0 text-sm ' + trim}, effortLabel(current))),
             I.createElement(RM, {side: 'right', align: 'start', className: 'min-w-40'},
@@ -318,7 +323,7 @@ const agyPicker = (() => {
                   I.createElement('span', {'data-testid': 'orchestrator-picker-effort',
                     'data-effort': effort}, effortLabel(effort))))))));
       }
-      return I.createElement(ZM, {key: modelId, title: modelId},
+      return I.createElement(ZM, {key: modelId, title: shownModel},
         I.createElement($M, {...props, 'data-testid': planner ? 'orchestrator-picker-row' : 'model-selector-effort-group-row',
           className: 'gap-1.5! justify-start text-left',
           'data-model-base': modelId, onDesktopClick: () => choose(current)}, icon, label,

@@ -1,5 +1,9 @@
 # Release Notes
 
+## v2.43.10-fix15 (versionCode 96)
+
+无关紧要的更新
+
 ## v2.43.10-fix14 (versionCode 95)
 
 Fixed OpenAI-compatible HTTP 400 request rejections on specific relay models (such as `6.2` and `6.1sol`) and long tool-calling conversations, added keyword-matched brand icons (Gemini / Claude / GPT) across the model selector and Orchestrator, and left-aligned the Orchestrator picker UI across both standard and region-bypass editions.

@@ -160,21 +160,25 @@ for (const r of rows) {
   assert.ok(String(r.props.className || '').includes('text-left'), 'Orchestrator row must include text-left');
 }
 
-const gptRow = rows.find((r) => String(r.props['data-model-label']).includes('gpt-6.1sol'));
-assert.ok(gptRow, 'Missing gpt-6.1sol row');
+const gptRow = rows.find((r) => String(r.props['data-model-label']).includes('Gpt-6.1sol'));
+assert.ok(gptRow, 'Missing Gpt-6.1sol display row');
+assert.ok(JSON.stringify(gptRow).includes('"Gpt-6.1sol"'), 'Lowercase model ID must display with capitalized first letter');
 const gptRowIcon = collect(gptRow, 'icon')[0];
 assert.equal(gptRowIcon.props.iconDetails, gptBefore);
 
-const claudeRow = rows.find((r) => String(r.props['data-model-label']).includes('claude-sonnet-4-6'));
-assert.ok(claudeRow, 'Missing claude-sonnet-4-6 row');
+const claudeRow = rows.find((r) => String(r.props['data-model-label']).includes('Claude-sonnet-4-6'));
+assert.ok(claudeRow, 'Missing Claude-sonnet-4-6 display row');
 assert.equal(collect(claudeRow, 'icon')[0].props.iconDetails, nativeClaudeIcon);
 
-const geminiRow = rows.find((r) => String(r.props['data-model-label']).includes('gemini-3.1-pro'));
-assert.ok(geminiRow, 'Missing gemini-3.1-pro row');
+const geminiRow = rows.find((r) => String(r.props['data-model-label']).includes('Gemini-3.1-pro'));
+assert.ok(geminiRow, 'Missing Gemini-3.1-pro display row');
 assert.equal(collect(geminiRow, 'icon')[0].props.iconDetails, nativeGeminiIcon);
 
-// 7. Selecting a custom option attaches iconDetails directly
+// 7. Selecting a custom option keeps raw agyModel while capitalizing display label
 gptRow.props.onClick();
+assert.equal(ctx.selectedModel.agyModel, 'gpt-6.1sol');
+assert.ok(ctx.selectedModel.label.includes('Gpt-6.1sol'), ctx.selectedModel.label);
+assert.ok(agyPicker.plannerTriggerLabel(ctx.selectedModel).startsWith('Gpt-6.1sol'), agyPicker.plannerTriggerLabel(ctx.selectedModel));
 assert.equal(ctx.selectedModel.iconDetails, gptBefore);
 
-console.log('PASS model-icons-and-align-test: GPT/Gemini/Claude keyword icons, native reuse, Orchestrator trigger/row icons, left-aligned layout');
+console.log('PASS model-icons-and-align-test: GPT/Gemini/Claude keyword icons, native reuse, Orchestrator trigger/row icons, left-aligned layout, display capitalization');
