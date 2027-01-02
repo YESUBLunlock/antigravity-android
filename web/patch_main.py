@@ -1299,18 +1299,8 @@ def apply_content_safety_card_patch(content):
         ),
         (
             'B=D=>({label:D,onClick:()=>{v({type:7,cascadeId:x})}});switch(a.kind){case "longTermQuotaExceeded":',
-            'B=D=>({label:D,onClick:()=>{v({type:7,cascadeId:x})}});var _agS=agySafetyCard.matchError([g,a?.customMessage]);if(_agS)return{id:c,icon:d,title:"",message:"",agySafetyCard:{url:_agS.url,onOpenUrl:r}};switch(a.kind){case "longTermQuotaExceeded":',
-            'DYd_content_safety_card',
-        ),
-        (
-            'return f?I.createElement(I.Fragment,null,f(a,b),k):I.createElement(I.Fragment,null,!p&&m&&I.createElement(w3,{"data-testid":"input-box-notification-card",',
-            'return f?I.createElement(I.Fragment,null,f(a,b),k):I.createElement(I.Fragment,null,!p&&m&&(m.agySafetyCard?I.createElement(agySafetyCard.Card,{url:m.agySafetyCard.url,onOpenUrl:m.agySafetyCard.onOpenUrl,className:a==="floating"?sj("!absolute bottom-[calc(100%+8px)] left-0 right-0 z-20 !mb-0",b):b}):I.createElement(w3,{"data-testid":"input-box-notification-card",',
-            'S$d_content_safety_card_open',
-        ),
-        (
-            'I.createElement("div",{className:"flex flex-col gap-2 pt-1.5 pb-0.5"},m.message)),\nk)};function P$d()',
-            'I.createElement("div",{className:"flex flex-col gap-2 pt-1.5 pb-0.5"},m.message))),\nk)};function P$d()',
-            'S$d_content_safety_card_close',
+            'B=D=>({label:D,onClick:()=>{v({type:7,cascadeId:x})}});if(agySafetyCard.matchError([g,a?.customMessage]))return;switch(a.kind){case "longTermQuotaExceeded":',
+            'DYd_suppress_content_safety_banner',
         ),
     ]
     for before, after, label in changes:

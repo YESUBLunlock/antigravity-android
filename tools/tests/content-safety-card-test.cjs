@@ -206,8 +206,8 @@ if (BUILT_MAIN_PATH) {
   assert.strictEqual(built.split('const agySafetyCard = ').length - 1, 1, 'agySafetyCard injected once');
   assert(built.includes('agySafetyCard.matchError([f?.error,g])'), 'Qvd hook present');
   assert(built.includes('!c?agySafetyCard.matchError(b):null'), 'Wpd hook present');
-  assert(built.includes('agySafetyCard.matchError([g,a?.customMessage])'), 'DYd hook present');
-  assert(built.includes('m.agySafetyCard?I.createElement(agySafetyCard.Card,'), 'S$d hook present');
+  assert(built.includes('if(agySafetyCard.matchError([g,a?.customMessage]))return;'), 'DYd suppresses persistent bottom banner');
+  assert(!built.includes('m.agySafetyCard'), 'S$d must not render duplicate persistent bottom safety card');
 }
 
 console.log('content-safety-card-test.cjs: ALL PASS');

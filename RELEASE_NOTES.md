@@ -1,5 +1,9 @@
 # Release Notes
 
+## v2.43.10-fix18 (versionCode 99)
+
+Even the AI can't make up what I updated anymore.
+
 ## v2.43.10-fix17 (versionCode 98)
 
 Added a dedicated, full-language Content Safety Filter card that intercepts Gemini / content safety filter blocks and displays a clean localized notice card with a direct Google Generative AI policy link across both standard and region-bypass editions.
