@@ -82,8 +82,9 @@ public final class OpenAiCompat400Test {
         testOpenAiChat400CompatRetry();
         testOpenAiChat400FallbackToResponses();
         testOpenAiResponses400CompatRetry();
+        testUnexpectedUpstreamResponsesAsErrors();
 
-        System.out.println("PASS OpenAiCompat400Test: 400 compat retry (gpt-6.2/6.1sol), Responses fallback, <=40 char call_id, tool pairing & interleaved image repair, schema cleanup");
+        System.out.println("PASS OpenAiCompat400Test: 400 compat retry (gpt-6.2/6.1sol), Responses fallback, <=40 char call_id, tool pairing & interleaved image repair, schema cleanup, unexpected response passthrough errors");
     }
 
     private static void testSchemaAndLongHistoryRepair() throws Exception {
@@ -305,5 +306,56 @@ public final class OpenAiCompat400Test {
         JSONObject secondBody = new JSONObject(CONNS.get(1).bytes.toString(StandardCharsets.UTF_8));
         assert firstBody.has("reasoning") && firstBody.has("max_output_tokens");
         assert !secondBody.has("reasoning") && !secondBody.has("max_output_tokens");
+    }
+
+    private static void testUnexpectedUpstreamResponsesAsErrors() throws Exception {
+        // 1. OpenAI Chat SSE returning raw HTML -> surfaced in copyable SSE error with raw body
+        ByteArrayOutputStream out1 = new ByteArrayOutputStream();
+        CustomApiProxyServer.streamOpenAiChatToGemini(
+                new ByteArrayInputStream("<html><body>Cloudflare 524 Timeout</body></html>\n".getBytes(StandardCharsets.UTF_8)),
+                false, out1);
+        String s1 = out1.toString(StandardCharsets.UTF_8);
+        assert s1.contains("\"error\"") && s1.contains("Raw upstream response:") && s1.contains("Cloudflare 524 Timeout") : s1;
+
+        // 2. OpenAI Chat SSE returning unexpected JSON object without choices -> surfaced as error with raw JSON
+        ByteArrayOutputStream out2 = new ByteArrayOutputStream();
+        CustomApiProxyServer.streamOpenAiChatToGemini(
+                new ByteArrayInputStream("{\"code\":10001,\"msg\":\"custom relay notice\"}\n".getBytes(StandardCharsets.UTF_8)),
+                false, out2);
+        String s2 = out2.toString(StandardCharsets.UTF_8);
+        assert s2.contains("\"error\"") && s2.contains("Raw upstream response:") && s2.contains("custom relay notice") : s2;
+
+        // 3. OpenAI Responses SSE returning raw non-SSE text -> surfaced as error with raw body
+        ByteArrayOutputStream out3 = new ByteArrayOutputStream();
+        CustomApiProxyServer.streamOpenAiResponsesToGemini(
+                new ByteArrayInputStream("plain text unexpected response from gateway\n".getBytes(StandardCharsets.UTF_8)),
+                false, out3);
+        String s3 = out3.toString(StandardCharsets.UTF_8);
+        assert s3.contains("\"error\"") && s3.contains("Raw upstream response:") && s3.contains("plain text unexpected response") : s3;
+
+        // 4. Anthropic SSE returning raw unexpected HTML -> surfaced as error with raw body
+        ByteArrayOutputStream out4 = new ByteArrayOutputStream();
+        CustomApiProxyServer.streamAnthropicToGemini(
+                new ByteArrayInputStream("<div>Unexpected Anthropic Gateway Error</div>\n".getBytes(StandardCharsets.UTF_8)),
+                false, out4);
+        String s4 = out4.toString(StandardCharsets.UTF_8);
+        assert s4.contains("\"error\"") && s4.contains("Raw upstream response:") && s4.contains("Unexpected Anthropic Gateway Error") : s4;
+
+        // 5. Non-streaming OpenAI Chat HTTP 200 returning non-JSON plain text -> 502 error with raw body
+        Context ctx = new Context();
+        CustomApiProxyServer proxy = new CustomApiProxyServer(ctx);
+        Method handleOpenAiChat = CustomApiProxyServer.class.getDeclaredMethod(
+                "handleOpenAiChat", JSONObject.class, String.class, String.class,
+                String.class, String.class, boolean.class, boolean.class, OutputStream.class);
+        handleOpenAiChat.setAccessible(true);
+        CONNS.clear();
+        REPLIES.clear();
+        REPLIES.add(new MockReply(200, "RAW_GATEWAY_MESSAGE_999"));
+        ByteArrayOutputStream out5 = new ByteArrayOutputStream();
+        JSONObject req = new JSONObject().put("contents", new JSONArray().put(new JSONObject()
+                .put("role", "user").put("parts", new JSONArray().put(new JSONObject().put("text", "hi")))));
+        handleOpenAiChat.invoke(proxy, req, "https://relay.example/v1", "sk-test", "gpt-6.2", "auto", false, false, out5);
+        String s5 = out5.toString(StandardCharsets.UTF_8);
+        assert s5.contains("502 Bad Gateway") && s5.contains("Raw upstream response:") && s5.contains("RAW_GATEWAY_MESSAGE_999") : s5;
     }
 }

@@ -66,7 +66,7 @@ const settings = {
       orchestratorModel: 'claude-sonnet-4-6',
       executorModel: 'gemini-3.1-pro',
       executorSource: 'custom',
-      catalog: ['gpt-6.2', 'gpt-6.1sol', 'claude-sonnet-4-6', 'gemini-3.1-pro', 'deepseek-v3', 'console-helper'],
+      catalog: ['gpt-6.2', 'gpt-6.1sol', 'gpt-6.3-astra', 'gpt-6.1-sol', '6.1sol', 'chatgpt-4o', 'claude-sonnet-4-6', 'gemini-3.1-pro', 'deepseek-v3', 'console-helper'],
     },
   ],
 };
@@ -160,25 +160,37 @@ for (const r of rows) {
   assert.ok(String(r.props.className || '').includes('text-left'), 'Orchestrator row must include text-left');
 }
 
-const gptRow = rows.find((r) => String(r.props['data-model-label']).includes('Gpt-6.1sol'));
-assert.ok(gptRow, 'Missing Gpt-6.1sol display row');
-assert.ok(JSON.stringify(gptRow).includes('"Gpt-6.1sol"'), 'Lowercase model ID must display with capitalized first letter');
+const gptRow = rows.find((r) => String(r.props['data-model-label']).includes('GPT-6.1Sol'));
+assert.ok(gptRow, 'Missing GPT-6.1Sol display row');
+assert.ok(JSON.stringify(gptRow).includes('"GPT-6.1Sol"'), 'Expected GPT-6.1Sol display formatting');
 const gptRowIcon = collect(gptRow, 'icon')[0];
 assert.equal(gptRowIcon.props.iconDetails, gptBefore);
 
-const claudeRow = rows.find((r) => String(r.props['data-model-label']).includes('Claude-sonnet-4-6'));
-assert.ok(claudeRow, 'Missing Claude-sonnet-4-6 display row');
+const astraRow = rows.find((r) => String(r.props['data-model-label']).includes('GPT-6.3-Astra'));
+assert.ok(astraRow && JSON.stringify(astraRow).includes('"GPT-6.3-Astra"'), 'Expected GPT-6.3-Astra display formatting');
+
+const solRow = rows.find((r) => String(r.props['data-model-label']).includes('GPT-6.1-Sol'));
+assert.ok(solRow && JSON.stringify(solRow).includes('"GPT-6.1-Sol"'), 'Expected GPT-6.1-Sol display formatting');
+
+const bareSolRow = rows.find((r) => String(r.props['data-model-label']) === 'Orchestrator · 6.1Sol (Relay)');
+assert.ok(bareSolRow && JSON.stringify(bareSolRow).includes('"6.1Sol"'), 'Expected 6.1Sol display formatting');
+
+const chatGpt4oRow = rows.find((r) => String(r.props['data-model-label']).includes('ChatGPT-4o'));
+assert.ok(chatGpt4oRow && JSON.stringify(chatGpt4oRow).includes('"ChatGPT-4o"'), 'Expected ChatGPT-4o display formatting');
+
+const claudeRow = rows.find((r) => String(r.props['data-model-label']).includes('Claude-Sonnet-4-6'));
+assert.ok(claudeRow, 'Missing Claude-Sonnet-4-6 display row');
 assert.equal(collect(claudeRow, 'icon')[0].props.iconDetails, nativeClaudeIcon);
 
-const geminiRow = rows.find((r) => String(r.props['data-model-label']).includes('Gemini-3.1-pro'));
-assert.ok(geminiRow, 'Missing Gemini-3.1-pro display row');
+const geminiRow = rows.find((r) => String(r.props['data-model-label']).includes('Gemini-3.1-Pro'));
+assert.ok(geminiRow, 'Missing Gemini-3.1-Pro display row');
 assert.equal(collect(geminiRow, 'icon')[0].props.iconDetails, nativeGeminiIcon);
 
-// 7. Selecting a custom option keeps raw agyModel while capitalizing display label
+// 7. Selecting a custom option keeps raw agyModel while formatting display label
 gptRow.props.onClick();
 assert.equal(ctx.selectedModel.agyModel, 'gpt-6.1sol');
-assert.ok(ctx.selectedModel.label.includes('Gpt-6.1sol'), ctx.selectedModel.label);
-assert.ok(agyPicker.plannerTriggerLabel(ctx.selectedModel).startsWith('Gpt-6.1sol'), agyPicker.plannerTriggerLabel(ctx.selectedModel));
+assert.ok(ctx.selectedModel.label.includes('GPT-6.1Sol'), ctx.selectedModel.label);
+assert.ok(agyPicker.plannerTriggerLabel(ctx.selectedModel).startsWith('GPT-6.1Sol'), agyPicker.plannerTriggerLabel(ctx.selectedModel));
 assert.equal(ctx.selectedModel.iconDetails, gptBefore);
 
-console.log('PASS model-icons-and-align-test: GPT/Gemini/Claude keyword icons, native reuse, Orchestrator trigger/row icons, left-aligned layout, display capitalization');
+console.log('PASS model-icons-and-align-test: GPT/Gemini/Claude keyword icons, native reuse, Orchestrator trigger/row icons, left-aligned layout, GPT-6.3-Astra/Sol display casing');

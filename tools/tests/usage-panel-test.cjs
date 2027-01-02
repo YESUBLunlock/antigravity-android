@@ -149,32 +149,7 @@ async function wait(ms) {
 }
 
 (async () => {
-  // Initial mount: zero auto-fetches for third-party providers!
-  let tree = renderUsage();
-  tree = renderUsage(); // flush state updates from mount effects
-  assert.equal(fetchCalls.length, 0, 'Must NOT auto-fetch New API usage before user clicks');
-
-  // Shared ChatGPT OAuth deduplicated into 1 row with official link when signed in
-  const cgRows = findNodes(tree, (n) => n.props?.['data-testid'] === 'agy-usage-chatgpt-row');
-  assert.equal(cgRows.length, 1, 'Multiple ChatGPT providers must deduplicate into one shared row');
-  const cgLinks = findNodes(cgRows[0], (n) => n.props?.['data-testid'] === 'agy-usage-chatgpt-link');
-  assert.equal(cgLinks.length, 1);
-  assert.equal(cgLinks[0].props.href, 'https://chatgpt.com/settings/usage');
-  assert(collectText(cgRows[0]).includes('user@example.com'));
-
-  // Enabled third-party providers (even with empty catalog!) shown; disabled excluded; official OpenAI has no query button
-  const providerRows = findNodes(tree, (n) => n.props?.['data-testid'] === 'agy-usage-provider-row');
-  assert.equal(providerRows.length, 2, 'Expected relay1 + oai1 only (disabled excluded)');
-  const relayRow = providerRows.find((r) => r.props['data-provider-id'] === 'relay1');
-  const oaiRow = providerRows.find((r) => r.props['data-provider-id'] === 'oai1');
-  assert(relayRow && oaiRow);
-  assert.equal(findNodes(oaiRow, (n) => n.props?.['data-testid'] === 'agy-usage-query-btn').length, 0);
-  const queryBtns = findNodes(relayRow, (n) => n.props?.['data-testid'] === 'agy-usage-query-btn');
-  assert.equal(queryBtns.length, 1);
-  assert(collectText(queryBtns[0]).includes('New API'));
-
-  // Click triggers query with ONLY providerId, stops propagation, renders USD via quotaPerUnit
-  let stopped = false;
+  // Initial mount: auto-fetches eligible third-party New API provider (relay1) ONCE, skipping official OpenAI & disabled!
   fetchResponses.set('req-1', {
     fetching: false,
     ok: true,
@@ -186,10 +161,29 @@ async function wait(ms) {
     accountAvailable: 1250000,
     accountUsed: 500000
   });
-  queryBtns[0].props.onClick({ stopPropagation: () => { stopped = true; } });
-  assert.equal(stopped, true);
-  assert.deepEqual(fetchCalls, ['relay1']);
+  let tree = renderUsage();
+  tree = renderUsage(); // re-render must NOT trigger duplicate auto-fetch
+  assert.deepEqual(fetchCalls, ['relay1'], 'Must auto-fetch eligible New API provider once on mount');
 
+  // Shared ChatGPT OAuth deduplicated into 1 row with official link when signed in
+  const cgRows = findNodes(tree, (n) => n.props?.['data-testid'] === 'agy-usage-chatgpt-row');
+  assert.equal(cgRows.length, 1, 'Multiple ChatGPT providers must deduplicate into one shared row');
+  const cgLinks = findNodes(cgRows[0], (n) => n.props?.['data-testid'] === 'agy-usage-chatgpt-link');
+  assert.equal(cgLinks.length, 1);
+  assert.equal(cgLinks[0].props.href, 'https://chatgpt.com/settings/usage');
+  assert(collectText(cgRows[0]).includes('user@example.com'));
+
+  // Enabled third-party providers shown; disabled excluded; official OpenAI has no query button
+  const providerRows = findNodes(tree, (n) => n.props?.['data-testid'] === 'agy-usage-provider-row');
+  assert.equal(providerRows.length, 2, 'Expected relay1 + oai1 only (disabled excluded)');
+  const relayRow = providerRows.find((r) => r.props['data-provider-id'] === 'relay1');
+  const oaiRow = providerRows.find((r) => r.props['data-provider-id'] === 'oai1');
+  assert(relayRow && oaiRow);
+  assert.equal(findNodes(oaiRow, (n) => n.props?.['data-testid'] === 'agy-usage-query-btn').length, 0);
+  const queryBtns = findNodes(relayRow, (n) => n.props?.['data-testid'] === 'agy-usage-query-btn');
+  assert.equal(queryBtns.length, 1);
+
+  // Auto-fetched USD balance renders without manual click
   await wait(160);
   tree = renderUsage();
   const relayAfter = findNodes(tree, (n) => n.props?.['data-provider-id'] === 'relay1')[0];
@@ -200,7 +194,8 @@ async function wait(ms) {
   assert(!accountLine.includes('无限'), 'Must not claim account is unlimited');
   assert(collectText(relayAfter).includes('换算 USD'), collectText(relayAfter));
 
-  // Limited token without quotaPerUnit falls back cleanly to raw quota units
+  // Manual Refresh click still works, stops propagation, and falls back to raw quota units when quotaPerUnit absent
+  let stopped = false;
   fetchResponses.set('req-2', {
     fetching: false,
     ok: true,
@@ -210,7 +205,9 @@ async function wait(ms) {
     tokenAvailable: 12000,
     tokenUsed: 3000
   });
-  findNodes(relayAfter, (n) => n.props?.['data-testid'] === 'agy-usage-query-btn')[0].props.onClick({ stopPropagation: () => {} });
+  findNodes(relayAfter, (n) => n.props?.['data-testid'] === 'agy-usage-query-btn')[0].props.onClick({ stopPropagation: () => { stopped = true; } });
+  assert.equal(stopped, true);
+  assert.deepEqual(fetchCalls, ['relay1', 'relay1']);
   await wait(160);
   tree = renderUsage();
   const relayRaw = findNodes(tree, (n) => n.props?.['data-provider-id'] === 'relay1')[0];
@@ -241,5 +238,5 @@ async function wait(ms) {
   assert(collectText(cgSignedOut).includes('登录 ChatGPT'), collectText(cgSignedOut));
 
   for (const fn of cleanups) fn();
-  console.log('PASS usage-panel-test: unique patch, no auto-fetch, ChatGPT dedup/link, New API token+account separation, error handling');
+  console.log('PASS usage-panel-test: unique patch, auto-refresh on mount, manual refresh, ChatGPT dedup/link, New API token+account separation, error handling');
 })();

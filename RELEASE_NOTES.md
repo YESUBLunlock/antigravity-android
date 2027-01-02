@@ -1,5 +1,16 @@
 # Release Notes
 
+## v2.43.10-fix16 (versionCode 97)
+
+Refined custom model display name formatting, enabled automatic New API balance refresh inside View Usage, and surfaced unexpected custom LLM upstream responses as directly copyable error messages across both standard and region-bypass editions.
+
+### What's Changed
+
+- **Custom model display-layer casing (`custom-model-picker.js`):** Updated `displayModelName` to format `gpt` strictly as uppercase `GPT` and capitalize model codename segments (e.g., `gpt-6.3-astra` → `GPT-6.3-Astra`, `gpt-6.1-sol` → `GPT-6.1-Sol`, `gpt-6.1sol` → `GPT-6.1Sol`, `chatgpt-4o` → `ChatGPT-4o`) purely in the UI display layer while preserving raw model IDs for API requests and route handles.
+- **Auto-refresh New API account balance in View Usage (`custom-model-picker.js`):** Updated `agyPicker.UsageRows` to automatically fetch remaining balance once on popover open for eligible HTTPS third-party API providers with configured API keys (matching official View Usage auto-refresh behavior while keeping manual Refresh and skipping official OpenAI/disabled providers).
+- **Copyable error passthrough for unexpected custom LLM responses (`CustomApiProxyServer.java`):** Captured bounded raw upstream response bodies (up to 4 KB) across OpenAI Chat, OpenAI Responses, Anthropic, and Gemini relay paths (both streaming and non-streaming). Non-JSON HTTP 200 replies, malformed JSON, raw HTML/plain-text gateway pages, and empty/unrecognized payloads are now surfaced directly via standard copyable error payloads (`Raw upstream response: ...`) instead of being dropped or hidden.
+- **Updated offline regression tests:** Extended `tools/tests/OpenAiCompat400Test.java`, `tools/tests/model-icons-and-align-test.cjs`, and `tools/tests/usage-panel-test.cjs`.
+
 ## v2.43.10-fix15 (versionCode 96)
 
 无关紧要的更新

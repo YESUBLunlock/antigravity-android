@@ -118,7 +118,11 @@ const agyPicker = (() => {
   function clean(modelId) { return String(modelId || '').trim().replace(/^models\//, ''); }
   function displayModelName(modelId) {
     const s = String(modelId || '');
-    return s ? s.replace(/^[a-z]/, (c) => c.toUpperCase()) : '';
+    if (!s) return '';
+    return s
+      .replace(/(^|[-_/:\s])([a-z])/g, (_, sep, ch) => sep + ch.toUpperCase())
+      .replace(/([0-9])([a-z]{2,})/g, (_, dig, word) => dig + word[0].toUpperCase() + word.slice(1))
+      .replace(/gpt/gi, 'GPT');
   }
   function list(values) { return [...new Set((values || []).map(clean).filter(Boolean))]; }
   function displayName(provider) {
@@ -474,6 +478,7 @@ const agyPicker = (() => {
     const mountedRef = I.useRef(true);
     const timersRef = I.useRef(new Set());
     const seqRef = I.useRef(Object.create(null));
+    const autoQueriedRef = I.useRef(new Set());
 
     const schedule = (fn, ms) => {
       const id = setTimeout(() => {
@@ -499,6 +504,10 @@ const agyPicker = (() => {
 
     const hasChatGpt = providers.some((p) => p.chatGpt);
     const thirdParty = providers.filter((p) => !p.chatGpt);
+    const eligibleThirdPartyIds = thirdParty
+      .filter((p) => !p.officialOpenAi && p.httpsUrl && p.hasApiKey)
+      .map((p) => p.id)
+      .join('\0');
 
     I.useEffect(() => {
       if (!hasChatGpt || !window.Android?.chatGptAuth) {
@@ -518,8 +527,6 @@ const agyPicker = (() => {
       pollStatus(3);
       return () => { cancelled = true; };
     }, [hasChatGpt]);
-
-    if (!hasChatGpt && !thirdParty.length) return null;
 
     const queryProvider = (providerId) => {
       const fetcher = window.Android?.fetchCustomApiUsage;
@@ -551,6 +558,17 @@ const agyPicker = (() => {
       };
       schedule(poll, 120);
     };
+
+    I.useEffect(() => {
+      if (!eligibleThirdPartyIds || typeof window.Android?.fetchCustomApiUsage !== 'function') return;
+      for (const id of eligibleThirdPartyIds.split('\0')) {
+        if (!id || autoQueriedRef.current.has(id)) continue;
+        autoQueriedRef.current.add(id);
+        queryProvider(id);
+      }
+    }, [eligibleThirdPartyIds]);
+
+    if (!hasChatGpt && !thirdParty.length) return null;
 
     const stop = (e) => e.stopPropagation();
     const signedIn = chatGptState?.state === 'signed_in';

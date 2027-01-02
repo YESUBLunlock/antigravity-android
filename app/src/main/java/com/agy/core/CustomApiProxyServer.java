@@ -1230,8 +1230,11 @@ public final class CustomApiProxyServer {
                     writeHeaders(out, 200, "OK", "text/event-stream; charset=utf-8", -1, true);
                     headersWritten = true;
                     BufferedReader reader = new BufferedReader(new InputStreamReader(respIn, StandardCharsets.UTF_8), 1024);
+                    StringBuilder rawCapture = new StringBuilder();
+                    int emittedFrames = 0;
                     String line;
                     while ((line = reader.readLine()) != null) {
+                        appendRawCapture(rawCapture, line);
                         if (!line.startsWith("data:")) continue;
                         String data = line.substring(5).trim();
                         if (data.isEmpty() || "[DONE]".equals(data)) continue;
@@ -1243,16 +1246,29 @@ public final class CustomApiProxyServer {
                             byte[] frame = ("data: " + payloadStr + "\n\n").getBytes(StandardCharsets.UTF_8);
                             out.write(frame);
                             out.flush();
+                            emittedFrames++;
                         }
+                    }
+                    if (emittedFrames == 0) {
+                        tryWriteSseError(out, 502, formatUnexpectedUpstreamError(
+                                "Unexpected Gemini stream response", "no valid SSE data frames", rawCapture.toString()));
+                        return;
                     }
                     out.flush();
                 } else {
                     String respStr = readStreamAsString(respIn).trim();
-                    JSONObject resp = new JSONObject(respStr);
+                    JSONObject resp = parseUpstreamJsonObject("Gemini", respStr);
                     boolean alreadyWrapped = resp.has("response") && resp.optJSONObject("response") != null;
                     sendJson(out, 200, (wrapV1Internal && !alreadyWrapped)
                             ? wrapResponseIfNeeded(resp, true).toString()
                             : resp.toString());
+                }
+            } catch (UpstreamFormatException ufe) {
+                Log.w(TAG, "Gemini unexpected upstream response: " + ufe.getMessage());
+                if (!headersWritten) {
+                    sendJsonError(out, 502, ufe.getMessage());
+                } else {
+                    tryWriteSseError(out, 502, ufe.getMessage());
                 }
             } catch (Exception streamEx) {
                 Log.e(TAG, "Gemini stream read error: " + formatError(streamEx), streamEx);
@@ -1358,10 +1374,17 @@ public final class CustomApiProxyServer {
                     streamOpenAiChatToGemini(respIn, wrapV1Internal, out);
                 } else {
                     String respStr = readStreamAsString(respIn);
-                    JSONObject oai = new JSONObject(respStr);
+                    JSONObject oai = parseUpstreamJsonObject("OpenAI Chat", respStr);
                     JSONObject geminiResp = openAiChatResponseToGemini(oai);
                     sendJson(out, 200, wrapResponseIfNeeded(geminiResp, wrapV1Internal).toString());
                 }
+            }
+        } catch (UpstreamFormatException ufe) {
+            Log.w(TAG, "OpenAI chat unexpected upstream response model=" + model);
+            if (!headersWritten) {
+                sendJsonError(out, 502, ufe.getMessage());
+            } else {
+                tryWriteSseError(out, 502, ufe.getMessage());
             }
         } catch (Exception e) {
             Log.e(TAG, "OpenAI chat proxy failed: " + formatError(e), e);
@@ -1659,6 +1682,64 @@ public final class CustomApiProxyServer {
         return calls;
     }
 
+    private static final int MAX_UNEXPECTED_BODY_CHARS = 4096;
+
+    private static final class UpstreamFormatException extends IOException {
+        UpstreamFormatException(String message) {
+            super(message);
+        }
+    }
+
+    static String clipUnexpectedBody(String raw) {
+        if (raw == null) return "";
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) return "";
+        if (trimmed.length() <= MAX_UNEXPECTED_BODY_CHARS) return trimmed;
+        return trimmed.substring(0, MAX_UNEXPECTED_BODY_CHARS)
+                + "\n...[truncated, total " + trimmed.length() + " chars]";
+    }
+
+    static String formatUnexpectedUpstreamError(String label, String detail, String rawBody) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(label);
+        if (detail != null && !detail.isEmpty()) {
+            sb.append(" (").append(detail).append(")");
+        }
+        String clipped = clipUnexpectedBody(rawBody);
+        if (!clipped.isEmpty()) {
+            sb.append("\nRaw upstream response:\n").append(clipped);
+        }
+        return sb.toString();
+    }
+
+    private static void appendRawCapture(StringBuilder capture, String line) {
+        if (capture == null || line == null || capture.length() >= MAX_UNEXPECTED_BODY_CHARS + 64) return;
+        if (capture.length() > 0) capture.append('\n');
+        int remaining = (MAX_UNEXPECTED_BODY_CHARS + 64) - capture.length();
+        if (line.length() <= remaining) capture.append(line);
+        else capture.append(line, 0, remaining);
+    }
+
+    private static JSONObject parseUpstreamJsonObject(String protocolLabel, String respStr) throws IOException {
+        try {
+            return new JSONObject(respStr == null ? "" : respStr.trim());
+        } catch (Exception e) {
+            throw new UpstreamFormatException(formatUnexpectedUpstreamError(
+                    "Unexpected " + protocolLabel + " response", "non-JSON HTTP 200", respStr));
+        }
+    }
+
+    private static boolean hasSubstantiveGeminiParts(JSONArray parts) {
+        if (parts == null) return false;
+        for (int i = 0; i < parts.length(); i++) {
+            JSONObject part = parts.optJSONObject(i);
+            if (part == null) continue;
+            if (part.has("functionCall") || part.has("inlineData") || part.has("inline_data")) return true;
+            if (!part.optBoolean("thought", false) && !part.optString("text", "").trim().isEmpty()) return true;
+        }
+        return false;
+    }
+
     private static String emptyChatError(String finish, boolean reasoning) {
         String reason = finish == null ? "missing" : finish.matches("stop|length|content_filter|tool_calls|function_call") ? finish : "other";
         return "OpenAI Chat returned no text or tool calls (finish=" + reason + ", reasoning=" + reasoning + ")";
@@ -1668,25 +1749,42 @@ public final class CustomApiProxyServer {
         writeHeaders(out, 200, "OK", "text/event-stream; charset=utf-8", -1, true);
         BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8), 1024);
         Map<Integer, ToolCallAcc> toolAcc = new LinkedHashMap<>();
+        StringBuilder rawCapture = new StringBuilder();
         String lastFinishReason = null;
         JSONObject lastUsage = null;
         boolean hasText = false, hasReasoning = false, sawData = false;
         String line;
         while ((line = reader.readLine()) != null) {
+            appendRawCapture(rawCapture, line);
             // Some relays ignore stream=true and return a single JSON completion or error object.
             if (!sawData && line.trim().startsWith("{")) {
                 StringBuilder body = new StringBuilder(line);
-                while ((line = reader.readLine()) != null) body.append('\n').append(line);
-                JSONObject obj = new JSONObject(body.toString());
+                while ((line = reader.readLine()) != null) {
+                    body.append('\n').append(line);
+                    appendRawCapture(rawCapture, line);
+                }
+                String bodyStr = body.toString();
+                JSONObject obj;
+                try {
+                    obj = new JSONObject(bodyStr);
+                } catch (Exception badJson) {
+                    tryWriteSseError(out, 502, formatUnexpectedUpstreamError(
+                            "Unexpected OpenAI Chat response", "malformed JSON", bodyStr));
+                    return;
+                }
                 if (obj.has("error") && !obj.isNull("error")) {
                     JSONObject errObj = obj.optJSONObject("error");
                     String errMsg = errObj != null ? errObj.optString("message", obj.optString("error")) : obj.optString("error");
                     tryWriteSseError(out, 502, "Upstream OpenAI error: " + errMsg);
                     return;
                 }
-                JSONObject result = openAiChatResponseToGemini(obj);
-                writeSseEvent(out, wrapResponseIfNeeded(result, wrapV1Internal));
-                out.flush();
+                try {
+                    JSONObject result = openAiChatResponseToGemini(obj);
+                    writeSseEvent(out, wrapResponseIfNeeded(result, wrapV1Internal));
+                    out.flush();
+                } catch (IOException emptyOrUnexpected) {
+                    tryWriteSseError(out, 502, emptyOrUnexpected.getMessage());
+                }
                 return;
             }
             if (!line.startsWith("data:")) continue;
@@ -1766,8 +1864,9 @@ public final class CustomApiProxyServer {
             finalParts.put(makeGeminiFunctionCallPart(acc.name, acc.args.toString(), acc.id));
         }
         if (!hasText && finalParts.length() == 0) {
-            String error = emptyChatError(lastFinishReason, hasReasoning);
-            Log.w(TAG, error);
+            String error = formatUnexpectedUpstreamError(
+                    emptyChatError(lastFinishReason, hasReasoning), null, rawCapture.toString());
+            Log.w(TAG, emptyChatError(lastFinishReason, hasReasoning));
             tryWriteSseError(out, 502, error);
             return;
         }
@@ -1831,8 +1930,10 @@ public final class CustomApiProxyServer {
                 return buildGeminiChunk(parts, finishReason, mapOpenAiUsage(oai.optJSONObject("usage")));
         }
         JSONObject first = choices == null ? null : choices.optJSONObject(0);
-        throw new IOException(emptyChatError(first == null ? null : first.optString("finish_reason", null),
-                parts.length() > 0 && parts.getJSONObject(0).optBoolean("thought")));
+        throw new UpstreamFormatException(formatUnexpectedUpstreamError(
+                emptyChatError(first == null ? null : first.optString("finish_reason", null),
+                        parts.length() > 0 && parts.getJSONObject(0).optBoolean("thought")),
+                null, oai.toString()));
     }
 
     // -------------------------------------------------------------------------
@@ -2239,9 +2340,16 @@ public final class CustomApiProxyServer {
                     streamOpenAiResponsesToGemini(respIn, wrapV1Internal, out);
                 } else {
                     String respStr = readStreamAsString(respIn);
-                    JSONObject resp = new JSONObject(respStr);
+                    JSONObject resp = parseUpstreamJsonObject("OpenAI Responses", respStr);
                     sendJson(out, 200, wrapResponseIfNeeded(openAiResponsesToGemini(resp), wrapV1Internal).toString());
                 }
+            }
+        } catch (UpstreamFormatException ufe) {
+            Log.w(TAG, "OpenAI Responses unexpected upstream response model=" + model);
+            if (!headersWritten) {
+                sendJsonError(out, 502, ufe.getMessage());
+            } else {
+                tryWriteSseError(out, 502, ufe.getMessage());
             }
         } catch (Exception e) {
             Log.e(TAG, "OpenAI Responses proxy failed: " + formatError(e), e);
@@ -2498,13 +2606,42 @@ public final class CustomApiProxyServer {
         JSONObject terminalResp = null;
         BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8), 1024);
         StringBuilder data = new StringBuilder();
+        StringBuilder rawCapture = new StringBuilder();
+        boolean sawData = false;
+        boolean emittedSubstantive = false;
         String line;
         while (true) {
             line = reader.readLine();
             boolean eof = (line == null);
             JSONObject ev = null;
             if (!eof) {
+                appendRawCapture(rawCapture, line);
+                if (!sawData && line.trim().startsWith("{")) {
+                    StringBuilder body = new StringBuilder(line);
+                    while ((line = reader.readLine()) != null) {
+                        body.append('\n').append(line);
+                        appendRawCapture(rawCapture, line);
+                    }
+                    String bodyStr = body.toString();
+                    JSONObject obj;
+                    try {
+                        obj = new JSONObject(bodyStr);
+                    } catch (Exception badJson) {
+                        tryWriteSseError(out, 502, formatUnexpectedUpstreamError(
+                                "Unexpected OpenAI Responses response", "malformed JSON", bodyStr));
+                        return;
+                    }
+                    try {
+                        JSONObject converted = openAiResponsesToGemini(obj);
+                        writeSseEvent(out, wrapResponseIfNeeded(converted, wrapV1Internal));
+                        out.flush();
+                    } catch (IOException err) {
+                        tryWriteSseError(out, 502, err.getMessage());
+                    }
+                    return;
+                }
                 if (line.startsWith("data:")) {
+                    sawData = true;
                     String chunk = line.substring(5).trim();
                     if (chunk.isEmpty()) continue;
                     if ("[DONE]".equals(chunk)) {
@@ -2514,6 +2651,7 @@ public final class CustomApiProxyServer {
                             if (ev != null) {
                                 StreamStepResult r = handleOpenAiResponsesStreamEvent(ev, state, wrapV1Internal, out);
                                 if (r.aborted) return;
+                                if (r.emittedSubstantive) emittedSubstantive = true;
                                 if (r.terminalResponse != null) terminalResp = r.terminalResponse;
                                 if (r.finishReason != null) finishReason = r.finishReason;
                                 if (r.usageMeta != null) usageMeta = r.usageMeta;
@@ -2545,6 +2683,7 @@ public final class CustomApiProxyServer {
             if (ev != null) {
                 StreamStepResult r = handleOpenAiResponsesStreamEvent(ev, state, wrapV1Internal, out);
                 if (r.aborted) return;
+                if (r.emittedSubstantive) emittedSubstantive = true;
                 if (r.terminalResponse != null) {
                     terminalResp = r.terminalResponse;
                     if (r.finishReason != null) finishReason = r.finishReason;
@@ -2557,12 +2696,18 @@ public final class CustomApiProxyServer {
             if (eof) break;
         }
         JSONArray remainingParts = state.collectFinalParts(terminalResp, true);
+        if (!emittedSubstantive && !hasSubstantiveGeminiParts(remainingParts)) {
+            tryWriteSseError(out, 502, formatUnexpectedUpstreamError(
+                    "Unexpected OpenAI Responses stream", "no text, tool calls, or images", rawCapture.toString()));
+            return;
+        }
         writeSseEvent(out, wrapResponseIfNeeded(buildGeminiChunk(remainingParts, finishReason, usageMeta), wrapV1Internal));
         out.flush();
     }
 
     private static final class StreamStepResult {
         boolean aborted;
+        boolean emittedSubstantive;
         JSONObject terminalResponse;
         String finishReason;
         JSONObject usageMeta;
@@ -2584,6 +2729,7 @@ public final class CustomApiProxyServer {
             String delta = ev.optString("delta", "");
             if (!delta.isEmpty()) {
                 state.recordTextDelta(textIndex, ev.optString("item_id", ""), delta, false);
+                if (!delta.trim().isEmpty()) step.emittedSubstantive = true;
                 JSONArray parts = new JSONArray();
                 parts.put(new JSONObject().put("text", delta));
                 writeSseEvent(out, wrapResponseIfNeeded(buildGeminiChunk(parts, null, null), wrapV1Internal));
@@ -2602,6 +2748,7 @@ public final class CustomApiProxyServer {
             String delta = ev.optString("delta", "");
             if (!delta.isEmpty()) {
                 state.recordRefusalDelta(textIndex, ev.optString("item_id", ""), delta, false);
+                if (!delta.trim().isEmpty()) step.emittedSubstantive = true;
                 JSONArray parts = new JSONArray();
                 parts.put(new JSONObject().put("text", delta));
                 writeSseEvent(out, wrapResponseIfNeeded(buildGeminiChunk(parts, null, null), wrapV1Internal));
@@ -2625,6 +2772,7 @@ public final class CustomApiProxyServer {
                 appendResponsesItemParts(item, parts, includeText, includeRefusal);
                 state.markItemEmitted(item, outputIndex);
                 if (parts.length() > 0) {
+                    if (hasSubstantiveGeminiParts(parts)) step.emittedSubstantive = true;
                     writeSseEvent(out, wrapResponseIfNeeded(buildGeminiChunk(parts, null, null), wrapV1Internal));
                 }
             }
@@ -2642,6 +2790,10 @@ public final class CustomApiProxyServer {
     }
 
     static JSONObject openAiResponsesToGemini(JSONObject resp) throws Exception {
+        if (resp != null && resp.has("error") && !resp.isNull("error")) {
+            throw new UpstreamFormatException(formatUnexpectedUpstreamError(
+                    "Upstream OpenAI Responses error", extractResponsesErrorMessage(resp, ""), resp.toString()));
+        }
         JSONArray parts = new JSONArray();
         JSONArray output = resp != null ? resp.optJSONArray("output") : null;
         if (output != null) {
@@ -2652,6 +2804,11 @@ public final class CustomApiProxyServer {
             JSONObject p = new JSONObject();
             p.put("text", resp.optString("output_text", ""));
             parts.put(p);
+        }
+        if (!hasSubstantiveGeminiParts(parts)) {
+            throw new UpstreamFormatException(formatUnexpectedUpstreamError(
+                    "Unexpected OpenAI Responses payload", "no text, tool calls, or images",
+                    resp != null ? resp.toString() : ""));
         }
         return buildGeminiChunk(parts, mapResponsesFinishReason(resp),
                 resp != null ? mapOpenAiUsage(resp.optJSONObject("usage")) : null);
@@ -3645,9 +3802,16 @@ public final class CustomApiProxyServer {
                     streamAnthropicToGemini(respIn, wrapV1Internal, out);
                 } else {
                     String respStr = readStreamAsString(respIn);
-                    JSONObject resp = new JSONObject(respStr);
+                    JSONObject resp = parseUpstreamJsonObject("Anthropic", respStr);
                     sendJson(out, 200, wrapResponseIfNeeded(anthropicResponseToGemini(resp), wrapV1Internal).toString());
                 }
+            }
+        } catch (UpstreamFormatException ufe) {
+            Log.w(TAG, "Anthropic unexpected upstream response model=" + model);
+            if (!headersWritten) {
+                sendJsonError(out, 502, ufe.getMessage());
+            } else {
+                tryWriteSseError(out, 502, ufe.getMessage());
             }
         } catch (Exception e) {
             Log.e(TAG, "Anthropic proxy failed: " + formatError(e), e);
@@ -4266,14 +4430,43 @@ public final class CustomApiProxyServer {
         writeHeaders(out, 200, "OK", "text/event-stream; charset=utf-8", -1, true);
         BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8), 1024);
         Map<Integer, ToolCallAcc> toolAcc = new LinkedHashMap<>();
+        StringBuilder rawCapture = new StringBuilder();
         int inputTokens = 0;
         int cacheCreationTokens = 0;
         int cacheReadTokens = 0;
         int outputTokens = 0;
+        boolean sawData = false;
+        boolean emittedSubstantive = false;
         String finishReason = "STOP";
         String line;
         while ((line = reader.readLine()) != null) {
+            appendRawCapture(rawCapture, line);
+            if (!sawData && line.trim().startsWith("{")) {
+                StringBuilder body = new StringBuilder(line);
+                while ((line = reader.readLine()) != null) {
+                    body.append('\n').append(line);
+                    appendRawCapture(rawCapture, line);
+                }
+                String bodyStr = body.toString();
+                JSONObject obj;
+                try {
+                    obj = new JSONObject(bodyStr);
+                } catch (Exception badJson) {
+                    tryWriteSseError(out, 502, formatUnexpectedUpstreamError(
+                            "Unexpected Anthropic response", "malformed JSON", bodyStr));
+                    return;
+                }
+                try {
+                    JSONObject converted = anthropicResponseToGemini(obj);
+                    writeSseEvent(out, wrapResponseIfNeeded(converted, wrapV1Internal));
+                    out.flush();
+                } catch (IOException err) {
+                    tryWriteSseError(out, 502, err.getMessage());
+                }
+                return;
+            }
             if (!line.startsWith("data:")) continue;
+            sawData = true;
             String data = line.substring(5).trim();
             if (data.isEmpty()) continue;
             JSONObject ev;
@@ -4316,6 +4509,7 @@ public final class CustomApiProxyServer {
                 if ("text_delta".equals(dt)) {
                     String text = delta.optString("text", "");
                     if (!text.isEmpty()) {
+                        if (!text.trim().isEmpty()) emittedSubstantive = true;
                         JSONArray parts = new JSONArray();
                         JSONObject p = new JSONObject();
                         p.put("text", text);
@@ -4342,6 +4536,7 @@ public final class CustomApiProxyServer {
                 int idx = ev.optInt("index", 0);
                 ToolCallAcc acc = toolAcc.remove(idx);
                 if (acc != null && acc.name != null && !acc.name.isEmpty()) {
+                    emittedSubstantive = true;
                     JSONArray parts = new JSONArray();
                     parts.put(makeGeminiFunctionCallPart(acc.name, acc.args.toString(), acc.id));
                     writeSseEvent(out, wrapResponseIfNeeded(buildGeminiChunk(parts, null, null), wrapV1Internal));
@@ -4381,8 +4576,14 @@ public final class CustomApiProxyServer {
                 pendingParts.put(makeGeminiFunctionCallPart(acc.name, acc.args.toString(), acc.id));
             }
             if (pendingParts.length() > 0) {
+                emittedSubstantive = true;
                 writeSseEvent(out, wrapResponseIfNeeded(buildGeminiChunk(pendingParts, null, null), wrapV1Internal));
             }
+        }
+        if (!emittedSubstantive) {
+            tryWriteSseError(out, 502, formatUnexpectedUpstreamError(
+                    "Unexpected Anthropic stream", "no text or tool calls", rawCapture.toString()));
+            return;
         }
         Log.i(TAG, "Anthropic usage in=" + inputTokens + " cacheCreate=" + cacheCreationTokens
                 + " cacheRead=" + cacheReadTokens + " out=" + outputTokens);
@@ -4399,8 +4600,13 @@ public final class CustomApiProxyServer {
     }
 
     static JSONObject anthropicResponseToGemini(JSONObject resp) throws Exception {
+        if (resp != null && ("error".equals(resp.optString("type", "")) || (resp.has("error") && !resp.isNull("error")))) {
+            JSONObject errObj = resp.optJSONObject("error");
+            String msg = errObj != null ? errObj.optString("message", resp.optString("error", "")) : resp.optString("error", "");
+            throw new UpstreamFormatException(formatUnexpectedUpstreamError("Upstream Anthropic error", msg, resp.toString()));
+        }
         JSONArray parts = new JSONArray();
-        JSONArray content = resp.optJSONArray("content");
+        JSONArray content = resp != null ? resp.optJSONArray("content") : null;
         if (content != null) {
             for (int i = 0; i < content.length(); i++) {
                 JSONObject b = content.optJSONObject(i);
@@ -4423,6 +4629,11 @@ public final class CustomApiProxyServer {
                             b.optString("id", "")));
                 }
             }
+        }
+        if (!hasSubstantiveGeminiParts(parts)) {
+            throw new UpstreamFormatException(formatUnexpectedUpstreamError(
+                    "Unexpected Anthropic response", "no text or tool calls",
+                    resp != null ? resp.toString() : ""));
         }
         String sr = resp.optString("stop_reason", "");
         String fr = "max_tokens".equals(sr) ? "MAX_TOKENS" : ("refusal".equals(sr) ? "SAFETY" : "STOP");
