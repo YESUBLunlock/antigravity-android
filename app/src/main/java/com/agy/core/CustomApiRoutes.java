@@ -24,16 +24,18 @@ public final class CustomApiRoutes {
     final String executorKey;
     final int plannerValue;
     final int executorValue;
+    final boolean subagentOverride;
 
     private CustomApiRoutes(String model, String providerId, String executor, String executorId, String thinkingLevel,
                             boolean nativeExecutor, String plannerId, String plannerKey, String executorKey,
-                            int plannerValue, int executorValue) {
+                            int plannerValue, int executorValue, boolean subagentOverride) {
         this.nativeExecutor = nativeExecutor;
         this.plannerId = plannerId;
         this.plannerKey = plannerKey;
         this.executorKey = executorKey;
         this.plannerValue = plannerValue;
         this.executorValue = executorValue;
+        this.subagentOverride = subagentOverride;
         this.model = model;
         this.thinkingLevel = thinkingLevel == null ? "" : thinkingLevel;
         this.providerId = providerId == null ? "" : providerId;
@@ -60,9 +62,20 @@ public final class CustomApiRoutes {
         return register(model, providerId, executor, executorId, thinkingLevel, false, "", "", "", 0, 0);
     }
 
+    public static synchronized String registerSubagent(String model, String providerId, String thinkingLevel) {
+        return registerInternal(model, providerId, "", "", thinkingLevel, false, "", "", "", 0, 0, true);
+    }
+
     public static synchronized String register(String model, String providerId, String executor, String executorId,
             String thinkingLevel, boolean nativeExecutor, String plannerId, String plannerKey, String executorKey,
             int plannerValue, int executorValue) {
+        return registerInternal(model, providerId, executor, executorId, thinkingLevel,
+                nativeExecutor, plannerId, plannerKey, executorKey, plannerValue, executorValue, false);
+    }
+
+    private static synchronized String registerInternal(String model, String providerId, String executor, String executorId,
+            String thinkingLevel, boolean nativeExecutor, String plannerId, String plannerKey, String executorKey,
+            int plannerValue, int executorValue, boolean subagentOverride) {
         String cleanThinking = thinkingLevel == null || thinkingLevel.trim().isEmpty()
                 ? "" : CustomApiPrefs.normalizeThinkingLevel(thinkingLevel);
         if (model == null || model.trim().isEmpty() || providerId == null || providerId.trim().isEmpty()) return "";
@@ -80,13 +93,14 @@ public final class CustomApiRoutes {
                     && r.nativeExecutor == nativeExecutor && r.plannerId.equals(plannerId)
                     && r.plannerKey.equals(plannerKey) && r.executorKey.equals(executorKey)
                     && r.plannerValue == plannerValue && r.executorValue == executorValue
+                    && r.subagentOverride == subagentOverride
                     && r.thinkingLevel.equals(cleanThinking) && r.executor.equals(cleanExecutor) && r.executorId.equals(cleanExecutorId)) { key = entry.getKey(); break; }
         }
         if (key == null) {
             key = UUID.randomUUID().toString();
             if (routes.size() >= 1024) routes.remove(routes.keySet().iterator().next());
             routes.put(key, new CustomApiRoutes(cleanModel, cleanProvider, cleanExecutor, cleanExecutorId, cleanThinking,
-                    nativeExecutor, plannerId, plannerKey, executorKey, plannerValue, executorValue));
+                    nativeExecutor, plannerId, plannerKey, executorKey, plannerValue, executorValue, subagentOverride));
         } else routes.get(key);
         return "[[agy-route:" + key + "]]";
     }
@@ -96,7 +110,8 @@ public final class CustomApiRoutes {
         if (system == null) system = request.optJSONObject("system_instruction");
         JSONArray parts = system == null ? null : system.optJSONArray("parts");
         if (parts == null) return null;
-        CustomApiRoutes found = null;
+        CustomApiRoutes sessionRoute = null;
+        CustomApiRoutes subagentRoute = null;
         for (int i = parts.length() - 1; i >= 0; --i) {
             JSONObject part = parts.optJSONObject(i);
             if (part == null) continue;
@@ -106,18 +121,29 @@ public final class CustomApiRoutes {
             while (matcher.find()) {
                 CustomApiRoutes route;
                 synchronized (CustomApiRoutes.class) { route = routes.get(matcher.group(1)); }
-                if (route == null || (found != null && route != found)) {
+                if (route == null) {
                     throw new IllegalArgumentException("Expired or conflicting custom API selection");
                 }
-                found = route;
+                if (route.subagentOverride) {
+                    if (subagentRoute != null && subagentRoute != route) {
+                        throw new IllegalArgumentException("Conflicting subagent custom API selection");
+                    }
+                    subagentRoute = route;
+                } else {
+                    if (sessionRoute != null && sessionRoute != route) {
+                        throw new IllegalArgumentException("Expired or conflicting custom API selection");
+                    }
+                    sessionRoute = route;
+                }
             }
             String clean = matcher.replaceAll("");
             if (clean.trim().isEmpty() && part.length() == 1) parts.remove(i);
             else part.put("text", clean);
         }
-        if (found != null && parts.length() == 0) {
+        CustomApiRoutes effective = subagentRoute != null ? subagentRoute : sessionRoute;
+        if (effective != null && parts.length() == 0) {
             request.remove("systemInstruction"); request.remove("system_instruction");
         }
-        return found;
+        return effective;
     }
 }

@@ -36,6 +36,7 @@ public final class OnboardingSeeder {
     public static final String SEED_TEMPLATE_UUID = "5b21c18a-32a1-46bf-95f3-19a809c25df0";
     // Exact hashes of unmodified upstream and fork templates.
     static final Set<String> KNOWN_BUNDLED_AGENTS_SHA256 = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+            "f03a614045db9ad74707bd67266b72ffa141816f8c22bb24c2b86dda113ecc77", // v2.43.10-fix1..fix12 (rev 3)
             "d991b5f4b67ad370ad39b19445a3e4897a2efc32fb8b42d1a2434e6b908e5da5", // v2.41.2-fix8
             "b94a2da92d21aeccc1e8c3872090f2b47ca75266e8713d585d42b3a0ac7e25e6", // upstream v2.43.10
             "273cd8227d5cb935e586c343526203458daaf91e084f19b78652cd310801b49d", // v2.43.9

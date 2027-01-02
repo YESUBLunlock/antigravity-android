@@ -1,4 +1,4 @@
-<!-- agy-agents-rev: 3 -->
+<!-- agy-agents-rev: 4 -->
 # Antigravity Android Agent Rules & Environment Guidelines
 
 > [!NOTE]
@@ -120,3 +120,20 @@
   agy-daemon clear
   tail -n 50 "$HOME/.gemini/antigravity-app/daemon/daemon.log"
   ```
+
+---
+
+## 7. Custom API Subagent Routing (`agy-custom-models`)
+
+When Custom API providers are enabled, `CustomApiProxyServer` exposes an authenticated local control plane via `agy-custom-models` (in `$HOME/runtime/bin`):
+
+- **List enabled custom models (sanitized, zero secrets):**
+  ```bash
+  agy-custom-models list
+  ```
+- **Request a host-issued opaque subagent route handle:**
+  ```bash
+  agy-custom-models route --model <model_id> [--provider <provider_id>] [--thinking auto|off|minimal|low|medium|high|xhigh] [--marker-only]
+  ```
+- **Dispatch a subagent onto that custom model:** Include the returned `[[agy-route:<uuid>]]` marker verbatim in `define_subagent.SystemPrompt`, then launch it with `invoke_subagent` (using a valid native enum such as `inherit` for `Model`). The proxy strips all route markers before forwarding and overrides any inherited parent custom route for that subagent without triggering HTTP 409.
+- **Security rules:** Never read `agy_custom_api_prefs.xml`, never print `AGY_CUSTOM_API_TOKEN`, never forge `[[agy-route:...]]` markers, and never pass custom model IDs to `invoke_subagent.Model`.

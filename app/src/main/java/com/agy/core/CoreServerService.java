@@ -197,8 +197,11 @@ public final class CoreServerService extends Service {
         if (CustomApiPrefs.needsProxy(this)) {
             customApiProxy = new CustomApiProxyServer(this);
             CoreRuntimeState.customApiProxyUrl = customApiProxy.start();
+            CoreRuntimeState.customApiControlToken = CoreRuntimeState.customApiProxyUrl != null
+                    ? customApiProxy.getControlToken() : null;
         } else {
             CoreRuntimeState.customApiProxyUrl = null;
+            CoreRuntimeState.customApiControlToken = null;
         }
 
         supervisor = new CoreProcessSupervisor(this, runtime, openUrlWatcher);
@@ -236,6 +239,7 @@ public final class CoreServerService extends Service {
             customApiProxy = null;
         }
         CoreRuntimeState.customApiProxyUrl = null;
+        CoreRuntimeState.customApiControlToken = null;
         if (usbOtgBridge != null) {
             usbOtgBridge.stop();
         }

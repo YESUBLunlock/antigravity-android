@@ -24,6 +24,7 @@ import java.net.URL;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -57,9 +58,14 @@ public final class CustomApiProxyServer {
     private static final int CONTROL_PLANE_READ_TIMEOUT_MS = 8_000;
     private static final long MODELS_CACHE_TTL_MS = 5 * 60_000L;
     private static final int MAX_REQUEST_BODY_BYTES = 64 * 1024 * 1024;
+    private static final int MAX_CONTROL_BODY_BYTES = 64 * 1024;
     private static final int MAX_HEADER_LINE_BYTES = 64 * 1024;
+    private static final String CONTROL_PREFIX = "/_agy/custom-api/";
+    private static final String CONTROL_TOKEN_HEADER = "x-agy-custom-api-token";
 
     private final Context appContext;
+    private final String controlToken;
+    private final byte[] controlTokenBytes;
     private final AtomicBoolean running = new AtomicBoolean(false);
     private ServerSocket serverSocket;
     private ExecutorService executor;
@@ -70,6 +76,32 @@ public final class CustomApiProxyServer {
 
     public CustomApiProxyServer(Context context) {
         this.appContext = context.getApplicationContext();
+        this.controlToken = generateControlToken();
+        this.controlTokenBytes = this.controlToken.getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static String generateControlToken() {
+        byte[] raw = new byte[24];
+        new SecureRandom().nextBytes(raw);
+        char[] hex = "0123456789abcdef".toCharArray();
+        char[] out = new char[raw.length * 2];
+        for (int i = 0; i < raw.length; i++) {
+            int v = raw[i] & 0xFF;
+            out[i * 2] = hex[v >>> 4];
+            out[i * 2 + 1] = hex[v & 0x0F];
+        }
+        return new String(out);
+    }
+
+    public String getControlToken() {
+        return controlToken;
+    }
+
+    private boolean isAuthorizedControl(Map<String, String> headers) {
+        if (headers == null) return false;
+        String supplied = headers.get(CONTROL_TOKEN_HEADER);
+        if (supplied == null || supplied.isEmpty()) return false;
+        return MessageDigest.isEqual(controlTokenBytes, supplied.getBytes(StandardCharsets.UTF_8));
     }
 
     public synchronized String start() {
@@ -200,6 +232,12 @@ public final class CustomApiProxyServer {
             return;
         }
 
+        // Local authenticated agent control plane. Never forward /_agy/* upstream.
+        if (path.startsWith("/_agy/")) {
+            handleControlEndpoint(method, path, headers, bodyBytes, out);
+            return;
+        }
+
         // Only explicit Custom API selections use the relay. Keep the official catalog intact.
         boolean isV1Internal = path.startsWith("/v1internal:");
         if ("/v1internal:fetchAvailableModels".equals(path)) {
@@ -309,6 +347,11 @@ public final class CustomApiProxyServer {
             sendJsonError(out, 503, "Custom API provider is unavailable");
             return;
         }
+        if (route.subagentOverride && !CustomApiPrefs.providerAllowsModel(appContext, route.providerId, route.model)) {
+            Log.w(TAG, "503 Subagent custom API model unavailable provider=" + route.providerId + " model=" + route.model);
+            sendJsonError(out, 503, "Custom API model is unavailable for the selected provider");
+            return;
+        }
         boolean isOrchestrator = route.nativeExecutor || !route.executor.isEmpty();
         boolean execute = false;
         if (isOrchestrator) {
@@ -393,6 +436,145 @@ public final class CustomApiProxyServer {
         } else {
             handleOpenAiChat(geminiReq, baseUrl, apiKey, effectiveModel, thinkingLevel, isStream, isV1InternalGen, out);
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // 0. Authenticated local agent control plane (/_agy/custom-api/*)
+    // -------------------------------------------------------------------------
+
+    private void handleControlEndpoint(String method, String path, Map<String, String> headers,
+                                       byte[] bodyBytes, OutputStream out) throws IOException {
+        if (!isAuthorizedControl(headers)) {
+            sendJsonError(out, 403, "Unauthorized custom API control request");
+            return;
+        }
+        if ((CONTROL_PREFIX + "models").equals(path)) {
+            if (!"GET".equals(method)) {
+                sendJsonError(out, 405, "Method not allowed");
+                return;
+            }
+            try {
+                JSONObject resp = new JSONObject();
+                resp.put("ok", true);
+                resp.put("proxyActive", true);
+                resp.put("providers", CustomApiPrefs.getEnabledProvidersForAgent(appContext));
+                sendJson(out, 200, resp.toString());
+            } catch (Exception e) {
+                sendJsonError(out, 500, "Failed to build custom model catalog");
+            }
+            return;
+        }
+        if ((CONTROL_PREFIX + "subagent-route").equals(path)) {
+            if (!"POST".equals(method)) {
+                sendJsonError(out, 405, "Method not allowed");
+                return;
+            }
+            DecodedBody decoded;
+            try {
+                decoded = decodeRequestBody(bodyBytes, headers, MAX_CONTROL_BODY_BYTES);
+            } catch (IOException ex) {
+                sendJsonError(out, 400, "Invalid control request body");
+                return;
+            }
+            if (decoded.bytes.length > MAX_CONTROL_BODY_BYTES) {
+                sendJsonError(out, 400, "Control request body too large");
+                return;
+            }
+            JSONObject req;
+            try {
+                String raw = decoded.bytes.length > 0 ? new String(decoded.bytes, StandardCharsets.UTF_8) : "{}";
+                req = new JSONObject(raw);
+            } catch (Exception e) {
+                sendJsonError(out, 400, "Invalid JSON body");
+                return;
+            }
+            String providerId = req.optString("providerId", "").trim();
+            String model = req.optString("model", "").trim();
+            if (model.isEmpty()) {
+                sendJsonError(out, 400, "Missing required field: model");
+                return;
+            }
+            String rawThinking = req.has("thinkingLevel") && !req.isNull("thinkingLevel")
+                    ? req.optString("thinkingLevel", "").trim() : "";
+            String cleanThinking = "";
+            if (!rawThinking.isEmpty()) {
+                if (!CustomApiPrefs.isValidThinkingLevel(rawThinking)) {
+                    sendJsonError(out, 400, "Invalid thinkingLevel (expected auto, off, minimal, low, medium, high, or xhigh)");
+                    return;
+                }
+                cleanThinking = CustomApiPrefs.normalizeThinkingLevel(rawThinking);
+            }
+
+            JSONObject provider;
+            if (!providerId.isEmpty()) {
+                provider = CustomApiPrefs.snapshotProvider(appContext, providerId);
+                if (provider == null) {
+                    sendJsonError(out, 404, "Custom API provider not found or disabled");
+                    return;
+                }
+                if (!CustomApiPrefs.providerAllowsModel(appContext, providerId, model)) {
+                    sendJsonError(out, 403, "Model is not enabled for the specified provider");
+                    return;
+                }
+            } else {
+                List<JSONObject> matches = CustomApiPrefs.findEnabledProvidersAllowingModel(appContext, model);
+                if (matches.isEmpty()) {
+                    sendJsonError(out, 404, "Model not found in any enabled custom API provider");
+                    return;
+                }
+                if (matches.size() > 1) {
+                    try {
+                        JSONObject err = new JSONObject();
+                        JSONObject inner = new JSONObject();
+                        inner.put("code", 409);
+                        inner.put("message", "Model matches multiple enabled providers; specify providerId");
+                        inner.put("status", "INVALID_ARGUMENT");
+                        JSONArray candidates = new JSONArray();
+                        for (JSONObject m : matches) {
+                            candidates.put(new JSONObject()
+                                    .put("id", m.optString("id", ""))
+                                    .put("name", m.optString("name", "")));
+                        }
+                        inner.put("matchingProviders", candidates);
+                        err.put("error", inner);
+                        sendJson(out, 409, err.toString());
+                    } catch (Exception e) {
+                        sendJsonError(out, 409, "Model matches multiple enabled providers; specify providerId");
+                    }
+                    return;
+                }
+                provider = matches.get(0);
+                providerId = provider.optString("id", "");
+            }
+
+            String marker = CustomApiRoutes.registerSubagent(model, providerId, cleanThinking);
+            if (marker == null || marker.isEmpty()) {
+                sendJsonError(out, 500, "Failed to register subagent route");
+                return;
+            }
+            try {
+                String protocol = provider.optString("protocol", CustomApiPrefs.PROTOCOL_AUTO);
+                String baseUrl = provider.optString("baseUrl", "");
+                String effectiveThinking = !cleanThinking.isEmpty()
+                        ? cleanThinking
+                        : provider.optString("thinkingLevel", CustomApiPrefs.THINKING_AUTO);
+                JSONObject resp = new JSONObject();
+                resp.put("ok", true);
+                resp.put("providerId", providerId);
+                resp.put("providerName", provider.optString("name", ""));
+                resp.put("protocol", protocol);
+                resp.put("resolvedProtocol", CustomApiPrefs.resolveProtocol(protocol, baseUrl, model));
+                resp.put("model", model);
+                resp.put("thinkingLevel", effectiveThinking);
+                resp.put("marker", marker);
+                resp.put("usage", "Include marker verbatim in define_subagent.SystemPrompt before calling invoke_subagent.");
+                sendJson(out, 200, resp.toString());
+            } catch (Exception e) {
+                sendJsonError(out, 500, "Failed to format subagent route response");
+            }
+            return;
+        }
+        sendJsonError(out, 404, "Unknown custom API control endpoint");
     }
 
     // -------------------------------------------------------------------------
@@ -4922,6 +5104,8 @@ public final class CustomApiProxyServer {
             case 401: return "Unauthorized";
             case 403: return "Forbidden";
             case 404: return "Not Found";
+            case 405: return "Method Not Allowed";
+            case 409: return "Conflict";
             case 429: return "Too Many Requests";
             case 502: return "Bad Gateway";
             case 503: return "Service Unavailable";

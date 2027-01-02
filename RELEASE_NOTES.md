@@ -1,5 +1,18 @@
 # Release Notes
 
+## v2.43.10-fix13 (versionCode 94)
+
+Added a host-controlled sanitized Custom API model catalog and dynamic subagent custom-model routing across both standard and region-bypass editions, allowing lead agents to discover enabled custom models without touching stored credentials and dispatch subagents to any enabled Custom API provider, model, and thinking level.
+
+### What's Changed
+
+- **Authenticated local Custom API control plane (`/_agy/custom-api/*`):** Added a per-boot 192-bit `SecureRandom` capability token in `CustomApiProxyServer` (`CoreRuntimeState.customApiControlToken`, wired by `CoreServerService` and exported to the core via `AGY_CUSTOM_API_URL` and `AGY_CUSTOM_API_TOKEN` in `CoreEnvironment`). Added two strictly local, constant-time-authenticated endpoints (`X-Agy-Custom-Api-Token`, never forwarded upstream):
+  - `GET /_agy/custom-api/models`: returns only enabled providers (`CustomApiPrefs.getEnabledProvidersForAgent`) with hostname-only `host`, protocol, allowed `models` list, and orchestrator/thinking metadata—never exposing API keys, OAuth tokens, full URL paths, or disabled providers.
+  - `POST /_agy/custom-api/subagent-route`: validates provider enabled status, model allowlist membership, and thinking level (`auto`/`off`/`minimal`/`low`/`medium`/`high`/`xhigh`), supports automatic unique-provider resolution or explicit `providerId` disambiguation (returning HTTP 409 with `matchingProviders` on ambiguity), and issues an opaque in-memory handle (`[[agy-route:<uuid>]]`).
+- **Subagent override routing without HTTP 409:** Extended `CustomApiRoutes` with `registerSubagent(...)` (`subagentOverride = true`) so `CustomApiRoutes.take(...)` still scans only `systemInstruction` (never `contents[]`), strips all markers cleanly, and lets a single valid subagent override handle supersede an inherited parent session/orchestrator route across Native, Custom Single-Model, Hybrid Custom+Native Orchestrator, and Pure Custom Dual-Model Orchestrator sessions while keeping conflicting, expired, forged, or revoked handles fail-closed (HTTP 409/503).
+- **Bundled `agy-custom-models` CLI helper & agent docs:** Installed `$HOME/runtime/bin/agy-custom-models` in `ShellBridgeInstaller` (supporting `list` and `route --model <id> [--provider <id>] [--thinking <level>] [--marker-only]` via `python3` with a zero-cmdline-secret `curl -K -` fallback). Updated bundled `core/seed/AGENTS.md` and `config/AGENTS.md` to `rev: 4` and added the `rev: 3` SHA-256 to `OnboardingSeeder.KNOWN_BUNDLED_AGENTS_SHA256` for seamless unmodified upgrades.
+- **Offline & loopback regression tests:** Added `tools/tests/CustomApiSubagentRoutingTest.java` verifying control-plane auth, sanitized catalog isolation, provider disambiguation, cross-provider/multi-mode subagent overrides, thinking-level propagation, and fail-closed revocation, alongside end-to-end loopback `agy-custom-models` CLI verification for both `python3` and `curl` fallback paths.
+
 ## v2.43.10-fix12 (versionCode 93)
 
 Hardened the frontend media/attachment pipeline and local proxy streaming, `Content-Encoding` handling, and latency telemetry across both standard and region-bypass editions.

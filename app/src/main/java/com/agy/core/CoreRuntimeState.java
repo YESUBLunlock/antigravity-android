@@ -35,6 +35,8 @@ public final class CoreRuntimeState {
 
     /** Loopback URL of CustomApiProxyServer when active, null otherwise. */
     public static volatile String customApiProxyUrl = null;
+    /** Per-boot capability token for CustomApiProxyServer's local agent control endpoints. */
+    public static volatile String customApiControlToken = null;
 
     /** Real-time core PID & Remote Control V2 state tracked directly from core log stream (zero disk polling). */
     public static volatile int corePid = 0;

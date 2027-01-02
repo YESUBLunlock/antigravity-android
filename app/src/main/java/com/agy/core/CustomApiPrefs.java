@@ -10,6 +10,7 @@ import org.json.JSONObject;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -101,6 +102,14 @@ public final class CustomApiPrefs {
         if (THINKING_OFF.equals(v) || THINKING_MINIMAL.equals(v) || THINKING_LOW.equals(v)
                 || THINKING_MEDIUM.equals(v) || THINKING_HIGH.equals(v) || THINKING_XHIGH.equals(v)) return v;
         return THINKING_AUTO;
+    }
+
+    public static boolean isValidThinkingLevel(String level) {
+        if (level == null) return false;
+        String v = level.trim().toLowerCase(Locale.US);
+        return THINKING_AUTO.equals(v) || THINKING_OFF.equals(v) || THINKING_MINIMAL.equals(v)
+                || THINKING_LOW.equals(v) || THINKING_MEDIUM.equals(v)
+                || THINKING_HIGH.equals(v) || THINKING_XHIGH.equals(v);
     }
 
     public static String normalizeOrchestratorMode(String mode) {
@@ -259,6 +268,89 @@ public final class CustomApiPrefs {
             }
         }
         return out.toString();
+    }
+
+    private static JSONArray collectAllowedModels(JSONObject p) {
+        LinkedHashSet<String> seen = new LinkedHashSet<>();
+        String modelOverride = cleanModel(p.optString("modelOverride", ""));
+        if (!modelOverride.isEmpty()) seen.add(modelOverride);
+        String orchestratorModel = cleanModel(p.optString("orchestratorModel", ""));
+        if (!orchestratorModel.isEmpty()) seen.add(orchestratorModel);
+        if (!"native".equals(p.optString("executorSource"))) {
+            String executorModel = cleanModel(p.optString("executorModel", ""));
+            if (!executorModel.isEmpty()) seen.add(executorModel);
+        }
+        JSONArray catalog = cleanCatalog(p.opt("catalog"));
+        for (int i = 0; i < catalog.length(); i++) {
+            String id = cleanModel(catalog.optString(i, ""));
+            if (!id.isEmpty()) seen.add(id);
+        }
+        JSONArray out = new JSONArray();
+        for (String id : seen) out.put(id);
+        return out;
+    }
+
+    private static String extractHostOnly(String baseUrl) {
+        if (baseUrl == null || baseUrl.isEmpty()) return "";
+        try {
+            String host = new URI(baseUrl).getHost();
+            return host == null ? "" : host;
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    /**
+     * Sanitized catalog of enabled providers and their allowed models for local agent routing.
+     * Never exposes API keys, OAuth credentials, full URL paths, or disabled providers.
+     */
+    public static JSONArray getEnabledProvidersForAgent(Context context) {
+        JSONArray out = new JSONArray();
+        synchronized (LOCK) {
+            for (JSONObject p : readInternal(context)) {
+                String baseUrl = p.optString("baseUrl", "");
+                if (!p.optBoolean("enabled", false) || baseUrl.isEmpty()) continue;
+                JSONObject pub = new JSONObject();
+                try {
+                    String protocol = p.optString("protocol", PROTOCOL_AUTO);
+                    boolean nativeExec = "native".equals(p.optString("executorSource"));
+                    pub.put("id", p.optString("id", ""));
+                    pub.put("name", p.optString("name", ""));
+                    pub.put("protocol", protocol);
+                    pub.put("resolvedProtocol", resolveProtocol(protocol, baseUrl, p.optString("modelOverride", "")));
+                    pub.put("host", extractHostOnly(baseUrl));
+                    pub.put("thinkingLevel", p.optString("thinkingLevel", THINKING_AUTO));
+                    pub.put("modelOverride", cleanModel(p.optString("modelOverride", "")));
+                    pub.put("orchestratorModel", cleanModel(p.optString("orchestratorModel", "")));
+                    pub.put("executorSource", nativeExec ? "native" : "custom");
+                    pub.put("executorModel", nativeExec ? "" : cleanModel(p.optString("executorModel", "")));
+                    pub.put("nativeExecutorId", nativeExec ? cleanModel(p.optString("nativeExecutorId", "")) : "");
+                    pub.put("models", collectAllowedModels(p));
+                } catch (Throwable ignored) { }
+                out.put(pub);
+            }
+        }
+        return out;
+    }
+
+    public static List<JSONObject> findEnabledProvidersAllowingModel(Context context, String model) {
+        List<JSONObject> matches = new ArrayList<>();
+        String wanted = cleanModel(model);
+        if (wanted.isEmpty()) return matches;
+        synchronized (LOCK) {
+            for (JSONObject p : readInternal(context)) {
+                String baseUrl = p.optString("baseUrl", "");
+                if (!p.optBoolean("enabled", false) || baseUrl.isEmpty()) continue;
+                JSONArray allowed = collectAllowedModels(p);
+                for (int i = 0; i < allowed.length(); i++) {
+                    if (wanted.equals(allowed.optString(i, ""))) {
+                        try { matches.add(new JSONObject(p.toString())); } catch (Throwable ignored) { }
+                        break;
+                    }
+                }
+            }
+        }
+        return matches;
     }
 
     public static boolean isEnabled(Context context) {

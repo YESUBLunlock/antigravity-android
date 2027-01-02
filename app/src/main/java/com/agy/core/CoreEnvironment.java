@@ -82,6 +82,12 @@ public final class CoreEnvironment {
             env.put("CLOUD_CODE_URL", effectiveCloudCodeUrl);
             env.put("GOOGLE_GEMINI_BASE_URL", effectiveApiUrl);
             env.put("GOOGLE_VERTEX_BASE_URL", effectiveApiUrl);
+            String proxyUrl = CoreRuntimeState.customApiProxyUrl;
+            String controlToken = CoreRuntimeState.customApiControlToken;
+            if (proxyUrl != null && !proxyUrl.isEmpty() && controlToken != null && !controlToken.isEmpty()) {
+                env.put("AGY_CUSTOM_API_URL", proxyUrl);
+                env.put("AGY_CUSTOM_API_TOKEN", controlToken);
+            }
             // The proxy owns provider keys; native OAuth/BYOK stay unchanged.
             Log.i(TAG, "core env: custom API endpoint=" + effectiveApiUrl);
         }
