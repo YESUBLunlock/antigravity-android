@@ -1,5 +1,17 @@
 # Release Notes
 
+## v2.43.10-fix17 (versionCode 98)
+
+Added a dedicated, full-language Content Safety Filter card that intercepts Gemini / content safety filter blocks and displays a clean localized notice card with a direct Google Generative AI policy link across both standard and region-bypass editions.
+
+### What's Changed
+
+- **Content safety filter detection & localized card UI (`web/src/core/content-safety-card.js`, `web/patch_main.py`):**
+  - Added `agySafetyCard` with precise detection of content safety filter rejections (such as `blocked by content safety filters`, `blocked by Gemini's filters`, `policies.google.com/terms/generative-ai/use-policy`, and `finishReason`/`blockReason` safety blocks) while leaving ordinary HTTP/network/quota errors untouched.
+  - Replaced raw error text and stack-trace banners across all three conversation error surfaces (`Qvd` inline error messages, `Wpd` non-debug step errors, and `DYd`/`S$d` composer error cards) with the rounded dark/light theme-aware notice card (`内容已移除` / `无法显示此内容` / `出于安全考量，我们会格外谨慎地处理此类敏感请求。`) and a localized **Learn more** (`了解更多`) pill button opening the extracted Google policy URL (defaulting to `https://policies.google.com/terms/generative-ai/use-policy`, strictly validated to `https://policies.google.com/`).
+  - Included native translations for all 31+ supported Antigravity locales (`zh-CN`, `zh-TW`, `en`, `ja`, `ko`, `ar` with RTL layout, `de`, `fr`, `es`, `es-419`, `pt-BR`, `ru`, `vi`, `id`, `th`, `tr`, `hi`, `bn`, `pl`, `nl`, `fil`, `uk`, `ms`, `ro`, `sv`, `si`, `cs`, `fi`, `uz`, `kk`, `he`, plus regional tag fallbacks).
+- **Offline regression tests:** Added `tools/tests/content-safety-card-test.cjs` covering exact error trace matching, false-positive prevention, policy URL validation, all-locale translations, RTL/dark/light rendering, click handling, and patched `main.js` hook verification.
+
 ## v2.43.10-fix16 (versionCode 97)
 
 Refined custom model display name formatting, enabled automatic New API balance refresh inside View Usage, and surfaced unexpected custom LLM upstream responses as directly copyable error messages across both standard and region-bypass editions.

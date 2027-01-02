@@ -1272,13 +1272,63 @@ def apply_media_perf_patch(content):
     return content
 
 
+def apply_content_safety_card_patch(content):
+    with open(os.path.join(os.path.dirname(__file__), 'src/core/content-safety-card.js'), encoding='utf-8') as source:
+        card_src = source.read()
+    marker = '// Loaded into the official React bundle by patch_main.py (content safety card).'
+    anchor = 'var Wpd=({step:a,errorDetails:b,debugMode:c})=>{'
+    if 'const agySafetyCard = ' in content:
+        if content.count(marker) != 1 or content.count('const agySafetyCard = ') != 1 or content.count(anchor) != 1:
+            raise RuntimeError('Unexpected or duplicate Content Safety Card injection')
+        start = content.index(marker)
+        end = content.index(anchor, start)
+        content = content[:start] + card_src + '\n' + content[end:]
+    else:
+        content = must_replace(content, anchor, card_src + '\n' + anchor, 'content_safety_card_inject')
+
+    changes = [
+        (
+            'var Qvd=({step:a,actions:b,contextMenuItems:c,position:d})=>{var f=a.step.case==="errorMessage"?a.step.value:void 0,g=fq(a),h=chrome.i18n.getMessage("4903527099322102446");return I.createElement(C2b,{actions:b,contextMenuItems:c,position:d,stepIndex:EO(a.metadata)},I.createElement("div",{className:"text-error text-base select-text"},f?.error?.userErrorMessage||g?.userErrorMessage||h))};',
+            'var Qvd=({step:a,actions:b,contextMenuItems:c,position:d})=>{var f=a.step.case==="errorMessage"?a.step.value:void 0,g=fq(a),h=chrome.i18n.getMessage("4903527099322102446"),_agS=agySafetyCard.matchError([f?.error,g]);return I.createElement(C2b,{actions:b,contextMenuItems:c,position:d,stepIndex:EO(a.metadata)},_agS?I.createElement(agySafetyCard.Card,{url:_agS.url}):I.createElement("div",{className:"text-error text-base select-text"},f?.error?.userErrorMessage||g?.userErrorMessage||h))};',
+            'Qvd_content_safety_card',
+        ),
+        (
+            'if(F)return I.createElement(L0,{title:y,loading:OP(g),cta:null,supplementaryView:null});',
+            'var _agS=!c?agySafetyCard.matchError(b):null;if(_agS)return I.createElement(agySafetyCard.Card,{url:_agS.url,onOpenUrl:d});if(F)return I.createElement(L0,{title:y,loading:OP(g),cta:null,supplementaryView:null});',
+            'Wpd_content_safety_card',
+        ),
+        (
+            'B=D=>({label:D,onClick:()=>{v({type:7,cascadeId:x})}});switch(a.kind){case "longTermQuotaExceeded":',
+            'B=D=>({label:D,onClick:()=>{v({type:7,cascadeId:x})}});var _agS=agySafetyCard.matchError([g,a?.customMessage]);if(_agS)return{id:c,icon:d,title:"",message:"",agySafetyCard:{url:_agS.url,onOpenUrl:r}};switch(a.kind){case "longTermQuotaExceeded":',
+            'DYd_content_safety_card',
+        ),
+        (
+            'return f?I.createElement(I.Fragment,null,f(a,b),k):I.createElement(I.Fragment,null,!p&&m&&I.createElement(w3,{"data-testid":"input-box-notification-card",',
+            'return f?I.createElement(I.Fragment,null,f(a,b),k):I.createElement(I.Fragment,null,!p&&m&&(m.agySafetyCard?I.createElement(agySafetyCard.Card,{url:m.agySafetyCard.url,onOpenUrl:m.agySafetyCard.onOpenUrl,className:a==="floating"?sj("!absolute bottom-[calc(100%+8px)] left-0 right-0 z-20 !mb-0",b):b}):I.createElement(w3,{"data-testid":"input-box-notification-card",',
+            'S$d_content_safety_card_open',
+        ),
+        (
+            'I.createElement("div",{className:"flex flex-col gap-2 pt-1.5 pb-0.5"},m.message)),\nk)};function P$d()',
+            'I.createElement("div",{className:"flex flex-col gap-2 pt-1.5 pb-0.5"},m.message))),\nk)};function P$d()',
+            'S$d_content_safety_card_close',
+        ),
+    ]
+    for before, after, label in changes:
+        if after in content:
+            if content.count(after) != 1 or before in content.replace(after, '', 1):
+                raise RuntimeError(f'Unexpected or duplicate content safety patch: {label}')
+        else:
+            content = must_replace(content, before, after, label)
+    return content
+
+
 def patch_main(file_path):
     # Android releases may already carry every upstream patch. Run local steps even then.
     if not patch_upstream_main(file_path):
         return False
     with open(file_path, encoding='utf-8') as source:
         content = source.read()
-    updated = apply_media_perf_patch(apply_image_compress_prompt_patch(apply_ui_style_patch(apply_custom_picker(content))))
+    updated = apply_content_safety_card_patch(apply_media_perf_patch(apply_image_compress_prompt_patch(apply_ui_style_patch(apply_custom_picker(content)))))
     if updated != content:
         with open(file_path, 'w', encoding='utf-8', newline='\n') as target:
             target.write(updated)
