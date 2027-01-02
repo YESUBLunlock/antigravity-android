@@ -1,5 +1,21 @@
 # Release Notes
 
+## v2.43.10-fix14 (versionCode 95)
+
+Fixed OpenAI-compatible HTTP 400 request rejections on specific relay models (such as `6.2` and `6.1sol`) and long tool-calling conversations, added keyword-matched brand icons (Gemini / Claude / GPT) across the model selector and Orchestrator, and left-aligned the Orchestrator picker UI across both standard and region-bypass editions.
+
+### What's Changed
+
+- **OpenAI Chat / Responses HTTP 400 recovery & long-conversation tool pairing (`CustomApiProxyServer.java`):**
+  - Added bounded single-retry HTTP 400 compatibility fallback in `handleOpenAiChat` and `handleOpenAiResponses`: when an upstream channel rejects optional compatibility-sensitive fields (`reasoning_effort`, `max_completion_tokens`, `max_tokens`, `max_output_tokens`, `stream_options`, `prompt_cache_key`, or forced `tool_choice`), the proxy strips those fields and retries once cleanly; when Chat Completions explicitly reports that `/v1/responses` is required, it automatically falls back to Responses API.
+  - Added `sanitizeOpenAiChatMessages` and `sanitizeResponsesInput` to keep `role: "tool"` replies strictly contiguous after `assistant.tool_calls` (deferring interleaved tool-image `role: "user"` attachments until all pending tool replies finish), synthesize placeholder outputs for cancelled/unanswered tool calls, convert compacted orphaned tool outputs into safe `role: "user"` context notes, and drop empty non-tool assistant turns.
+  - Added deterministic `<= 40`-character `tool_call_id` normalization (`normalizeToolCallId`) and stripped Gemini-only schema keys (`nullable`, `propertyOrdering`, `property_ordering`, `behavior`) for non-Gemini upstreams.
+- **Keyword brand icons (Gemini / Claude / GPT) & Orchestrator icons (`custom-model-picker.js`, `patch_main.py`):**
+  - Added theme-aware OpenAI/GPT light & dark SVG icons (`data:image/svg+xml;base64,...`) and automatic reuse of Antigravity's native official Gemini and Claude `iconDetails` (with built-in SVG fallbacks).
+  - Applied keyword matching (`gemini`, `claude`, `gpt` / `chatgpt` / `openai` / `codex` / `o1` / `o3` / `o4` / `6.x` / `astra` / `sol`, or ChatGPT OAuth providers) across custom model rows, unbranded native rows, `Default (Gemini Pro)`, the Orchestrator row in the model selector, and the chat composer Orchestrator trigger (dynamically reflecting the selected planner model).
+- **Left-aligned Orchestrator picker UI:** Removed the extra leading checkmark gap (`indicatorPlacement: 'leading'`) on custom Orchestrator rows so icons and labels align flush-left with native rows, and switched Settings -> Models Orchestrator popovers (`VPc`) from `align:"end"` to `align:"start"`.
+- **Offline regression tests:** Added `tools/tests/OpenAiCompat400Test.java` and `tools/tests/model-icons-and-align-test.cjs` covering 400 compat retries, Responses fallback, `<= 40`-char call IDs, tool-pairing & interleaved image repair, schema sanitization, keyword icon matching, Orchestrator icon binding, and left-aligned layout.
+
 ## v2.43.10-fix13 (versionCode 94)
 
 Added a host-controlled sanitized Custom API model catalog and dynamic subagent custom-model routing across both standard and region-bypass editions, allowing lead agents to discover enabled custom models without touching stored credentials and dispatch subagents to any enabled Custom API provider, model, and thinking level.

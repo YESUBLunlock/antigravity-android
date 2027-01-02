@@ -1300,8 +1300,9 @@ public final class CustomApiProxyServer {
             byte[] reqBytes = payload.toString().getBytes(StandardCharsets.UTF_8);
             HttpURLConnection conn = postWithRetry(endpoint, reqHeaders, reqBytes, "OpenAI Chat", model);
             int code = conn.getResponseCode();
+            String err = null;
             if (code >= 400) {
-                String err = readStreamAsString(conn.getErrorStream());
+                err = readStreamAsString(conn.getErrorStream());
                 conn.disconnect();
                 if (isImageEndpointRequiredError(code, err)) {
                     Log.i(TAG, "OpenAI Chat HTTP " + code + " indicated dedicated image endpoint for model="
@@ -1309,6 +1310,36 @@ public final class CustomApiProxyServer {
                     handleOpenAiImages(geminiReq, baseUrl, apiKey, model, isStream, wrapV1Internal, out);
                     return;
                 }
+                if (isResponsesEndpointRequiredError(code, err)) {
+                    Log.i(TAG, "OpenAI Chat HTTP " + code + " indicated Responses API endpoint for model="
+                            + model + "; falling back to OpenAI Responses API");
+                    handleOpenAiResponses(geminiReq, baseUrl, apiKey, model, thinkingLevel, isStream, wrapV1Internal, out);
+                    return;
+                }
+                if (code == 400) {
+                    List<String> stripped = stripOpenAiChatCompatFields(payload);
+                    if (!stripped.isEmpty()) {
+                        Log.w(TAG, "OpenAI Chat HTTP 400 model=" + model + "; retrying once without " + stripped);
+                        reqBytes = payload.toString().getBytes(StandardCharsets.UTF_8);
+                        conn = postWithRetry(endpoint, reqHeaders, reqBytes, "OpenAI Chat", model);
+                        code = conn.getResponseCode();
+                        err = null;
+                        if (code >= 400) {
+                            err = readStreamAsString(conn.getErrorStream());
+                            conn.disconnect();
+                            if (isImageEndpointRequiredError(code, err)) {
+                                handleOpenAiImages(geminiReq, baseUrl, apiKey, model, isStream, wrapV1Internal, out);
+                                return;
+                            }
+                            if (isResponsesEndpointRequiredError(code, err)) {
+                                handleOpenAiResponses(geminiReq, baseUrl, apiKey, model, thinkingLevel, isStream, wrapV1Internal, out);
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+            if (code >= 400) {
                 JSONArray msgsArr = payload.optJSONArray("messages");
                 JSONArray toolsArr = payload.optJSONArray("tools");
                 Log.w(TAG, "OpenAI Chat HTTP " + code + " model=" + model
@@ -1367,6 +1398,7 @@ public final class CustomApiProxyServer {
         }
 
         Map<String, Deque<String>> pendingCallIdsByName = new HashMap<>();
+        Map<String, String> normalizedCallIds = new HashMap<>();
         JSONArray contents = geminiReq.optJSONArray("contents");
         if (contents != null) {
             for (int i = 0; i < contents.length(); i++) {
@@ -1394,10 +1426,8 @@ public final class CustomApiProxyServer {
                             String name = fc.optString("name", "tool");
                             Object argsObj = fc.opt("args");
                             String canonicalArgs = argsObj != null ? canonicalJsonString(argsObj) : "{}";
-                            String callId = fc.optString("id", "").trim();
-                            if (callId.isEmpty()) {
-                                callId = deterministicCallId("call", i, p, name, canonicalArgs);
-                            }
+                            String callId = normalizeToolCallId(fc.optString("id", "").trim(),
+                                    normalizedCallIds, "call", i, p, name, canonicalArgs);
                             enqueueCallId(pendingCallIdsByName, name, callId);
                             JSONObject fn = new JSONObject();
                             fn.put("name", name);
@@ -1414,8 +1444,11 @@ public final class CustomApiProxyServer {
                         if (fr == null) fr = part.optJSONObject("function_response");
                         if (fr != null) {
                             String name = fr.optString("name", "tool");
+                            String rawFrId = fr.optString("id", "").trim();
+                            String mappedFrId = rawFrId.isEmpty() ? ""
+                                    : normalizeToolCallId(rawFrId, normalizedCallIds, "call", i, p, name, "");
                             String callId = consumeCallId(pendingCallIdsByName, name,
-                                    fr.optString("id", "").trim(), "call", i, p);
+                                    mappedFrId, "call", i, p);
                             FunctionResponsePayload payload = extractFunctionResponsePayload(fr);
                             JSONObject tm = new JSONObject();
                             tm.put("role", "tool");
@@ -1524,8 +1557,11 @@ public final class CustomApiProxyServer {
                         if (fr == null) fr = part.optJSONObject("function_response");
                         if (fr != null) {
                             String name = fr.optString("name", "tool");
+                            String rawFrId = fr.optString("id", "").trim();
+                            String mappedFrId = rawFrId.isEmpty() ? ""
+                                    : normalizeToolCallId(rawFrId, normalizedCallIds, "call", i, p, name, "");
                             String callId = consumeCallId(pendingCallIdsByName, name,
-                                    fr.optString("id", "").trim(), "call", i, p);
+                                    mappedFrId, "call", i, p);
                             FunctionResponsePayload payload = extractFunctionResponsePayload(fr);
                             JSONObject tm = new JSONObject();
                             tm.put("role", "tool");
@@ -1566,7 +1602,7 @@ public final class CustomApiProxyServer {
                 }
             }
         }
-        req.put("messages", messages);
+        req.put("messages", sanitizeOpenAiChatMessages(messages));
 
         JSONArray oaiTools = convertGeminiToolsToOpenAi(geminiReq.optJSONArray("tools"));
         if (oaiTools.length() > 0) {
@@ -1890,7 +1926,7 @@ public final class CustomApiProxyServer {
                 JSONArray input = new JSONArray().put(new JSONObject().put("type", "additional_tools")
                         .put("role", "developer").put("tools", clientTools));
                 for (int i = 0; i < history.length(); i++) input.put(history.get(i));
-                req.put("input", input);
+                req.put("input", sanitizeResponsesInput(input));
             } else {
                 req.remove("tool_choice");
             }
@@ -2174,6 +2210,26 @@ public final class CustomApiProxyServer {
                     handleOpenAiImages(geminiReq, baseUrl, apiKey, model, isStream, wrapV1Internal, out);
                     return;
                 }
+                if (code == 400) {
+                    List<String> stripped = stripOpenAiResponsesCompatFields(payload);
+                    if (!stripped.isEmpty()) {
+                        Log.w(TAG, "OpenAI Responses HTTP 400 model=" + model + "; retrying once without " + stripped);
+                        reqBytes = payload.toString().getBytes(StandardCharsets.UTF_8);
+                        conn = postWithRetry(endpoint, reqHeaders, reqBytes, "OpenAI Responses", model);
+                        code = conn.getResponseCode();
+                        err = null;
+                        if (code >= 400) {
+                            err = readStreamAsString(conn.getErrorStream());
+                            conn.disconnect();
+                            if (isImageEndpointRequiredError(code, err)) {
+                                handleOpenAiImages(geminiReq, baseUrl, apiKey, model, isStream, wrapV1Internal, out);
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+            if (code >= 400) {
                 sendJsonError(out, code, "Upstream Responses API error (" + code + "): " + err);
                 return;
             }
@@ -2216,6 +2272,7 @@ public final class CustomApiProxyServer {
 
         JSONArray input = new JSONArray();
         Map<String, Deque<String>> pendingCallIdsByName = new HashMap<>();
+        Map<String, String> normalizedCallIds = new HashMap<>();
         JSONArray contents = geminiReq.optJSONArray("contents");
         if (contents != null) {
             for (int i = 0; i < contents.length(); i++) {
@@ -2309,10 +2366,8 @@ public final class CustomApiProxyServer {
                         String name = fc.optString("name", "tool");
                         Object args = fc.opt("args");
                         String canonicalArgs = args != null ? canonicalJsonString(args) : "{}";
-                        String callId = fc.optString("id", "").trim();
-                        if (callId.isEmpty()) {
-                            callId = deterministicCallId("call", i, p, name, canonicalArgs);
-                        }
+                        String callId = normalizeToolCallId(fc.optString("id", "").trim(),
+                                normalizedCallIds, "call", i, p, name, canonicalArgs);
                         enqueueCallId(pendingCallIdsByName, name, callId);
                         JSONObject callItem = new JSONObject();
                         callItem.put("type", "function_call");
@@ -2334,8 +2389,11 @@ public final class CustomApiProxyServer {
                             hasMedia = false;
                         }
                         String name = fr.optString("name", "tool");
+                        String rawFrId = fr.optString("id", "").trim();
+                        String mappedFrId = rawFrId.isEmpty() ? ""
+                                : normalizeToolCallId(rawFrId, normalizedCallIds, "call", i, p, name, "");
                         String callId = consumeCallId(pendingCallIdsByName, name,
-                                fr.optString("id", "").trim(), "call", i, p);
+                                mappedFrId, "call", i, p);
                         FunctionResponsePayload payload = extractFunctionResponsePayload(fr);
                         JSONObject outItem = new JSONObject();
                         outItem.put("type", "function_call_output");
@@ -2363,7 +2421,7 @@ public final class CustomApiProxyServer {
                 }
             }
         }
-        req.put("input", input);
+        req.put("input", sanitizeResponsesInput(input));
 
         // Tools
         JSONArray tools = geminiReq.optJSONArray("tools");
@@ -3009,6 +3067,225 @@ public final class CustomApiProxyServer {
                 || errBody.contains("生图模型只能通过图片接口");
     }
 
+    static boolean isResponsesEndpointRequiredError(int httpCode, String errBody) {
+        if (httpCode != 400 && httpCode != 404 && httpCode != 405) return false;
+        if (errBody == null || errBody.isEmpty()) return false;
+        String lower = errBody.toLowerCase(Locale.US);
+        return lower.contains("only supported in v1/responses")
+                || lower.contains("use the responses api")
+                || lower.contains("use /v1/responses")
+                || (lower.contains("not a chat model") && lower.contains("responses"));
+    }
+
+    static List<String> stripOpenAiChatCompatFields(JSONObject payload) {
+        List<String> stripped = new ArrayList<>();
+        if (payload == null) return stripped;
+        for (String key : new String[]{"reasoning_effort", "max_completion_tokens", "max_tokens",
+                "stream_options", "prompt_cache_key"}) {
+            if (payload.has(key)) {
+                payload.remove(key);
+                stripped.add(key);
+            }
+        }
+        if (payload.has("tool_choice")) {
+            Object tc = payload.opt("tool_choice");
+            if (!"auto".equals(tc) && !"none".equals(tc)) {
+                payload.remove("tool_choice");
+                stripped.add("tool_choice");
+            }
+        }
+        return stripped;
+    }
+
+    static List<String> stripOpenAiResponsesCompatFields(JSONObject payload) {
+        List<String> stripped = new ArrayList<>();
+        if (payload == null) return stripped;
+        for (String key : new String[]{"reasoning", "max_output_tokens", "prompt_cache_key"}) {
+            if (payload.has(key)) {
+                payload.remove(key);
+                stripped.add(key);
+            }
+        }
+        if (payload.has("tool_choice")) {
+            Object tc = payload.opt("tool_choice");
+            if (!"auto".equals(tc) && !"none".equals(tc)) {
+                payload.remove("tool_choice");
+                stripped.add("tool_choice");
+            }
+        }
+        return stripped;
+    }
+
+    private static String normalizeToolCallId(String rawId, Map<String, String> aliasMap,
+                                              String prefix, int turnIndex, int partIndex,
+                                              String name, String canonicalArgs) {
+        if (rawId == null || rawId.isEmpty()) {
+            return deterministicCallId(prefix, turnIndex, partIndex, name, canonicalArgs);
+        }
+        if (rawId.length() <= 40) {
+            return rawId;
+        }
+        String existing = aliasMap.get(rawId);
+        if (existing != null) {
+            return existing;
+        }
+        String shortened = deterministicCallId(prefix, 0, 0, "id", rawId);
+        aliasMap.put(rawId, shortened);
+        return shortened;
+    }
+
+    /**
+     * Repairs OpenAI Chat Completions message invariants that cause HTTP 400 in long
+     * tool-calling sessions (e.g. step 200+): keeps all tool results immediately
+     * contiguous after their assistant tool_calls, synthesizes placeholders for
+     * cancelled/unanswered tool calls, converts orphaned tool results after context
+     * compaction into user context notes, and drops empty non-tool assistant turns.
+     */
+    static JSONArray sanitizeOpenAiChatMessages(JSONArray rawMessages) throws Exception {
+        JSONArray out = new JSONArray();
+        if (rawMessages == null || rawMessages.length() == 0) return out;
+        java.util.LinkedHashSet<String> pendingToolIds = new java.util.LinkedHashSet<>();
+        List<JSONObject> deferred = new ArrayList<>();
+
+        for (int i = 0; i < rawMessages.length(); i++) {
+            JSONObject msg = rawMessages.optJSONObject(i);
+            if (msg == null) continue;
+            String role = msg.optString("role", "");
+
+            if ("tool".equals(role)) {
+                String callId = msg.optString("tool_call_id", "").trim();
+                if (!callId.isEmpty() && pendingToolIds.remove(callId)) {
+                    out.put(msg);
+                    if (pendingToolIds.isEmpty() && !deferred.isEmpty()) {
+                        for (JSONObject d : deferred) out.put(d);
+                        deferred.clear();
+                    }
+                } else {
+                    String content = msg.optString("content", "");
+                    JSONObject note = new JSONObject();
+                    note.put("role", "user");
+                    note.put("content", "[previous tool output]: " + (content.isEmpty() ? "(empty)" : content));
+                    if (!pendingToolIds.isEmpty()) {
+                        deferred.add(note);
+                    } else {
+                        out.put(note);
+                    }
+                }
+                continue;
+            }
+
+            if (!pendingToolIds.isEmpty()) {
+                if ("user".equals(role) && hasUpcomingMatchingToolResult(rawMessages, i + 1, pendingToolIds)) {
+                    deferred.add(msg);
+                    continue;
+                }
+                flushMissingChatToolResults(out, pendingToolIds);
+                for (JSONObject d : deferred) out.put(d);
+                deferred.clear();
+            }
+
+            if ("assistant".equals(role)) {
+                JSONArray tcs = msg.optJSONArray("tool_calls");
+                boolean hasTools = tcs != null && tcs.length() > 0;
+                Object c = msg.opt("content");
+                boolean hasContent = (c instanceof String && !((String) c).isEmpty())
+                        || (c instanceof JSONArray && ((JSONArray) c).length() > 0);
+                if (!hasTools && !hasContent && rawMessages.length() > 1) {
+                    continue;
+                }
+                if (hasTools) {
+                    for (int t = 0; t < tcs.length(); t++) {
+                        JSONObject tc = tcs.optJSONObject(t);
+                        String id = tc != null ? tc.optString("id", "").trim() : "";
+                        if (!id.isEmpty()) pendingToolIds.add(id);
+                    }
+                }
+            }
+            out.put(msg);
+        }
+
+        if (!pendingToolIds.isEmpty()) {
+            flushMissingChatToolResults(out, pendingToolIds);
+        }
+        for (JSONObject d : deferred) out.put(d);
+        return out;
+    }
+
+    private static boolean hasUpcomingMatchingToolResult(JSONArray msgs, int startIdx, Set<String> pendingToolIds) {
+        for (int j = startIdx; j < msgs.length(); j++) {
+            JSONObject next = msgs.optJSONObject(j);
+            if (next == null) continue;
+            String r = next.optString("role", "");
+            if ("assistant".equals(r) || "system".equals(r)) return false;
+            if ("tool".equals(r) && pendingToolIds.contains(next.optString("tool_call_id", "").trim())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void flushMissingChatToolResults(JSONArray out, Set<String> pendingToolIds) throws Exception {
+        for (String missingId : pendingToolIds) {
+            JSONObject stub = new JSONObject();
+            stub.put("role", "tool");
+            stub.put("tool_call_id", missingId);
+            stub.put("content", "[no tool output]");
+            out.put(stub);
+        }
+        pendingToolIds.clear();
+    }
+
+    static JSONArray sanitizeResponsesInput(JSONArray rawInput) throws Exception {
+        JSONArray out = new JSONArray();
+        if (rawInput == null || rawInput.length() == 0) return out;
+        java.util.LinkedHashSet<String> pendingCallIds = new java.util.LinkedHashSet<>();
+        for (int i = 0; i < rawInput.length(); i++) {
+            JSONObject item = rawInput.optJSONObject(i);
+            if (item == null) continue;
+            String type = item.optString("type", "");
+            if ("function_call".equals(type)) {
+                String callId = item.optString("call_id", "").trim();
+                if (!callId.isEmpty()) pendingCallIds.add(callId);
+                out.put(item);
+                continue;
+            }
+            if ("function_call_output".equals(type)) {
+                String callId = item.optString("call_id", "").trim();
+                if (!callId.isEmpty() && pendingCallIds.remove(callId)) {
+                    out.put(item);
+                } else {
+                    Object rawOut = item.opt("output");
+                    String text = rawOut instanceof String ? (String) rawOut : String.valueOf(rawOut);
+                    JSONObject note = new JSONObject();
+                    note.put("role", "user");
+                    note.put("content", "[previous tool output]: " + (text.isEmpty() ? "(empty)" : text));
+                    out.put(note);
+                }
+                continue;
+            }
+            String role = item.optString("role", "");
+            if (!pendingCallIds.isEmpty() && "assistant".equals(role)) {
+                flushMissingResponsesOutputs(out, pendingCallIds);
+            }
+            out.put(item);
+        }
+        if (!pendingCallIds.isEmpty()) {
+            flushMissingResponsesOutputs(out, pendingCallIds);
+        }
+        return out;
+    }
+
+    private static void flushMissingResponsesOutputs(JSONArray out, Set<String> pendingCallIds) throws Exception {
+        for (String missingId : pendingCallIds) {
+            JSONObject stub = new JSONObject();
+            stub.put("type", "function_call_output");
+            stub.put("call_id", missingId);
+            stub.put("output", "[no tool output]");
+            out.put(stub);
+        }
+        pendingCallIds.clear();
+    }
+
     static boolean isOfficialOpenAiBaseUrl(String baseUrl) {
         if (baseUrl == null || baseUrl.trim().isEmpty()) return false;
         try {
@@ -3542,7 +3819,7 @@ public final class CustomApiProxyServer {
                 }
             }
         }
-        req.put("messages", messages);
+        req.put("messages", sanitizeOpenAiChatMessages(messages));
 
         JSONArray tools = geminiReq.optJSONArray("tools");
         JSONArray claudeTools = new JSONArray();
@@ -4787,6 +5064,10 @@ public final class CustomApiProxyServer {
             sortedKeys.add(keys.next());
         }
         for (String k : sortedKeys) {
+            if (!uppercaseTypes && ("nullable".equals(k) || "propertyOrdering".equals(k)
+                    || "property_ordering".equals(k) || "behavior".equals(k))) {
+                continue;
+            }
             Object v = schema.opt(k);
             String intKey = (v instanceof String || v instanceof Number) ? canonicalSchemaIntegerKeyword(k) : null;
             if ("type".equals(k) && (v instanceof String || v instanceof Number)) {

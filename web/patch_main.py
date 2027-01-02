@@ -1064,6 +1064,48 @@ def apply_custom_picker(content):
         content = must_replace(content, usage_before, usage_after, 'custom_picker_usage_rows')
     elif content.count(usage_after) != 1 or content.count('agyPicker.UsageRows') != 1:
         raise RuntimeError('Unexpected or duplicate Custom API usage patch')
+    icon_and_align_patches = [
+        (
+            'function JPc({model:a,selectedModel:b,effortIndex:c,hideThinkingEffort:d,isBestOfNEnabled:f,collapseOrchestrators:g}){var h=uX(a);a=IPc({model:a,selectedModel:b,effortIndex:c,hideThinkingEffort:d,isBestOfNEnabled:f,collapseOrchestrators:g,isOrchestrator:h});h&&(a.iconDetails=void 0);return a}',
+            'function JPc({model:a,selectedModel:b,effortIndex:c,hideThinkingEffort:d,isBestOfNEnabled:f,collapseOrchestrators:g}){var h=uX(a),_agM=a;a=IPc({model:a,selectedModel:b,effortIndex:c,hideThinkingEffort:d,isBestOfNEnabled:f,collapseOrchestrators:g,isOrchestrator:h});h&&(a.iconDetails=void 0);!h&&!a.iconDetails&&(a.iconDetails=agyPicker.iconFor(_agM?.agyModel||_agM?.label||_agM?.modelId,void 0,_agM?.agyProviderId));return a}',
+            'JPc_keyword_icon_fallback',
+        ),
+        (
+            'I.createElement(SM,{"data-testid":"orchestrator-picker-default",selected:g.selected,className:t?"gap-1.5!":void 0,onClick:u=>{n("default",u.currentTarget);g.onPick();m()}},I.createElement(zX,{iconDetails:void 0,reserveSlot:t})',
+            'I.createElement(SM,{"data-testid":"orchestrator-picker-default",selected:g.selected,className:t?"gap-1.5!":void 0,onClick:u=>{n("default",u.currentTarget);g.onPick();m()}},I.createElement(zX,{iconDetails:agyPicker.orchestratorIcon(d,b,void 0,"Default (Gemini Pro)"),reserveSlot:t})',
+            'orchestrator_default_row_icon',
+        ),
+        (
+            'I.createElement(SM,{key:v,"data-testid":"orchestrator-picker-row","data-model-label":x,selected:B,className:t?"gap-1.5!":void 0,onClick:D=>{n("model",D.currentTarget);f(z);m()}},I.createElement(zX,{iconDetails:u,reserveSlot:t})',
+            'I.createElement(SM,{key:v,"data-testid":"orchestrator-picker-row","data-model-label":x,selected:B,className:t?"gap-1.5!":void 0,onClick:D=>{n("model",D.currentTarget);f(z);m()}},I.createElement(zX,{iconDetails:u||agyPicker.iconFor(x),reserveSlot:t})',
+            'orchestrator_native_row_icon_fallback',
+        ),
+        (
+            'I.createElement($M,{selected:v,"data-testid":"orchestrator-picker-row","data-model-base":y.base,onDesktopClick:()=>{var z=y.byEffort.get(A);z&&(n("model"),f(z),m())}},I.createElement(zX,{iconDetails:x,reserveSlot:t})',
+            'I.createElement($M,{selected:v,"data-testid":"orchestrator-picker-row","data-model-base":y.base,onDesktopClick:()=>{var z=y.byEffort.get(A);z&&(n("model"),f(z),m())}},I.createElement(zX,{iconDetails:x||agyPicker.iconFor(y.base),reserveSlot:t})',
+            'orchestrator_native_group_icon_fallback',
+        ),
+        (
+            'I.createElement($M,{selected:O,disabled:z,"data-testid":"model-selector-orchestrator","data-model-label":"Orchestrator",onDesktopClick:()=>{t("v210",{anchor:U.current});b(aa)}},I.createElement(zX,{iconDetails:y,reserveSlot:p})',
+            'I.createElement($M,{selected:O,disabled:z,"data-testid":"model-selector-orchestrator","data-model-label":"Orchestrator",onDesktopClick:()=>{t("v210",{anchor:U.current});b(aa)}},I.createElement(zX,{iconDetails:agyPicker.orchestratorIcon(c?.agyPlanner?c:(E?T:K??T),l,void 0,S)||y,reserveSlot:p})',
+            'model_selector_orchestrator_row_icon',
+        ),
+        (
+            'return{label:ra,tooltipContent:ea,effortLabel:ia,hasEffort:pa,plannerLabel:ma,triggerIconDetails:wa}',
+            'L&&(wa=agyPicker.orchestratorIcon(M?.agyPlanner?M:(P?x:R??x),v,void 0,ma)||wa);!wa&&M&&(wa=agyPicker.iconFor(M.agyModel||M.label||M.modelId,void 0,M.agyProviderId));return{label:ra,tooltipContent:ea,effortLabel:ia,hasEffort:pa,plannerLabel:ma,triggerIconDetails:wa}',
+            'composer_trigger_orchestrator_and_brand_icon',
+        ),
+        (
+            'I.createElement(RM,{side:"bottom",align:"end",className:"min-w-56 max-w-80 !w-max p-1 max-h-[min(var(--available-height,calc(100dvh-16px)),calc(100dvh-16px))]"},I.createElement("div",{className:"flex flex-col min-h-0 gap-px overflow-y-auto overscroll-y-none scrollbar-none"},I.createElement(UPc,',
+            'I.createElement(RM,{side:"bottom",align:"start",className:"min-w-56 max-w-80 !w-max p-1 max-h-[min(var(--available-height,calc(100dvh-16px)),calc(100dvh-16px))]"},I.createElement("div",{className:"flex flex-col min-h-0 gap-px overflow-y-auto overscroll-y-none scrollbar-none"},I.createElement(UPc,',
+            'orchestrator_settings_popover_align_start',
+        ),
+    ]
+    for before, after, label in icon_and_align_patches:
+        if after not in content:
+            content = must_replace(content, before, after, label)
+        elif content.count(after) != 1:
+            raise RuntimeError(f'Unexpected or duplicate patch: {label}')
     if 'const agyPicker = ' in content:
         marker = '// Loaded into the official React bundle by patch_main.py.'
         if content.count(marker) != 1 or content.count('const agyPicker = ') != 1 or content.count(anchor) != 1:

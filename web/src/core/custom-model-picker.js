@@ -5,6 +5,82 @@ const agyPicker = (() => {
   const EFFORTS = ['auto', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh'];
   const EFFORT_STORAGE_KEY = 'agy.customModelEffort.v1';
   const remembered = Object.create(null);
+  function svgDataUri(svg) {
+    try {
+      if (typeof btoa === 'function') return 'data:image/svg+xml;base64,' + btoa(svg);
+    } catch (_) {}
+    try {
+      if (typeof Buffer !== 'undefined') return 'data:image/svg+xml;base64,' + Buffer.from(svg, 'utf8').toString('base64');
+    } catch (_) {}
+    return '';
+  }
+  const OPENAI_PATH = 'M22.282 9.821a6 6 0 0 0-.516-4.91a6.05 6.05 0 0 0-6.51-2.9A6.065 6.065 0 0 0 4.981 4.18a6 6 0 0 0-3.998 2.9a6.05 6.05 0 0 0 .743 7.097a5.98 5.98 0 0 0 .51 4.911a6.05 6.05 0 0 0 6.515 2.9A6 6 0 0 0 13.26 24a6.06 6.06 0 0 0 5.772-4.206a6 6 0 0 0 3.997-2.9a6.06 6.06 0 0 0-.747-7.073M13.26 22.43a4.48 4.48 0 0 1-2.876-1.04l.141-.081l4.779-2.758a.8.8 0 0 0 .392-.681v-6.737l2.02 1.168a.07.07 0 0 1 .038.052v5.583a4.504 4.504 0 0 1-4.494 4.494M3.6 18.304a4.47 4.47 0 0 1-.535-3.014l.142.085l4.783 2.759a.77.77 0 0 0 .78 0l5.843-3.369v2.332a.08.08 0 0 1-.033.062L9.74 19.95a4.5 4.5 0 0 1-6.14-1.646M2.34 7.896a4.5 4.5 0 0 1 2.366-1.973V11.6a.77.77 0 0 0 .388.677l5.815 3.354l-2.02 1.168a.08.08 0 0 1-.071 0l-4.83-2.786A4.504 4.504 0 0 1 2.34 7.872zm16.597 3.855l-5.833-3.387L15.119 7.2a.08.08 0 0 1 .071 0l4.83 2.791a4.494 4.494 0 0 1-.676 8.105v-5.678a.79.79 0 0 0-.407-.667m2.01-3.023l-.141-.085l-4.774-2.782a.78.78 0 0 0-.785 0L9.409 9.23V6.897a.07.07 0 0 1 .028-.061l4.83-2.787a4.5 4.5 0 0 1 6.68 4.66zm-12.64 4.135l-2.02-1.164a.08.08 0 0 1-.038-.057V6.075a4.5 4.5 0 0 1 7.375-3.453l-.142.08L8.704 5.46a.8.8 0 0 0-.393.681zm1.097-2.365l2.602-1.5l2.607 1.5v2.999l-2.597 1.5l-2.607-1.5Z';
+  const BUILTIN_BRAND_ICONS = {
+    gpt: {
+      uri: svgDataUri('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#18181b"><path d="' + OPENAI_PATH + '"/></svg>'),
+      darkUri: svgDataUri('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#f4f4f5"><path d="' + OPENAI_PATH + '"/></svg>')
+    },
+    gemini: {
+      uri: svgDataUri('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><defs><linearGradient id="g" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#4285F4"/><stop offset="55%" stop-color="#9B72CB"/><stop offset="100%" stop-color="#D96570"/></linearGradient></defs><path fill="url(#g)" d="M12 1.5c.4 5.6 4.9 10.1 10.5 10.5-5.6.4-10.1 4.9-10.5 10.5-.4-5.6-4.9-10.1-10.5-10.5C7.1 11.6 11.6 7.1 12 1.5Z"/></svg>'),
+      darkUri: svgDataUri('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><defs><linearGradient id="g" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#60A5FA"/><stop offset="55%" stop-color="#A78BFA"/><stop offset="100%" stop-color="#F472B6"/></linearGradient></defs><path fill="url(#g)" d="M12 1.5c.4 5.6 4.9 10.1 10.5 10.5-5.6.4-10.1 4.9-10.5 10.5-.4-5.6-4.9-10.1-10.5-10.5C7.1 11.6 11.6 7.1 12 1.5Z"/></svg>')
+    },
+    claude: {
+      uri: svgDataUri('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#D97757"><path d="M11.1 2h1.8l.4 7.1 4.8-5.3 1.3 1.3-5.3 4.8L21.2 10.3v1.8l-7.1.4 5.3 4.8-1.3 1.3-4.8-5.3-.4 7.1h-1.8l-.4-7.1-4.8 5.3-1.3-1.3 5.3-4.8L2.8 12.1v-1.8l7.1-.4-5.3-4.8 1.3-1.3 4.8 5.3Z"/></svg>'),
+      darkUri: svgDataUri('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#E08B6B"><path d="M11.1 2h1.8l.4 7.1 4.8-5.3 1.3 1.3-5.3 4.8L21.2 10.3v1.8l-7.1.4 5.3 4.8-1.3 1.3-4.8-5.3-.4 7.1h-1.8l-.4-7.1-4.8 5.3-1.3-1.3 5.3-4.8L2.8 12.1v-1.8l7.1-.4-5.3-4.8 1.3-1.3 4.8 5.3Z"/></svg>')
+    }
+  };
+  const nativeBrandIcons = Object.create(null);
+  function matchBrand(name, provider) {
+    const text = String(name || '').trim().toLowerCase();
+    if (text) {
+      if (/claude|anthropic|\bsonnet\b|\bopus\b|\bhaiku\b/i.test(text)) return 'claude';
+      if (/gemini|gemma|imagen|\bveo\b/i.test(text)) return 'gemini';
+      if (/gpt|chatgpt|openai|codex|dall[-_ ]?e|(?:^|[-_/:.\s])o[134](?:[-_./:]|$)|(?:^|[-_/:.\s0-9])(?:astra|sol)(?:$|[-_/:.\s0-9])|(?:^|[-_/:.\s])6\.[0-9]/i.test(text)) return 'gpt';
+    }
+    if (provider && (provider === 'chatgpt' || provider.chatGpt === true)) return 'gpt';
+    return '';
+  }
+  function captureNativeIcons(options) {
+    if (!Array.isArray(options)) return;
+    for (const m of options) {
+      if (!m || m.isCustom) continue;
+      const details = typeof yX === 'function' ? yX(m.iconDetails) : (m.iconDetails?.uri || m.iconDetails?.darkUri ? m.iconDetails : null);
+      if (!details) continue;
+      const brand = matchBrand(m.label || m.modelId);
+      if (brand && !nativeBrandIcons[brand]) nativeBrandIcons[brand] = details;
+    }
+  }
+  function iconFor(name, options, providerOrId) {
+    captureNativeIcons(options);
+    let provider = null;
+    if (providerOrId && typeof providerOrId === 'object') provider = providerOrId;
+    else if (typeof providerOrId === 'string' && providerOrId) {
+      provider = snapshot().providers.find((p) => p.id === providerOrId) || null;
+    }
+    const brand = matchBrand(name, provider);
+    if (!brand) return undefined;
+    return nativeBrandIcons[brand] || BUILTIN_BRAND_ICONS[brand];
+  }
+  function orchestratorIcon(plannerOpt, effortIndex, options, fallbackText) {
+    captureNativeIcons(options);
+    if (plannerOpt?.agyModel) {
+      return iconFor(plannerOpt.agyModel, options, plannerOpt.agyProviderId) || plannerOpt.iconDetails;
+    }
+    if (plannerOpt) {
+      const direct = typeof yX === 'function' ? yX(plannerOpt.iconDetails) : plannerOpt.iconDetails;
+      if (direct) return direct;
+      if (effortIndex && typeof pX === 'function' && typeof yX === 'function') {
+        const grp = pX(plannerOpt, effortIndex);
+        if (grp) {
+          const fromGroup = yX(...Array.from(grp.byEffort.values(), (entry) => entry.iconDetails));
+          if (fromGroup) return fromGroup;
+        }
+      }
+      const byName = iconFor(plannerOpt.label || plannerOpt.modelId, options);
+      if (byName) return byName;
+    }
+    return fallbackText ? iconFor(fallbackText, options) : undefined;
+  }
   try {
     const saved = JSON.parse(window.localStorage.getItem(EFFORT_STORAGE_KEY) || '{}');
     for (const [key, value] of Object.entries(saved)) {
@@ -73,6 +149,7 @@ const agyPicker = (() => {
   }
   function NativeExecutors({enabled}) {
     const options = Ll(fC);
+    captureNativeIcons(options);
     const roles = QOc(enabled);
     I.useEffect(() => {
       const candidates = enabled && GOc(options) && roles?.executors?.length && roles?.orchestrators?.length
@@ -121,17 +198,20 @@ const agyPicker = (() => {
     return choice?.agyPlanner ? friendlyLabel({name: choice.agyProviderName || 'Custom API'}, choice.agyModel, false, choice.agyThinking) : '';
   }
   function legacyLabel(providerId, modelId, planner) { return providerId === 'legacy' ? (planner ? 'Orchestrator · ' : '') + modelId + ' (Custom API)' : null; }
-  function option(provider, modelId, base, planner, thinking) {
+  function option(provider, modelId, base, planner, thinking, options) {
     const t = thinking ? cleanThinking(thinking) : '';
+    const iconDetails = iconFor(modelId, options, provider);
     if (!cache.has(base)) cache.set(base, new Map());
     const rows = cache.get(base);
     const key = stableLabel(provider.id, modelId, planner, t);
     const label = friendlyLabel(provider, modelId, planner, t);
-    if (rows.get(key)?.agyProviderName !== provider.name || rows.get(key)?.label !== label) rows.set(key, {
-      label, value: base.value, isCustom: true, agyThinking: t,
+    const prev = rows.get(key);
+    if (!prev || prev.agyProviderName !== provider.name || prev.label !== label) rows.set(key, {
+      label, value: base.value, isCustom: true, agyThinking: t, iconDetails,
       agyModel: modelId, agyProviderId: provider.id, agyProviderName: provider.name,
       agyPlanner: planner, modelId: planner ? base.modelId : undefined
     });
+    else if (iconDetails && !prev.iconDetails) prev.iconDetails = iconDetails;
     return rows.get(key);
   }
   function rejectedKey(value) {
@@ -175,6 +255,7 @@ const agyPicker = (() => {
     return !!models?.length && !models.some(m => !m.disabled && rejectedKey(m.value));
   }
   function resolve(options, selection) {
+    captureNativeIcons(options);
     if (!selection?.customLabel?.endsWith(' (Custom API)')) return;
     const data = snapshot();
     for (const planner of [false, true]) {
@@ -186,13 +267,14 @@ const agyPicker = (() => {
           const effort = plain ? '' : EFFORTS.find((t) => label === stableLabel(provider.id, modelId, planner, t));
           if (effort === undefined) continue;
           const base = planner ? GOc(options) : baseModel(options);
-          if (base) return option(provider, modelId, base, planner, effort);
+          if (base) return option(provider, modelId, base, planner, effort, options);
         }
       }
     }
   }
-  function Rows({ planner, base, selected, pick, hideThinkingEffort, setIsOpen }) {
+  function Rows({ planner, base, selected, pick, hideThinkingEffort, setIsOpen, modelOptions }) {
     const data = useCatalog();
+    captureNativeIcons(modelOptions);
     if (!base || base.disabled) return null;
     const groups = data.providers.filter((provider) => (planner ? provider.planners : provider.models).length);
     if (!groups.length) return null;
@@ -200,7 +282,7 @@ const agyPicker = (() => {
       && typeof RM === 'function' && typeof UM === 'function' && typeof VM === 'function';
     function pickEffort(provider, modelId, effort) {
       rememberEffort(provider.id, modelId, effort);
-      pick(option(provider, modelId, base, planner, effort));
+      pick(option(provider, modelId, base, planner, effort, modelOptions));
       if (planner && typeof setIsOpen === 'function') setIsOpen(false);
     }
     function modelRow(provider, modelId) {
@@ -209,24 +291,24 @@ const agyPicker = (() => {
       const choose = (effort) => pickEffort(provider, modelId, effort);
       const props = {selected: active, 'data-provider-id': provider.id, 'data-effort': current,
         'data-model-label': friendlyLabel(provider, modelId, planner, current)};
-      const icon = I.createElement(zX, {reserveSlot: true});
+      const icon = I.createElement(zX, {iconDetails: iconFor(modelId, modelOptions, provider), reserveSlot: true});
       const trim = 'supports-[text-box:trim-both_cap_alphabetic]:[text-box:trim-both_cap_alphabetic] supports-[text-box:trim-both_cap_alphabetic]:my-[max(0px,calc((1lh-1cap)/2))]';
       const text = I.createElement('span', {title: modelId,
         className: 'min-w-0 overflow-x-clip text-ellipsis whitespace-nowrap text-sm text-left ' + trim,
         ...(hasSubmenu && !planner ? {'data-testid': 'model-selector-effort-group', 'data-model-base': modelId} : {})}, modelId);
-      const label = planner && active ? I.createElement('span', {className: 'flex flex-col min-w-0'}, text,
-        I.createElement('span', {className: 'text-xs text-muted-foreground truncate'}, executorLabel(provider, modelId))) : text;
+      const label = planner && active ? I.createElement('span', {className: 'flex flex-col items-start min-w-0 text-left'}, text,
+        I.createElement('span', {className: 'text-xs text-muted-foreground truncate text-left'}, executorLabel(provider, modelId))) : text;
       if (!hasSubmenu) return I.createElement('div', {key: modelId, className: 'group relative'},
         I.createElement(SM, {...props, 'data-testid': planner ? 'orchestrator-picker-row' : 'model-selector-custom-item',
-          indicatorPlacement: 'leading', onClick: () => choose(current)}, icon,
-          I.createElement('span', {'data-testid': 'model-selector-row-label', className: 'flex items-center gap-1.5 min-w-0'}, label)));
-      // Touch users cannot trigger onDesktopClick. Keep the primary action at this level.
+          className: 'gap-1.5! justify-start text-left', onClick: () => choose(current)}, icon,
+          I.createElement('span', {'data-testid': 'model-selector-row-label', className: 'flex items-center gap-1.5 min-w-0 text-left'}, label)));
+      // Touch users cannot trigger onDesktopClick. Keep the primary action flush-left at this level.
       if (planner && window.matchMedia?.('(pointer: coarse)').matches) {
         return I.createElement('div', {key: modelId, className: 'flex items-center gap-1'},
           I.createElement('div', {className: 'flex-1 min-w-0'},
             I.createElement(SM, {...props, 'data-testid': 'orchestrator-picker-row',
-              indicatorPlacement: 'leading', onClick: () => choose(current)}, icon,
-              I.createElement('span', {'data-testid': 'model-selector-row-label', className: 'flex items-center gap-1.5 min-w-0'}, label))),
+              className: 'gap-1.5! justify-start text-left', onClick: () => choose(current)}, icon,
+              I.createElement('span', {'data-testid': 'model-selector-row-label', className: 'flex items-center gap-1.5 min-w-0 text-left'}, label))),
           I.createElement(ZM, {title: modelId},
             I.createElement($M, {'data-testid': 'orchestrator-effort-trigger', className: '!w-auto shrink-0 opacity-80'},
               I.createElement('span', {className: 'shrink-0 text-sm ' + trim}, effortLabel(current))),
@@ -238,6 +320,7 @@ const agyPicker = (() => {
       }
       return I.createElement(ZM, {key: modelId, title: modelId},
         I.createElement($M, {...props, 'data-testid': planner ? 'orchestrator-picker-row' : 'model-selector-effort-group-row',
+          className: 'gap-1.5! justify-start text-left',
           'data-model-base': modelId, onDesktopClick: () => choose(current)}, icon, label,
           I.createElement('span', {className: 'shrink-0 opacity-70 text-sm ' + trim}, effortLabel(current))),
         I.createElement(RM, {side: 'right', align: 'start', className: planner ? 'min-w-40' : 'min-w-40 max-w-60'},
@@ -249,8 +332,8 @@ const agyPicker = (() => {
     }
     return I.createElement(I.Fragment, null, groups.map((provider) => {
       const ids = planner ? provider.planners : provider.models;
-      return I.createElement('div', {key: provider.id},
-        I.createElement('div', {className: 'group flex select-none items-center justify-between gap-1 p-1 pl-2 text-sm font-medium'},
+      return I.createElement('div', {key: provider.id, className: 'text-left'},
+        I.createElement('div', {className: 'group flex select-none items-center justify-between gap-1 px-2 py-1 text-sm font-medium text-left'},
           I.createElement('span', {className: 'opacity-50'}, provider.name),
           provider.chatGpt ? I.createElement('a', {className: 'text-xs text-muted-foreground',
             href: 'https://chatgpt.com/settings/usage', target: '_blank', rel: 'noopener noreferrer',
@@ -261,14 +344,14 @@ const agyPicker = (() => {
   function ChatRows() {
     const { modelOptions, selectedModel, setSelectedModel, hideThinkingEffort, setIsOpen, bestOfNConfig, agyLocal } = BX();
     if (!agyLocal || bestOfNConfig?.isBestOfNEnabled) return null;
-    return I.createElement(Rows, { planner: false, base: baseModel(modelOptions), selected: selectedModel, pick: setSelectedModel, hideThinkingEffort, setIsOpen });
+    return I.createElement(Rows, { planner: false, base: baseModel(modelOptions), selected: selectedModel, pick: setSelectedModel, hideThinkingEffort, setIsOpen, modelOptions });
   }
   function PlannerRows({ base }) {
-    const { selectedModel, setSelectedModel, hideThinkingEffort, setIsOpen, bestOfNConfig, agyLocal, orchestratorExecutors } = BX();
+    const { modelOptions, selectedModel, setSelectedModel, hideThinkingEffort, setIsOpen, bestOfNConfig, agyLocal, orchestratorExecutors } = BX();
     if (!agyLocal || bestOfNConfig?.isBestOfNEnabled) return null;
-    if (!orchestratorExecutors?.length) return I.createElement('div', {className:'px-2 py-1 text-sm text-muted-foreground'},
+    if (!orchestratorExecutors?.length) return I.createElement('div', {className:'px-2 py-1 text-sm text-muted-foreground text-left'},
       localText('Custom API: no eligible executor. Refresh models.', '自定义 API：暂无可用执行模型，请刷新模型列表。', '自訂 API：暫無可用執行模型，請重新整理模型清單。'));
-    return I.createElement(Rows, { planner: true, base, selected: selectedModel, pick: setSelectedModel, hideThinkingEffort, setIsOpen });
+    return I.createElement(Rows, { planner: true, base, selected: selectedModel, pick: setSelectedModel, hideThinkingEffort, setIsOpen, modelOptions });
   }
   function attach(config, choice, models = []) {
     if (!choice?.agyModel) {
@@ -570,5 +653,5 @@ const agyPicker = (() => {
           }, usageErrorText(entry.errorCode)) : null);
       }));
   }
-  return { NativeExecutors, planPair, keepFreshModels, useCatalog, resolve, ChatRows, PlannerRows, UsageRows, attach, stableLabel, plannerTriggerLabel };
+  return { NativeExecutors, planPair, keepFreshModels, useCatalog, resolve, ChatRows, PlannerRows, UsageRows, attach, stableLabel, plannerTriggerLabel, iconFor, orchestratorIcon };
 })();
